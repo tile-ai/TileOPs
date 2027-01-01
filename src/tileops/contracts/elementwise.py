@@ -1,4 +1,4 @@
-"""The elementwise kernel interfaces and the call specs they take."""
+"""Elementwise call specs and kernel interfaces."""
 
 from __future__ import annotations
 
@@ -222,14 +222,14 @@ class UnaryElementwiseFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        """Apply the implementation's function to each element; nothing is written in place.
+        """Apply the implementation's function to each element.
 
         Args:
-            input: ``call.n_total`` elements in ``call.dtype`` on ``call.device``,
-                contiguous in whatever shape the caller passed.
+            input: ``call.n_total`` elements in ``call.dtype``, contiguous in whatever shape the
+                caller passed.
 
         Returns:
-            A new contiguous tensor on ``call.device``, shaped and typed as *input*.
+            A new contiguous tensor, shaped and typed as *input*.
         """
 
 
@@ -240,14 +240,14 @@ class UnaryPredicateFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        """Test each element; nothing is written in place.
+        """Test each element.
 
         Args:
-            input: ``call.n_total`` elements in ``call.dtype`` on ``call.device``,
-                contiguous in whatever shape the caller passed.
+            input: ``call.n_total`` elements in ``call.dtype``, contiguous in whatever shape the
+                caller passed.
 
         Returns:
-            A new contiguous ``torch.bool`` tensor on ``call.device``, shaped as *input*.
+            A new contiguous ``torch.bool`` tensor, shaped as *input*.
         """
 
 
@@ -258,16 +258,15 @@ class ReciprocalFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        """Return ``1 / input`` elementwise; nothing is written in place.
+        """Return ``1 / input`` elementwise.
 
         Args:
-            input: ``call.n_total`` elements in ``call.dtype`` on ``call.device``,
-                contiguous in whatever shape the caller passed.
+            input: ``call.n_total`` elements in ``call.dtype``, contiguous in whatever shape the
+                caller passed.
 
         Returns:
-            A new contiguous tensor on ``call.device``, shaped as *input*, in
-            ``call.dtype`` for a floating input and in ``torch.float32`` for an integral
-            one, as ``torch.reciprocal`` promotes it.
+            A new contiguous tensor, shaped as *input*, in ``call.dtype`` for a floating input
+            and in ``torch.float32`` for an integral one, as ``torch.reciprocal`` promotes it.
         """
 
 
@@ -280,13 +279,11 @@ class LeakyReLUFwdInterface(KernelInterface):
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         """Return ``input`` where it is positive and ``call.negative_slope * input`` elsewhere.
 
-        Nothing is written in place.
-
         Args:
-            input: ``call.n_total`` elements in ``call.dtype`` on ``call.device``, contiguous.
+            input: ``call.n_total`` elements in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, shaped and typed as *input*.
+            A new contiguous tensor, shaped and typed as *input*.
         """
 
 
@@ -299,13 +296,11 @@ class ELUFwdInterface(KernelInterface):
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         """Return ``input`` where it is positive and ``call.alpha * (exp(input) - 1)`` elsewhere.
 
-        Nothing is written in place.
-
         Args:
-            input: ``call.n_total`` elements in ``call.dtype`` on ``call.device``, contiguous.
+            input: ``call.n_total`` elements in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, shaped and typed as *input*.
+            A new contiguous tensor, shaped and typed as *input*.
         """
 
 
@@ -316,16 +311,16 @@ class BoundedUnaryFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        """Clamp each element into ``[call.min_val, call.max_val]``; nothing is written in place.
+        """Clamp each element into ``[call.min_val, call.max_val]``.
 
         A bound the call leaves as ``None`` is not applied on that side. A NaN input or
         bound gives NaN, as ``torch.clamp`` does.
 
         Args:
-            input: ``call.n_total`` elements in ``call.dtype`` on ``call.device``, contiguous.
+            input: ``call.n_total`` elements in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, shaped and typed as *input*.
+            A new contiguous tensor, shaped and typed as *input*.
         """
 
 
@@ -338,13 +333,13 @@ class SoftplusFwdInterface(KernelInterface):
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         """Return ``log1p(exp(beta * input)) / beta``, and ``input`` above the threshold.
 
-        The switch is ``beta * input > call.threshold``, and nothing is written in place.
+        The switch is ``beta * input > call.threshold``.
 
         Args:
-            input: ``call.n_total`` elements in ``call.dtype`` on ``call.device``, contiguous.
+            input: ``call.n_total`` elements in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, shaped and typed as *input*.
+            A new contiguous tensor, shaped and typed as *input*.
         """
 
 
@@ -355,17 +350,17 @@ class NanToNumFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        """Replace NaN, ``+inf`` and ``-inf``; nothing is written in place.
+        """Replace NaN, ``+inf`` and ``-inf``.
 
         NaN becomes ``call.nan``. An infinity becomes ``call.posinf`` or ``call.neginf``,
         or, where the call left that side ``None``, the largest or smallest finite value of
         ``call.dtype``. A finite value is unchanged.
 
         Args:
-            input: ``call.n_total`` elements in ``call.dtype`` on ``call.device``, contiguous.
+            input: ``call.n_total`` elements in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, shaped and typed as *input*.
+            A new contiguous tensor, shaped and typed as *input*.
         """
 
 
@@ -376,16 +371,16 @@ class RoundFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        """Round each element half to even; nothing is written in place.
+        """Round each element half to even.
 
         ``call.decimals`` places are kept, and an integral ``call.dtype`` is returned
         unchanged.
 
         Args:
-            input: ``call.n_total`` elements in ``call.dtype`` on ``call.device``, contiguous.
+            input: ``call.n_total`` elements in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, shaped and typed as *input*.
+            A new contiguous tensor, shaped and typed as *input*.
         """
 
 
@@ -396,15 +391,15 @@ class BinaryElementwiseFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, input: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
-        """Combine the two operands elementwise; nothing is written in place.
+        """Combine the two operands elementwise.
 
         Args:
-            input: shape ``call.a_shape`` in ``call.dtype`` on ``call.device``, contiguous.
-            other: shape ``call.b_shape`` in ``call.dtype`` on ``call.device``, contiguous.
+            input: shape ``call.a_shape`` in ``call.dtype``, contiguous.
+            other: shape ``call.b_shape`` in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, in ``call.dtype``, shaped as the
-            broadcast of the two operands.
+            A new contiguous tensor, in ``call.dtype``, shaped as the broadcast of the two
+            operands.
         """
 
 
@@ -415,15 +410,14 @@ class BinaryPredicateFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, input: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
-        """Test the two operands elementwise; nothing is written in place.
+        """Test the two operands elementwise.
 
         Args:
-            input: shape ``call.a_shape`` in ``call.dtype`` on ``call.device``, contiguous.
-            other: shape ``call.b_shape`` in ``call.dtype`` on ``call.device``, contiguous.
+            input: shape ``call.a_shape`` in ``call.dtype``, contiguous.
+            other: shape ``call.b_shape`` in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous ``torch.bool`` tensor on ``call.device``, shaped as the
-            broadcast of the two operands.
+            A new contiguous ``torch.bool`` tensor, shaped as the broadcast of the two operands.
         """
 
 
@@ -434,18 +428,18 @@ class AlphaScaledBinaryFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, input: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
-        """Combine ``input`` with ``call.alpha * other``; nothing is written in place.
+        """Combine ``input`` with ``call.alpha * other``.
 
         The scale follows the PyTorch coercion of a scalar to the operand type: an integral
         ``call.dtype`` wraps ``alpha`` into its own range, and bool takes its truth value.
 
         Args:
-            input: shape ``call.a_shape`` in ``call.dtype`` on ``call.device``, contiguous.
-            other: shape ``call.b_shape`` in ``call.dtype`` on ``call.device``, contiguous.
+            input: shape ``call.a_shape`` in ``call.dtype``, contiguous.
+            other: shape ``call.b_shape`` in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, in ``call.dtype``, shaped as the
-            broadcast of the two operands.
+            A new contiguous tensor, in ``call.dtype``, shaped as the broadcast of the two
+            operands.
         """
 
 
@@ -456,15 +450,15 @@ class LerpFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, input: torch.Tensor, end: torch.Tensor) -> torch.Tensor:
-        """Return ``input + call.weight * (end - input)``; nothing is written in place.
+        """Return ``input + call.weight * (end - input)``.
 
         Args:
-            input: shape ``call.a_shape`` in ``call.dtype`` on ``call.device``, contiguous.
-            end: shape ``call.b_shape`` in ``call.dtype`` on ``call.device``, contiguous.
+            input: shape ``call.a_shape`` in ``call.dtype``, contiguous.
+            end: shape ``call.b_shape`` in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, in ``call.dtype``, shaped as the
-            broadcast of the two operands.
+            A new contiguous tensor, in ``call.dtype``, shaped as the broadcast of the two
+            operands.
         """
 
 
@@ -475,14 +469,13 @@ class FusedGatedFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Return ``activation(x[:, :n]) * x[:, n:]``; nothing is written in place.
+        """Return ``activation(x[:, :n]) * x[:, n:]``.
 
         Args:
-            x: ``(call.m, 2 * call.n)`` in ``call.dtype`` on ``call.device``, contiguous
-                and row-major.
+            x: ``(call.m, 2 * call.n)`` in ``call.dtype``, contiguous and row-major.
 
         Returns:
-            A new contiguous ``(call.m, call.n)`` tensor on ``call.device``, in ``call.dtype``.
+            A new contiguous ``(call.m, call.n)`` tensor, in ``call.dtype``.
         """
 
 
@@ -495,16 +488,15 @@ class SiLUAndMulFwdInterface(FusedGatedFwdInterface):
     def forward(self, x: torch.Tensor, scale: torch.Tensor | None = None) -> torch.Tensor:
         """Return ``silu(g) * u * scale[:, None]`` in float32, rounded once to ``call.dtype``.
 
-        ``g = x[:, :n]`` and ``u = x[:, n:]``; a positive ``call.swiglu_limit`` clamps ``g``
-        to at most it and ``u`` to within plus or minus it first. Nothing is written in place.
+        ``g = x[:, :n]`` and ``u = x[:, n:]``; a positive ``call.swiglu_limit`` clamps ``g`` to
+        at most it and ``u`` to within plus or minus it first.
 
         Args:
-            x: ``(call.m, 2 * call.n)`` in ``call.dtype`` on ``call.device``, contiguous
-                and row-major.
+            x: ``(call.m, 2 * call.n)`` in ``call.dtype``, contiguous and row-major.
             scale: ``float32`` ``(call.m,)``, passed exactly when ``call.has_scale``.
 
         Returns:
-            A new contiguous ``(call.m, call.n)`` tensor on ``call.device``, in ``call.dtype``.
+            A new contiguous ``(call.m, call.n)`` tensor, in ``call.dtype``.
         """
 
 
@@ -519,20 +511,16 @@ class WhereFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Take ``input`` where ``condition`` holds and ``other`` elsewhere.
 
-        Nothing is written in place. The three operands broadcast together to
-        ``call.n_total`` elements.
+        The three operands broadcast together to ``call.n_total`` elements.
 
         Args:
-            condition: any shape broadcasting with the others, ``torch.bool`` on
-                ``call.device``, contiguous.
-            input: any shape broadcasting with the others, ``call.dtype`` on
-                ``call.device``, contiguous.
-            other: any shape broadcasting with the others, ``call.dtype`` on
-                ``call.device``, contiguous.
+            condition: any shape broadcasting with the others, ``torch.bool``, contiguous.
+            input: any shape broadcasting with the others, ``call.dtype``, contiguous.
+            other: any shape broadcasting with the others, ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, in ``call.dtype``, shaped as the
-            broadcast of the three operands.
+            A new contiguous tensor, in ``call.dtype``, shaped as the broadcast of the three
+            operands.
         """
 
 
@@ -543,21 +531,18 @@ class LerpTensorFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, input: torch.Tensor, end: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
-        """Return ``input + weight * (end - input)``; nothing is written in place.
+        """Return ``input + weight * (end - input)``.
 
         The three operands broadcast together to ``call.n_total`` elements.
 
         Args:
-            input: any shape broadcasting with the others, ``call.dtype`` on
-                ``call.device``, contiguous.
-            end: any shape broadcasting with the others, ``call.dtype`` on
-                ``call.device``, contiguous.
-            weight: any shape broadcasting with the others, ``call.dtype`` on
-                ``call.device``, contiguous.
+            input: any shape broadcasting with the others, ``call.dtype``, contiguous.
+            end: any shape broadcasting with the others, ``call.dtype``, contiguous.
+            weight: any shape broadcasting with the others, ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, in ``call.dtype``, shaped as the
-            broadcast of the three operands.
+            A new contiguous tensor, in ``call.dtype``, shaped as the broadcast of the three
+            operands.
         """
 
 
@@ -573,7 +558,7 @@ class ClampTensorFwdInterface(KernelInterface):
         min: torch.Tensor | None,
         max: torch.Tensor | None,
     ) -> torch.Tensor:
-        """Clamp each element between the bounds; nothing is written in place.
+        """Clamp each element between the bounds.
 
         A bound the call does not pass arrives as ``None`` and is not applied; the flags
         ``call.has_min`` and ``call.has_max`` say which ones the call passes, and at least
@@ -581,14 +566,13 @@ class ClampTensorFwdInterface(KernelInterface):
         broadcast together to ``call.n_total`` elements.
 
         Args:
-            input: any shape broadcasting with the bounds passed, ``call.dtype`` on
-                ``call.device``, contiguous.
+            input: any shape broadcasting with the bounds passed, ``call.dtype``, contiguous.
             min: the same, or ``None`` where ``call.has_min`` is unset.
             max: the same, or ``None`` where ``call.has_max`` is unset.
 
         Returns:
-            A new contiguous tensor on ``call.device``, in ``call.dtype``, shaped as the
-            broadcast of the operands passed.
+            A new contiguous tensor, in ``call.dtype``, shaped as the broadcast of the operands
+            passed.
         """
 
 
@@ -601,18 +585,15 @@ class MaskedFillFwdInterface(KernelInterface):
     def forward(self, input: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Return ``call.value`` where ``mask`` holds and ``input`` elsewhere.
 
-        Nothing is written in place. The two operands broadcast together to
-        ``call.n_total`` elements.
+        The two operands broadcast together to ``call.n_total`` elements.
 
         Args:
-            input: any shape broadcasting with ``mask``, ``call.dtype`` on
-                ``call.device``, contiguous.
-            mask: any shape broadcasting with ``input``, ``torch.bool`` on
-                ``call.device``, contiguous.
+            input: any shape broadcasting with ``mask``, ``call.dtype``, contiguous.
+            mask: any shape broadcasting with ``input``, ``torch.bool``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, in ``call.dtype``, shaped as the
-            broadcast of the two operands.
+            A new contiguous tensor, in ``call.dtype``, shaped as the broadcast of the two
+            operands.
         """
 
 
@@ -625,19 +606,16 @@ class MaskedFillTensorValueFwdInterface(KernelInterface):
     def forward(self, input: torch.Tensor, mask: torch.Tensor, value: torch.Tensor) -> torch.Tensor:
         """Return ``value`` where ``mask`` holds and ``input`` elsewhere.
 
-        Nothing is written in place. ``input`` and ``mask`` broadcast together to
-        ``call.n_total`` elements.
+        ``input`` and ``mask`` broadcast together to ``call.n_total`` elements.
 
         Args:
-            input: any shape broadcasting with ``mask``, ``call.dtype`` on
-                ``call.device``, contiguous.
-            mask: any shape broadcasting with ``input``, ``torch.bool`` on
-                ``call.device``, contiguous.
-            value: a 0-dim tensor in ``call.dtype`` on ``call.device``, contiguous.
+            input: any shape broadcasting with ``mask``, ``call.dtype``, contiguous.
+            mask: any shape broadcasting with ``input``, ``torch.bool``, contiguous.
+            value: a 0-dim tensor in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, in ``call.dtype``, shaped as the
-            broadcast of ``input`` and ``mask``.
+            A new contiguous tensor, in ``call.dtype``, shaped as the broadcast of ``input`` and
+            ``mask``.
         """
 
 
@@ -650,15 +628,15 @@ class PReLUFwdInterface(KernelInterface):
     def forward(self, input: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
         """Return ``input`` where it is positive and ``weight[channel] * input`` elsewhere.
 
-        Nothing is written in place. A flat index names its channel through
-        ``call.inner_size``: channel ``(index // call.inner_size) % call.num_channels``.
+        A flat index names its channel through ``call.inner_size``: channel
+        ``(index // call.inner_size) % call.num_channels``.
 
         Args:
-            input: ``call.n_total`` elements in ``call.dtype`` on ``call.device``, contiguous.
-            weight: ``(call.num_channels,)`` in ``call.dtype`` on ``call.device``, contiguous.
+            input: ``call.n_total`` elements in ``call.dtype``, contiguous.
+            weight: ``(call.num_channels,)`` in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, shaped and typed as *input*.
+            A new contiguous tensor, shaped and typed as *input*.
         """
 
 
@@ -672,7 +650,7 @@ class DropoutCall(CallSpec):
 
 
 class DropoutFwdInterface(KernelInterface):
-    """Inverted dropout over a flat run of elements."""
+    """Inverted dropout."""
 
     request = DropoutCall
     # A call uses at most max(count, MAX_DRAWS_PER_STREAM) draws of one stream: a thread draws
@@ -682,25 +660,22 @@ class DropoutFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor, seed: int, offset: int) -> torch.Tensor:
-        """Scale the elements a Bernoulli draw keeps; nothing is written in place.
+        """Scale the elements a Bernoulli draw keeps.
 
-        Element ``i`` becomes ``x[i] / (1 - call.p)`` where its draw keeps it and zero where
-        it does not. Each element has a draw of its own, independent of every other
-        element's, that drops it with probability ``call.p`` rounded up to a multiple of
-        ``2**-32``. The draws come from the Philox stream ``(seed, offset)`` through the
-        thread layout the built program fixes, so two calls on one built kernel with the
-        same ``seed`` and ``offset`` produce the same mask. An implementation uses at most
-        ``max(call.count, MAX_DRAWS_PER_STREAM)`` consecutive draws of each stream, starting
-        at ``offset``, so a call at an offset that many or more higher uses values this one
-        did not.
-        Nothing is written in place, and the output aliases no input.
+        Element ``i`` of *x* in row-major order becomes ``x[i] / (1 - call.p)`` where its draw
+        keeps it and zero where it does not. Each element has a draw of its own, independent of
+        every other element's, that drops it with probability ``call.p`` rounded up to a multiple
+        of ``2**-32``. The draws come from the Philox stream ``(seed, offset)`` through the
+        thread layout the built program fixes, so two calls on one built kernel with the same
+        ``seed`` and ``offset`` produce the same mask. An implementation uses at most
+        ``max(call.count, MAX_DRAWS_PER_STREAM)`` consecutive draws of each stream, starting at
+        ``offset``, so a call at an offset that many or more higher uses values this one did not.
 
         Args:
-            x: The input, ``(call.count,)`` in ``call.dtype`` on ``call.device``,
-                contiguous.
+            x: ``call.count`` elements in ``call.dtype``, of any shape and strides.
             seed: The Philox seed, a signed 64-bit integer.
             offset: The Philox offset, a non-negative multiple of 4 below ``2**63``.
 
         Returns:
-            A new contiguous ``(call.count,)`` tensor in ``call.dtype`` on ``call.device``.
+            A new contiguous tensor, shaped and typed as *x*.
         """

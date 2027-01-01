@@ -78,8 +78,7 @@ def _first_party(module_name: str | None) -> bool:
     """Whether the module named *module_name* is TileOPs', a kernel package's or the caller's own
     code.
 
-    TileOPs and the packages that provide kernels are first-party wherever they are installed.
-    Code without a module name is first-party: nothing places it in a third-party package.
+    They are first-party wherever they are installed, and so is code without a module name.
     """
     from tileops.backend._registry import kernel_modules
 
@@ -663,9 +662,8 @@ def autotune(
     """``tilelang.autotuner.autotune``, keying each result by the fingerprint of *supply_prog*.
 
     Takes the arguments TileLang's ``autotune`` takes. The key is TileLang's key without the
-    supplier, hashed with :func:`supply_fingerprint` and the timing method: the in-process and
-    the on-disk cache both miss once the builder's source or free variables, its candidates or
-    the supplier change. A changed helper or macro the builder calls does not miss.
+    supplier, hashed with :func:`supply_fingerprint` and the timing method. A changed helper or
+    macro the builder calls does not change it.
 
     On CUDA, *use_pipeline* overlaps candidate compilation with timing and uses a
     separate result key for that timing schedule.

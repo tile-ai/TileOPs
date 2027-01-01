@@ -158,7 +158,7 @@ class _StrategyKernel(_ElementwiseKernel):
     autotune_accepts_random_int_inputs: bool = True
     # The result's dtype where it differs from the operands', such as ``torch.bool``.
     OUTPUT_DTYPE = None
-    # Headers under ``tileops/csrc`` whose functions ``op_func`` calls.
+    # Headers under ``csrc`` whose functions ``op_func`` calls.
     CSRC_HEADERS: tuple[str, ...] = ()
     # A cheaper form of ``op_func``, or ``None``: see ``GuardedOpFunc``.
     fast_func = None

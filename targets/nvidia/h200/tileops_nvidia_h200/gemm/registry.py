@@ -78,8 +78,6 @@ KERNELS = {
         "gemm_w4a8_prefill": GEMMW4A8PrefillKernel,
         "w4a8_repack": W4A8RepackKernel,
     },
-    # The SM90 template serves every layout whose extents TMA can address; the
-    # general kernel takes what it refuses.
     "GroupedGEMMFwdOp": {
         "grouped_gemm": GroupedGEMMKernel,
         "grouped_gemm_persistent": GroupedGEMMPersistentKernel,

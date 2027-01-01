@@ -1,5 +1,5 @@
-"""Call records and interfaces of the gated residual, indexed expert, n-gram, residual stream and
-manifold hyper-connection kernels.
+"""Call specs and kernel interfaces of the residual-stream, indexed-expert, n-gram and
+hyper-connection ops.
 """
 
 from abc import abstractmethod
@@ -64,7 +64,20 @@ class GatedResidualMixFwdInterface(KernelInterface):
         joint_weight: torch.Tensor,
         up_weight: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return two BF16 tensors [B,D] and [B,S], mixed input and raw injection logits; no read-only input is modified."""
+        """Mix the streams into one input.
+
+        Every tensor is contiguous and bfloat16. ``B``, ``S``, ``D``, ``R`` are ``call.batch``,
+        ``call.streams``, ``call.hidden``, ``call.rank``.
+
+        Args:
+            residual: ``[B, S * D]``.
+            norm_weight: ``[S, D]``.
+            joint_weight: ``[R + S, S * D]``.
+            up_weight: ``[S * D, R]``.
+
+        Returns:
+            New ``[B, D]`` mixed input and ``[B, S]`` raw injection logits.
+        """
 
 
 @dataclass(frozen=True)
@@ -92,7 +105,20 @@ class GatedResidualProjectionFwdInterface(KernelInterface):
         residual: torch.Tensor,
         logits: torch.Tensor,
     ) -> torch.Tensor:
-        """Return BF16 residual [B,S*D] after projection and gated injection; no read-only input is modified."""
+        """Project the branch and inject it into the streams.
+
+        Every tensor is contiguous and bfloat16. ``B``, ``S``, ``D``, ``K`` are ``call.batch``,
+        ``call.streams``, ``call.hidden``, ``call.branch_width``.
+
+        Args:
+            branch: ``[B, K]``.
+            weight: ``[D, K]``.
+            residual: ``[B, S * D]``.
+            logits: ``[B, S]`` raw injection logits.
+
+        Returns:
+            New ``[B, S * D]`` residual streams.
+        """
 
 
 @dataclass(frozen=True)
@@ -127,7 +153,25 @@ class FusedGatedDeltaNetDecodeFwdInterface(KernelInterface):
         dt_bias: torch.Tensor,
         norm_weight: torch.Tensor,
     ) -> torch.Tensor:
-        """Return BF16 gated normalized output [B,H*K]; update both states in place; no read-only input is modified."""
+        """Run one step; only *conv_state* and *state* are written in place.
+
+        Every tensor is contiguous, bfloat16 where no dtype is given. ``B``, ``D``, ``P``, ``C``,
+        ``H``, ``K`` are ``call.batch``, ``call.hidden``, ``call.projected``, ``call.channels``,
+        ``call.heads``, ``call.head_dim``.
+
+        Args:
+            x: ``[B, D]``.
+            in_weight: ``[P, D]``.
+            conv_weight: ``[C, 4]``.
+            conv_state: ``[B, C, 3]``.
+            state: float32 ``[B, H, K, K]``.
+            a_log: float32 ``[H]``.
+            dt_bias: float32 ``[H]``.
+            norm_weight: ``[H * K]``.
+
+        Returns:
+            New ``[B, H * K]`` gated, normalized output.
+        """
 
 
 @dataclass(frozen=True)
@@ -153,7 +197,21 @@ class MoEResidualMergeFwdInterface(KernelInterface):
         logits: torch.Tensor,
         residual: torch.Tensor,
     ) -> torch.Tensor:
-        """Return BF16 residual [B,S*D] after shared/routed merge and gated injection; no read-only input is modified."""
+        """Merge the expert outputs and inject them.
+
+        Every tensor is contiguous and bfloat16. ``B``, ``S``, ``D`` are ``call.batch``,
+        ``call.streams``, ``call.hidden``.
+
+        Args:
+            shared: ``[B, D]``.
+            routed: ``[B, D]``.
+            shared_logit: ``[B, 1]``.
+            logits: ``[B, S]`` raw injection logits.
+            residual: ``[B, S * D]``.
+
+        Returns:
+            New ``[B, S * D]`` residual streams.
+        """
 
 
 @dataclass(frozen=True)
@@ -172,12 +230,16 @@ class GatedStreamMeanFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, logits: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
-        """Read BF16 logits and values [T,S,D] and return a fresh BF16 tensor [T,D]."""
+        """Return a new bfloat16 ``[call.tokens, call.hidden]`` tensor.
+
+        *logits* and *values* are contiguous bfloat16
+        ``[call.tokens, call.streams, call.hidden]`` tensors; neither is written.
+        """
 
 
 @dataclass(frozen=True)
 class IndexedAttentionDecodeCall(CallSpec):
-    """The program specializes on head layout and selection width, not cache capacity."""
+    """One decode step over a cache of ``capacity`` rows, ``slots`` selected blocks a request."""
 
     batch: int = 0
     heads: int = 0
@@ -204,7 +266,25 @@ class IndexedAttentionDecodeFwdInterface(KernelInterface):
         k_cache: torch.Tensor,
         v_cache: torch.Tensor,
     ) -> torch.Tensor:
-        """Update both caches at position and return BF16 [B,H,D]."""
+        """Write *k* and *v* into the caches at *position*, then attend to the selected blocks.
+
+        Every tensor is contiguous, bfloat16 where no dtype is given; only the caches are written
+        in place. ``B``, ``H``, ``Hkv``, ``D``, ``C`` are ``call.batch``, ``call.heads``,
+        ``call.kv_heads``, ``call.dim``, ``call.capacity``.
+
+        Args:
+            q: ``[B, H, D]``.
+            k: ``[B, Hkv, D]``.
+            v: ``[B, Hkv, D]``.
+            gate: ``[B, H, D]``.
+            blocks: int32 ``[B, call.slots]`` four-token block indices, ``-1`` for none.
+            position: int64 ``[B]`` in ``[0, C)``.
+            k_cache: ``[B, C, Hkv, D]``.
+            v_cache: ``[B, C, Hkv, D]``.
+
+        Returns:
+            New ``[B, H, D]`` output.
+        """
 
 
 @dataclass(frozen=True)
@@ -220,7 +300,7 @@ class IndexedMoEResidualCall(CallSpec):
 
 
 class IndexedMoEResidualFwdInterface(KernelInterface):
-    """Apply selected SwiGLU experts, gate the shared expert and update residuals."""
+    """Selected SwiGLU experts and a gated shared expert injected into the residual streams."""
 
     request = IndexedMoEResidualCall
 
@@ -236,12 +316,30 @@ class IndexedMoEResidualFwdInterface(KernelInterface):
         logits: torch.Tensor,
         residual: torch.Tensor,
     ) -> torch.Tensor:
-        """Return BF16 residual streams [1,S*D] using the supplied route weights and IDs."""
+        """Apply each row's experts and inject the result.
+
+        Every tensor is contiguous, bfloat16 where no dtype is given. ``B``, ``D``, ``F``, ``E``,
+        ``K``, ``S`` are ``call.batch``, ``call.hidden``, ``call.ffn``, ``call.experts``,
+        ``call.top_k``, ``call.streams``.
+
+        Args:
+            x: ``[B, D]``.
+            gate_up: ``[E, 2 * F, D]``.
+            down: ``[E, D, F]``.
+            weights: float32 ``[B, K]`` route weights.
+            ids: int32 ``[B, K]`` routed experts.
+            shared_logit: ``[B, 1]``.
+            logits: ``[B, S]`` raw injection logits.
+            residual: ``[B, S * D]``.
+
+        Returns:
+            New ``[B, S * D]`` residual streams.
+        """
 
 
 @dataclass(frozen=True)
 class NGramHashCall(CallSpec):
-    """Static hash and context layout facts; metadata values stay on device."""
+    """One n-gram hash; the metadata values are device data."""
 
     width: int = 0
     row_stride: int = 0
@@ -271,12 +369,28 @@ class NGramHashFwdInterface(KernelInterface):
         context_indices: torch.Tensor | None = None,
         num_accepted_tokens: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Return int64 ids with a final heads axis on call.device.
+        """Hash each token's n-grams and commit the tokens to the context.
 
-        Read-only tensors are contiguous. Context retains the strides in the call
-        and is written in place. Optional int32 metadata has the manifest shapes;
-        context indices are distinct. Hashing reads the pre-call history, then
-        the context commits the ordinary tail or speculative history window.
+        Every tensor but *context* is contiguous. Hashing reads the history from before the call.
+        ``B`` is the number of sequences.
+
+        Args:
+            input_ids: int64 ``[B, L]``, or ``[T]`` when ``call.packed``.
+            context: int64 ``[slots, call.width]`` raw tokens, oldest first, at the call's
+                strides; written in place. ``slots`` is ``B`` unless ``call.slotted``.
+            multipliers: int64 ``[call.order]``.
+            primes: int64 ``[call.heads]`` divisors.
+            offsets: int64 ``[call.heads]``, added to each head's ids.
+            cu_seqlens: int32 ``[B + 1]`` offsets, passed exactly when ``call.packed``.
+            context_indices: int32 ``[B]`` distinct context rows, passed exactly when
+                ``call.slotted``.
+            num_accepted_tokens: int32 ``[B]``, passed exactly when ``call.rollback``. A row's
+                history then starts at its count minus one, and its last ``call.order - 2``
+                tokens and every input token are kept; otherwise the last ``call.order - 1``
+                tokens are.
+
+        Returns:
+            New int64 ``[*input_ids.shape, call.heads]`` ids.
         """
 
 
@@ -298,17 +412,21 @@ class ResidualStreamInjectFwdInterface(KernelInterface):
     def forward(
         self, residual: torch.Tensor, branch: torch.Tensor, injection: torch.Tensor
     ) -> torch.Tensor:
-        """Return a fresh [T,S,D] tensor, rounding the product before addition."""
+        """Return a new bfloat16 tensor shaped like *residual*, rounding the product before the
+        addition.
+
+        Every tensor is contiguous bfloat16, and none is written: *residual* is
+        ``[call.tokens, call.streams, call.hidden]``, *branch* ``[call.tokens, call.hidden]`` and
+        *injection* ``[call.tokens, call.streams, 1]``.
+        """
 
 
 @dataclass(frozen=True)
 class HyperConnectionPreCall(CallSpec):
-    """One pre step over ``n`` streams of ``c`` channels a token, with the constants the op
-    fixed at construction.
+    """One pre step over ``n`` streams of ``c`` channels a token.
 
     ``broadcast`` states that the residual's stream axis has stride 0, as a residual expanded
-    from one stream has. The token axes ``*S`` are not part of the call: one kernel serves
-    any nonzero token count.
+    from one stream has. One kernel serves every nonzero token count ``*S``.
     """
 
     n: int = 0
@@ -334,9 +452,7 @@ class HyperConnectionPreFwdInterface(KernelInterface):
         hc_scale: torch.Tensor,
         hc_base: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Mix the streams down to the block input; nothing is written in place.
-
-        Every tensor is on ``call.device``.
+        """Mix the streams down to the block input.
 
         Args:
             residual: bfloat16 ``[*S, call.n, call.c]`` of any strides and at least one
@@ -356,7 +472,7 @@ class HyperConnectionPreFwdInterface(KernelInterface):
 class HyperConnectionPostCall(CallSpec):
     """One manifold hyper-connection post mix of ``n`` streams of ``c`` columns a token.
 
-    The token axes ``*S`` are not part of the call: one kernel serves any token count.
+    One kernel serves every token count ``*S``.
     """
 
     n: int = 0
@@ -380,8 +496,7 @@ class HyperConnectionPostFwdInterface(KernelInterface):
         """Mix each token's block output into its residual streams.
 
         Stream ``j`` of the output is ``post_layer_mix[j] * x + sum_i comb_res_mix[i, j] *
-        residual[i]``, summed in float32 and rounded once to bfloat16. Nothing is written in
-        place, and the output aliases no input.
+        residual[i]``, summed in float32 and rounded once to bfloat16.
 
         Args:
             x: ``[*S, call.c]`` bfloat16, contiguous.
@@ -390,7 +505,7 @@ class HyperConnectionPostFwdInterface(KernelInterface):
             comb_res_mix: ``[*S, call.n, call.n]`` in ``call.mix_dtype``, contiguous.
 
         Returns:
-            A new contiguous ``[*S, call.n, call.c]`` bfloat16 tensor on ``call.device``.
+            A new contiguous ``[*S, call.n, call.c]`` bfloat16 tensor.
         """
 
 
@@ -401,7 +516,7 @@ class HyperConnectionPostPreCall(CallSpec):
     with the constants the op fixed at construction. The mixes are read and written in
     ``mix_dtype``.
 
-    The token axes ``*S`` are not part of the call: one kernel serves any nonzero token count.
+    One kernel serves every nonzero token count ``*S``.
     """
 
     n: int = 0
@@ -437,9 +552,9 @@ class HyperConnectionPostPreFwdInterface(KernelInterface):
         norm_weight: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Mix the block output into the streams, then mix the new streams down to the next
-        block's normalized input; nothing is written in place.
+        block's normalized input.
 
-        Every tensor is on ``call.device`` and contiguous.
+        Every tensor is contiguous.
 
         Args:
             x: bfloat16 ``[*S, call.c]`` with at least one token.
@@ -462,7 +577,7 @@ class HyperConnectionPostPreFwdInterface(KernelInterface):
 class HyperConnectionHeadCall(CallSpec):
     """One manifold hyper-connection head collapse of ``n`` streams of ``c`` columns a token.
 
-    The token axes ``*S`` are not part of the call: one kernel serves any token count.
+    One kernel serves every token count ``*S``.
     """
 
     n: int = 0
@@ -486,11 +601,10 @@ class HyperConnectionHeadFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Collapse each token's streams into one.
 
-        Per token, with ``x`` the streams flattened to ``n * c`` float32 values,
-        ``pre = sigmoid((x @ hc_fn^T) * rsqrt(mean(x^2) + call.rms_norm_eps) * hc_scale +
-        hc_base) + call.hc_eps``, and the output is ``sum_i pre_i * hidden_states_i``,
-        rounded once to bfloat16. Nothing is written in place, and the output aliases no
-        input.
+        Per token, with ``x`` the streams flattened to ``n * c`` float32 values, ``pre =
+        sigmoid((x @ hc_fn^T) * rsqrt(mean(x^2) + call.rms_norm_eps) * hc_scale + hc_base) +
+        call.hc_eps``, and the output is ``sum_i pre_i * hidden_states_i``, rounded once to
+        bfloat16.
 
         Args:
             hidden_states: ``[*S, call.n, call.c]`` bfloat16, contiguous.
@@ -499,5 +613,5 @@ class HyperConnectionHeadFwdInterface(KernelInterface):
             hc_base: ``[call.n]`` float32.
 
         Returns:
-            A new contiguous ``[*S, call.c]`` bfloat16 tensor on ``call.device``.
+            A new contiguous ``[*S, call.c]`` bfloat16 tensor.
         """

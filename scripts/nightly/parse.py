@@ -135,13 +135,9 @@ def _try_float(v: str) -> float | str:
 
 
 def parse_coverage_xml(path: str) -> list[dict] | None:
-    """Read a coverage.py XML report into one record per file of ``tileops`` and the
-    kernel packages.
-
-    Each record carries the path, relative to ``src/tileops/`` in the core, plus covered and
-    total counts for statements and branches. Interpretation is left to
-    ``_coverage_section`` — the raw per-file numbers mean different things
-    in the kernels and outside them.
+    """One record per file of ``tileops`` and the kernel packages from a coverage.py XML report:
+    its statement and branch counts, and its path, relative to ``src/tileops/`` in the core and
+    to the repository in a kernel package.
     """
     try:
         root = ET.parse(path).getroot()

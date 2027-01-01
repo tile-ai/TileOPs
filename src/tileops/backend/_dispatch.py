@@ -12,33 +12,28 @@ from tileops.backend._protocol import BUILTIN, BuildKernel, DetectFn, DeviceFact
 
 
 class TuningFacts(NamedTuple):
-    """The facts TileOPs' own CUDA kernels tune by, beside `.protocol.DeviceFacts`.
-
-    Only in-tree call specs and build targets read them, so a backend never supplies them;
-    a device other than CUDA reports zeros and no calibration.
-    """
+    """What CUDA kernels tune by, beside `DeviceFacts`; a device other than CUDA has the defaults."""
 
     # The key of the calibrated board (``tileops._utils.calibration_key``), or ``None``.
-    calibration: str | None
-    threads_per_sm: int
-    regs_per_sm: int
+    calibration: str | None = None
+    threads_per_sm: int = 0
+    regs_per_sm: int = 0
     # Shared memory of one SM, in bytes.
-    smem_per_sm: int
-    l2_bytes: int
+    smem_per_sm: int = 0
+    l2_bytes: int = 0
     # The GPU profile's calibrated rates and launch latency (``tileops._utils.CudaFacts``).
-    tensor_core_rates: tuple[tuple[str, float], ...]
-    hbm_rate: float
-    launch_latency: float
-    hbm_latency: float
-    cta_interval: float
+    tensor_core_rates: tuple[tuple[str, float], ...] = ()
+    hbm_rate: float = 0.0
+    launch_latency: float = 0.0
+    hbm_latency: float = 0.0
+    cta_interval: float = 0.0
 
 
 def detect_target(device: torch.device) -> str | None:
     """Return the target whose kernels are written for *device*, or None if there is none.
 
-    None means the in-tree implementation runs. *device* reaches each detector untouched.
-    Not memoized: a target is settled once per op instance, and a backend registered later
-    takes effect.
+    *device* reaches each detector untouched. Not memoized, so a backend registered later
+    serves the op instances no call has bound yet.
 
     Raises:
         AmbiguousTargetError: More than one target claimed it. Pass ``target=`` to choose.
@@ -47,7 +42,7 @@ def detect_target(device: torch.device) -> str | None:
     registry.ensure_loaded()
     claimed = [t for t, d in list(registry.DETECTORS.items()) if _claims(t, d, device)]
     if not claimed:
-        return None  # no backend serves this device; the in-tree implementation does
+        return None
     if len(claimed) > 1:
         raise AmbiguousTargetError(
             f"device {device} is claimed by {sorted(claimed)}; pass target= to "
@@ -73,14 +68,12 @@ def select_target(requested: Target, device: torch.device) -> Target:
 
     Args:
         requested: The op's ``target=``, honoured as named and not checked against *device*.
-            :data:`~.protocol.BUILTIN` forces the in-tree implementation.
+            ``BUILTIN`` forces the in-tree implementation.
         device: The call device, where detection starts.
 
     Returns:
-        The name of a target or of a kernel package, :data:`~.protocol.BUILTIN`, or ``None``.
-        The last two both run the
-        in-tree implementation and differ only in how that was decided, which is what tells
-        the op layer whether to remember the answer.
+        The name of a target or of a kernel package, or ``BUILTIN`` or ``None``, which both run
+        the in-tree implementation: as requested, or because no target claimed the device.
 
     Raises:
         UnknownTargetError: A named target registered nothing.
@@ -123,7 +116,7 @@ def device_facts_of(device: torch.device | None) -> DeviceFacts:
 
     Raises:
         BackendError: The reader raised or returned something other than valid
-            `.protocol.DeviceFacts`.
+            `DeviceFacts`.
     """
     return device_facts_and_tuning(device)[0]
 
@@ -139,21 +132,9 @@ def device_facts_and_tuning(device: torch.device | None) -> tuple[DeviceFacts, T
 
     # A device type nobody registered reports no architecture, compute units or memory.
     no_facts = DeviceFacts(arch=-1, sm_count=0, smem_budget=0)
-    no_tuning = TuningFacts(
-        calibration=None,
-        threads_per_sm=0,
-        regs_per_sm=0,
-        smem_per_sm=0,
-        l2_bytes=0,
-        tensor_core_rates=(),
-        hbm_rate=0.0,
-        launch_latency=0.0,
-        hbm_latency=0.0,
-        cta_interval=0.0,
-    )
     device = current_device() if device is None else on_current_index(device)
     if device is None:
-        return no_facts, no_tuning
+        return no_facts, TuningFacts()
     if device.type == "cuda":
         facts = device_facts(device.index)
         return (
@@ -163,7 +144,7 @@ def device_facts_and_tuning(device: torch.device | None) -> tuple[DeviceFacts, T
     registry.ensure_loaded()
     read = registry.DEVICE_FACTS.get(device.type)
     if read is None:
-        return no_facts, no_tuning
+        return no_facts, TuningFacts()
     try:
         facts = read(device)
     except Exception as exc:
@@ -177,11 +158,11 @@ def device_facts_and_tuning(device: torch.device | None) -> tuple[DeviceFacts, T
             f"device facts reader {registry.describe(read)} returned {facts!r} for "
             f"{device}: {problem}"
         )
-    return facts, no_tuning
+    return facts, TuningFacts()
 
 
 def _invalid_facts(facts: object) -> str | None:
-    """Why *facts* is not a `.protocol.DeviceFacts` selection can read, or None."""
+    """Why *facts* is not a `DeviceFacts` selection can read, or None."""
     if not isinstance(facts, DeviceFacts):
         return "a reader returns DeviceFacts"
     for name in ("arch", "sm_count", "smem_budget"):
@@ -200,7 +181,7 @@ def registered_kernel_builder(op: str, target: str) -> BuildKernel | None:
 
 
 def registered_targets(op: str | None = None) -> list[str]:
-    """Targets registered for *op*; every known target when *op* is None."""
+    """The whole-op targets registered for *op*, or all of them when *op* is None."""
     registry.ensure_loaded()
     if op is None:
         return sorted(registry.known_targets())
@@ -212,8 +193,7 @@ def registered_targets(op: str | None = None) -> list[str]:
 def set_default_target(target: Target) -> None:
     """Route ops with no explicit ``target=`` to *target*.
 
-    ``None`` restores detection; :data:`~.protocol.BUILTIN` turns replacement off. No
-    environment variable: what decides which kernel runs should be visible in the program.
+    ``None`` restores detection; ``BUILTIN`` turns replacement off.
 
     The default is process-global. It affects only op instances not yet bound to a target:
     an instance binds on its first call and keeps that target. A backend must not call this
@@ -234,9 +214,6 @@ def default_target() -> Target:
 
 
 def load_failures() -> tuple[str, ...]:
-    """Backends that failed to import and were skipped, one line each.
-
-    Every error above points here, so a broken wheel cannot present itself as something else.
-    """
+    """Backends that failed to import and were skipped, one line each."""
     registry.ensure_loaded()
     return tuple(registry.LOAD_FAILURES)

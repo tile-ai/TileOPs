@@ -23,7 +23,7 @@ CHECK_SCRIPT = REPO_ROOT / "scripts" / "ci" / "check_dist_contents.py"
 
 # As they appear in the wheel; `_in_src` gives the repo and sdist form.
 MANIFEST_YAMLS = ["tileops/manifest/spec/attention.yaml", "tileops/manifest/spec/gemm.yaml"]
-NESTED_HEADER = "tileops/csrc/approx_math.h"
+NESTED_HEADER = "tileops/trace/csrc/trace_helper.h"
 PERF_PROFILE = "tileops/_perf/profiles/h200.yaml"
 
 # Every tracked non-.py file the fixture package ships.

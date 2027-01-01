@@ -76,8 +76,7 @@ class _Unresolved:
         return "<not resolved yet>"
 
 
-# ``Op._target_builder`` before the first call. Distinct from ``None``, the decided answer
-# "run the in-tree implementation".
+# ``Op._target_builder`` before a call binds one; ``None`` once bound means no target serves.
 _UNRESOLVED = _Unresolved()
 
 
@@ -109,13 +108,10 @@ def _slot_spec(t: object) -> object:
 class _Plan:
     """What one specialization of an op's calls decides, resolved on its first call.
 
-    A specialization is everything the generated checks, the call specs and the plan read:
-    each tensor's shape, strides, dtype and device, whether each call tensor starts on a
-    16-byte boundary, which members the call-time arguments hold, the op's params, the
-    execution arguments. The plan holds the checked call's facts, the call tensors it copies
-    to a 16-byte boundary, the pairs of call tensors that must share no byte, its effect
-    branch, its result check, whether it writes no element, and each kernel request
-    ``forward`` made, in request order. It holds no tensor a call passes, returns or completes.
+    A specialization is everything the generated checks, the call specs and the plan read: each
+    tensor's shape, strides, dtype and device, whether each call tensor starts on a 16-byte
+    boundary, which members the call-time arguments hold, the op's params, the execution
+    arguments. The plan holds no tensor a call passes, returns or completes.
     """
 
     __slots__ = (
@@ -193,7 +189,7 @@ class _KernelLayer(NamedTuple):
 
 
 class _DefaultKernels:
-    """``kernel_types`` of an op of tileops: what the default kernel package provides for it."""
+    """``kernel_types`` of an op of tileops: the default kernel package's, loaded on first read."""
 
     def __get__(self, op: "Op | None", cls: type["Op"]) -> Mapping[str, type[Kernel]]:
         return kernels_of(cls.__name__, DEFAULT_KERNEL_PACKAGE, check=cls._layer)
@@ -230,8 +226,7 @@ class _CallRecord:
     """A completed call: the facts its plan checked, the metadata tensors it passed, and the
     records of the calls its sub-ops completed inside it, by stage in completion order.
 
-    It refers to no op and no plan, so nothing that happens later changes it. Its
-    ``SignatureCall`` is built on the first read and the same object on every later one.
+    It refers to no op and no plan, so nothing that happens later changes it.
     """
 
     __slots__ = ("template", "metadata", "children", "empty_stages", "built")
@@ -269,24 +264,23 @@ class _CallRecord:
 class Op(ABC):
     """Base class of every TileOPs op.
 
-    For each call it checks the arguments against the op's manifest signature, selects the target,
-    gets or builds the kernels, checks and records the result, and undoes what a failed call
-    selected. A class with a manifest entry is given, when it is defined, its signature check,
-    output-shape inference, ``eval_roofline`` when the entry has a ``roofline``, and a compile
-    boundary when the entry has no composition. A class in ``tileops`` takes the manifest entry of
-    its name; a class defined elsewhere states its entry as the class attribute ``spec``, a mapping
-    with the fields of one manifest entry (``family``, ``signature``, and optionally ``roofline``
-    and ``workloads``), and subclasses ``Op`` itself, never an op of ``tileops``. A subclass
-    assigns its manifest parameters, calls ``super().__init__(target=target)``, and writes its
-    computation in ``forward``; it builds derived attributes and sub-ops after
-    ``super().__init__``. It declares ``interfaces``, ``delegate_types``,
-    ``injected_parameters`` and ``launch_parameters``, ``contraction_dtype_from`` when its
-    FLOPs are matmul contractions, and ``kernel_types`` when it is defined outside ``tileops``;
-    it may override ``dtype``, ``roof_key()``,
-    ``eval_roofline_read_bytes()``, ``roofline_written_bytes()`` and
-    ``roofline_data_terms()``. Callers call the op as ``op(...)``, never ``forward``. Each member
-    states its contract in its own docstring or comment;
-    docs/design/ops-design.md states the call protocol and kernel caching.
+    For each call it checks the arguments against the op's manifest signature, selects the
+    target, gets or builds the kernels, checks and records the result, and undoes what a failed
+    call selected. A class with a manifest entry is given, when it is defined, its signature
+    check, output-shape inference, ``eval_roofline`` when the entry has a ``roofline``, and a
+    compile boundary when the entry has no composition. A class in ``tileops`` takes the manifest
+    entry of its name; a class defined elsewhere states its entry as the class attribute
+    ``spec``, a mapping with the fields of one manifest entry (``family``, ``signature``, and
+    optionally ``roofline`` and ``workloads``), and subclasses ``Op`` itself, never an op of
+    ``tileops``. A subclass assigns its manifest parameters, calls
+    ``super().__init__(target=target)``, and writes its computation in ``forward``; it builds
+    derived attributes and sub-ops after ``super().__init__``. It declares ``interfaces``,
+    ``delegate_types``, ``injected_parameters`` and ``launch_parameters``,
+    ``contraction_dtype_from`` when its FLOPs are matmul contractions, and ``kernel_types`` when
+    it is defined outside ``tileops``; it may override ``dtype``, ``roof_key()``,
+    ``eval_roofline_read_bytes()``, ``roofline_written_bytes()`` and ``roofline_data_terms()``.
+    Callers call the op as ``op(...)``, never ``forward``. docs/design/ops-design.md states the
+    call protocol and kernel caching.
 
     An op built with ``pdl=True`` launches the calls its own docstring names as programmatic
     dependent launches (PDL): their kernel may start while the one before it on the stream still
@@ -300,11 +294,9 @@ class Op(ABC):
     """
 
     # Which set of kernels serves this instance: a target name, ``BUILTIN`` for the in-tree
-    # implementation, or None to decide from the input device. Constructor-only: it settles
-    # kernel identity, so it must not vary per call.
+    # implementation, or None to decide from the input device. Constructor-only.
     target: Target = None
-    # The bound builder: ``_UNRESOLVED`` before a call binds one, ``None`` for the in-tree
-    # kernels, or a target's build_kernel.
+    # The bound target's builder, ``None`` where the op runs its own ``forward``.
     _target_builder: object = _UNRESOLVED
     # The target bound with it, for ``serving_target``.
     _serving_target: Target = None
@@ -319,24 +311,22 @@ class Op(ABC):
     _layers: "tuple[_KernelLayer, ...]" = ()
     # The kernel package a target names, whose layer is asked first; None where none is named.
     _kernel_package: str | None = None
-    # The binding caches, built empty by ``__init__`` and emptied by ``_reset_binding``: resolved
-    # entries by ``(interface, call spec)``, built entries by interface and
-    # ``(implementation, identity)``, and the kernels a target built by device and inputs.
+    # The binding caches, emptied by ``_reset_binding``: resolved entries by
+    # ``(interface, call spec)``, built entries by interface and ``(implementation, identity)``,
+    # and the kernels a target built by device and inputs.
     _entries_by_call: dict[tuple[str, Hashable], object]
     # The most call specs ``_entries_by_call`` holds; the oldest is evicted past it.
     _MAX_DISPATCHED_CALLS: ClassVar[int] = 256
     _built_entries: dict[str, dict[Hashable, object]]
     _target_kernels: dict[tuple, object]
     # Held sub-ops, ``{stage: {identity: op}}``, and which stage holds each sub-op, by its
-    # ``id``. Built empty by ``__init__``; a failed call keeps them.
+    # ``id``. A failed call keeps them.
     _delegates: dict[str, dict[Hashable, "Op"]]
     _delegate_stages: dict[int, str]
-    # The effect branch of each presence of the optional inputs, with the param values it
-    # was looked up under, filled by the generated compile boundary. Built empty by
-    # ``__init__``.
+    # The effect branch of each presence of the optional inputs, with the param values it was
+    # looked up under, filled by the generated compile boundary.
     _effect_branches: dict[tuple, tuple]
-    # The plan of each specialization this instance has resolved, by its key
-    # (``_observe``). Built empty by ``__init__``.
+    # The plan of each specialization this instance has resolved, by its key (``_observe``).
     _plans: dict
     # The most plans ``_plans`` holds; the oldest is evicted past it. Bounded because calls
     # whose shapes keep changing, such as decode steps over a growing cache, resolve one each.
@@ -357,9 +347,8 @@ class Op(ABC):
         """Install what the subclass's manifest entry generates, and the param names a
         backend's ``build_kernel`` is called with.
 
-        A subclass without an entry gets neither. An entry's ``status`` does not change what
-        its signature generates. A class given a compile boundary is called through it
-        directly; any other class with an entry through :meth:`__call__`.
+        A subclass without an entry gets neither. A class given a compile boundary is called
+        through it directly; any other class with an entry through :meth:`__call__`.
 
         Raises:
             TypeError: A class outside ``tileops`` subclasses an op class of ``tileops``
@@ -410,12 +399,10 @@ class Op(ABC):
             raise RuntimeError(f"{type(self).__name__}: no call has completed yet")
         return record.materialize()
 
-    # Operators this op registers on the torch.compile boundary; non-empty exactly when the
-    # op has one. The signature generates them for a class whose entry has no composition, and
-    # such an op must compile cold with ``fullgraph=True``.
-    # Naming them lets a test assert the traced graph holds nothing else, which keeps the
-    # graph the same when another target serves the op. A conditional in-place write
-    # registers two.
+    # Operators this op registers on the torch.compile boundary; non-empty exactly when the op
+    # has one. The signature generates them for a class whose entry has no composition, and such
+    # an op must compile cold with ``fullgraph=True``. A conditional in-place write registers
+    # two.
     compile_op_names: ClassVar[tuple[str, ...]] = ()
 
     # The attributes the compile boundary's fake reads, in key order: the signature's params.
@@ -444,7 +431,7 @@ class Op(ABC):
 
         Args:
             target: Which set of kernels serves this op — a target name, a kernel package
-                asked before the in-tree kernels, ``BUILTIN`` for the in-tree kernels, or
+                asked before the default one, ``BUILTIN`` for the default one alone, or
                 ``None`` to decide from the input device.
 
         Raises:
@@ -463,8 +450,7 @@ class Op(ABC):
         )
         self._instance_identity = register_instance(self)
         self._instance_key = instance_key(self._instance_identity, self._instance_key_state())
-        # The binding caches and the sub-op tables, so no method asks whether they exist;
-        # installing built the two entry caches.
+        # Installing built the two entry caches.
         self._target_kernels = {}
         # Held while an entry is built; reentrant, since a build may resolve another entry.
         self._building = threading.RLock()
@@ -571,10 +557,8 @@ class Op(ABC):
         """Install the kernels selection chooses from: kernel package *package*'s, where one is
         named, then ``kernel_types``.
 
-        Resolving a kernel *class* needs no device, so installation probes none: a target
-        that cannot run the op surfaces when a kernel is first selected, built or called. A
-        composite installs nothing; its sub-ops install their own. Installing again drops
-        every entry the previous installation built.
+        Installation probes no device. A composite installs nothing; its sub-ops install their
+        own. Installing again drops every entry the previous installation built.
 
         Raises:
             BackendError: The default kernel package cannot be imported.
@@ -678,9 +662,10 @@ class Op(ABC):
                 raise ValueError(
                     f"{name}.{where} has more than one general implementation: {general}"
                 )
+            key_set = set(keys)
             for key in keys:
                 preferred = kernel_types[key].preferred_over
-                if not preferred <= set(keys) - {key} or (preferred and key in general):
+                if not preferred <= key_set - {key} or (preferred and key in general):
                     raise ValueError(
                         f"{name}.{where} {key!r} is preferred over {sorted(preferred)}; it names "
                         f"other implementations of its interface, and the general one names none"
@@ -697,11 +682,10 @@ class Op(ABC):
         """Return the key of the one implementation of *interface* that serves *call*.
 
         A key is available where its implementation can run, and it applies where the
-        implementation's ``refusal`` accepts the call. The first of the op's kernel sources
-        with a key that applies decides: the kernel package ``target=`` names, then
-        ``kernel_types``. Within one source the answer is the unique key no other is preferred
-        over: ``preferred_over`` orders them, transitively, and the general one is below every
-        other. Neither the order of the keys nor any numeric priority decides it.
+        implementation's ``refusal`` accepts the call. The first of the op's kernel sources with
+        a key that applies decides: the kernel package ``target=`` names, then ``kernel_types``.
+        Within one source the answer is the unique key no other is preferred over:
+        ``preferred_over`` orders them, transitively, and the general one is below every other.
 
         Raises:
             OpNotAvailableError: No implementation serves the call.
@@ -760,11 +744,11 @@ class Op(ABC):
         )
 
     def kernel_for(self, interface: str, call: Callable[[], CallSpec]) -> object:
-        """Return the in-tree entry that serves this call for *interface*, built on a miss.
+        """Return the kernel entry that serves this call for *interface*, built on a miss.
 
-        The one way an op's in-tree implementation reaches a kernel. The plan of the call in
-        progress holds each request's call spec, so *call* runs on the specialization's first
-        call only; outside a call, such as in a traced ``forward``, it runs every time.
+        The plan of the call in progress holds each request's call spec, so *call* runs on the
+        specialization's first call only; outside a call, such as in a traced ``forward``, it
+        runs every time.
 
         Args:
             interface: The kernel interface, one of ``interfaces``.
@@ -813,8 +797,7 @@ class Op(ABC):
         """The call spec *call* builds for a request of *interface*, held by the call's plan as
         :meth:`kernel_for` holds it.
 
-        For a ``forward`` that reads the spec's facts itself, such as a buffer size, before
-        passing the spec to ``kernel_for``.
+        For a ``forward`` that reads the spec's facts itself, such as a buffer size.
         """
         calls = _OPEN_CALLS.stack
         frame = calls[-1] if calls else None
@@ -906,7 +889,7 @@ class Op(ABC):
         entry = entries.get(key)
         with cls.building(call.device):
             if entry is None:
-                # Calls missing together build one entry, the one tuning reaches.
+                # Calls missing together build one entry.
                 with self._building:
                     entry = entries.get(key)
                     if entry is None:
@@ -1072,17 +1055,14 @@ class Op(ABC):
     ) -> object:
         """Run one eager call on whichever set of kernels serves this instance.
 
-        Every eager call runs here. ``forward`` gets *inputs* in manifest order, a
-        ``kw_only`` one by name, then *writes* and *execution* by name; a target runs the
-        whole op. Every call checks its own result and keeps its own record; the plan holds
-        only decisions. *written* names the inputs this operator's kernel writes, when that is
-        not every input the call writes: an op that registers an inplace companion writes
-        nothing through its default operator. A caller that already observed the call passes
-        its *key*, *plan* and the *addresses* it observed.
+        ``forward`` gets *inputs* in manifest order, a ``kw_only`` one by name, then *writes* and
+        *execution* by name; a target runs the whole op. *written* names the inputs this
+        operator's kernel writes, when that is not every input the call writes: an op that
+        registers an inplace companion writes nothing through its default operator. A caller that
+        already observed the call passes its *key*, *plan* and the *addresses* it observed.
 
-        With *preflight*, run the same checks and resolve the implementation without
-        launching it or recording a completed call. The callback selects the in-tree
-        kernel from manifest inputs. A registered target uses its usual builder.
+        With *preflight*, the callback of :meth:`preflight`, the call resolves its implementation
+        and neither launches it nor is recorded.
 
         Raises:
             CheckError: A tensor the call writes shares a byte with another call tensor;
@@ -1233,9 +1213,10 @@ class Op(ABC):
     ) -> object:
         """Run the whole op on the target whose *builder* this call selected.
 
-        Every target is guaranteed: every tensor on one device, every input the call does not
-        write contiguous, every call tensor on a 16-byte boundary, and the signature's checks.
-        The kernel is built once per builder, *device*, input specs and manifest params.
+        Every target is guaranteed: every tensor on one device but inputs declaring
+        ``device: cpu``, every input the call does not write contiguous, every call tensor on a
+        16-byte boundary, and the signature's checks. The kernel is built once per builder,
+        *device*, input specs and manifest params.
 
         Raises:
             OpNotAvailableError: The builder returned something that is not callable.
@@ -1261,10 +1242,8 @@ class Op(ABC):
     def _target_kernel(self, builder: object, inputs: tuple, device: torch.device) -> object:
         """Resolve a target by input specs without launching it or copying inputs."""
         params = self._manifest_params()
-        # The builder's description of each input keys the kernel: an absent input keeps its
-        # slot as ``None``, so two calls differing only in which one they omit key apart, and a
-        # call-time scalar keys by its type, never its value. The builder keys too: a kernel
-        # serves only the builder that built it.
+        # An absent input keeps its slot as ``None``, and a call-time scalar keys by its type,
+        # never its value.
         specs = tuple(map(_slot_spec, inputs))
         signature = (device, *specs, snapshot(params), builder)
         built = self._target_kernels
@@ -1368,7 +1347,7 @@ class Op(ABC):
 
     def _entries_built(self, interface: str) -> Mapping[Hashable, object]:
         """A read-only mapping of the entries built for *interface* so far, for introspection
-        only: a live view for the in-tree kernels, and for an op a target serves a copy of the
+        only: a live view for the op's own kernels, and for an op a target serves a copy of the
         target's kernels, one per input signature, whatever the interface.
         """
         builder = self._target_builder
@@ -1383,11 +1362,10 @@ class Op(ABC):
     ) -> "Op":
         """Return the sub-op held for *stage* under *identity*, building it on a miss.
 
-        The one way an op holds a sub-op. A miss builds ``delegate_types[stage](**params)``
-        with this op's ``target``; *given*, an implementation the caller injected for the
-        stage, is held instead. A sub-op first held while this op is in tuned mode, built or
-        given, is put in tuned mode too. Eager only, like :meth:`kernel_for`: a traced
-        ``forward`` reaches no miss.
+        A miss builds ``delegate_types[stage](**params)`` with this op's ``target``; *given*, an
+        implementation the caller injected for the stage, is held instead. A sub-op first held
+        while this op is in tuned mode, built or given, is put in tuned mode too. Eager only,
+        like :meth:`kernel_for`: a traced ``forward`` reaches no miss.
 
         Args:
             stage: A key of ``delegate_types``.
@@ -1460,10 +1438,10 @@ class Op(ABC):
 
     @property
     def serving_target(self) -> Target:
-        """The target that serves this instance: ``None`` until a call selects it, and again
-        if that call fails; the name of the kernel package asked first, where one is named;
-        ``BUILTIN`` for the in-tree implementation however it was chosen; otherwise the
-        target's name.
+        """The target that serves this instance: ``None`` until a call selects it, and again if
+        that call fails; the name of the kernel package asked first, where one is named;
+        ``BUILTIN`` where the default kernel package serves it, however that was decided;
+        otherwise the target's name.
         """
         if self._target_builder is _UNRESOLVED:
             return None
@@ -1472,8 +1450,9 @@ class Op(ABC):
         return self._serving_target
 
     def kernel_config(self) -> dict[str, Any] | None:
-        """The op's own ``config``, else the first ``config`` an in-tree or target kernel
-        published, or ``None``."""
+        """The op's own ``config``, else the first one a kernel of the op or its target
+        published, or ``None``.
+        """
         own = getattr(self, "config", None)
         if own:
             return own
@@ -1488,8 +1467,8 @@ class Op(ABC):
         return None
 
     def iter_kernels(self) -> Iterator[Kernel]:
-        """Yield every in-tree ``Kernel`` the entries of this op and its held sub-ops hold,
-        each one once. A target's kernels are not yielded.
+        """Yield every ``Kernel`` the entries of this op and its held sub-ops hold, each one
+        once: those of any kernel package, and none a target built.
         """
         seen: set[int] = set()
         for op in self._walk_ops():
@@ -1525,9 +1504,9 @@ class Op(ABC):
     def _entry_kernels(entry: object) -> "list[Kernel]":
         """Return the kernels one entry holds.
 
-        An entry is a kernel, a sequence of kernels built together, or a dataclass
-        carrying them alongside what else the specialization implies. An entry that
-        hides its kernels from this walk is invisible to ``request_tune``.
+        An entry is a kernel, a sequence of kernels built together, or a dataclass carrying them
+        alongside what else the specialization implies. ``request_tune`` reaches no kernel this
+        walk misses.
         """
         if isinstance(entry, Kernel):
             return [entry]
@@ -1610,9 +1589,8 @@ class Op(ABC):
     def _writes_no_elements(call: object) -> bool:
         """Whether every tensor *call* writes, its outputs and written inputs, holds no elements.
 
-        Such a call has nothing to compute, so no implementation runs it. The written tensors
-        decide, not the inputs: an empty input whose output still holds elements, such as a
-        sum over an empty axis, runs as any other call does.
+        No implementation runs such a call. An empty input whose output still holds elements,
+        such as a sum over an empty axis, runs as any other call does.
         """
         written = False
         for t, _, writes in call.traffic:
@@ -1651,35 +1629,20 @@ class Op(ABC):
         if in_tree(type(self)) and package != self._kernel_package:
             # The process default changed since construction.
             self._install_kernel_types(package)
-        if package is not None:
-            self._serving_target = package
-            self._target_builder = None
-            return None
-        if target is None:
-            self._serving_target = None
-            self._target_builder = None
-            return None
-        if target is BUILTIN:
-            self._serving_target = BUILTIN
-            self._target_builder = None
-            return None
-        # A target serves only the ops of tileops, which it knows by their manifest keys.
-        builder = (
-            registered_kernel_builder(type(self).__name__, target) if in_tree(type(self)) else None
-        )
-        if builder is None and not self.interfaces:
-            self._serving_target = target
-            self._target_builder = None
-            return None
-        if builder is None:
-            raise OpNotServedError(
-                f"target {target!r} registers no kernel builder for "
-                f"{type(self).__name__}; targets that do: "
-                f"{registered_targets(type(self).__name__)}. There is no fall back to the "
-                f"in-tree implementation: those kernels do not run on this target's "
-                f"devices.",
-                target=target,
-            )
+        builder = None
+        if package is None and isinstance(target, str):
+            # A target serves only the ops of tileops, which it knows by their manifest keys.
+            if in_tree(type(self)):
+                builder = registered_kernel_builder(type(self).__name__, target)
+            if builder is None and self.interfaces:
+                raise OpNotServedError(
+                    f"target {target!r} registers no kernel builder for "
+                    f"{type(self).__name__}; targets that do: "
+                    f"{registered_targets(type(self).__name__)}. There is no fall back to the "
+                    f"in-tree implementation: those kernels do not run on this target's "
+                    f"devices.",
+                    target=target,
+                )
         self._serving_target = target
         self._target_builder = builder
         return builder

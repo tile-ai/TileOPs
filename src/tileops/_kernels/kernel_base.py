@@ -236,13 +236,12 @@ def _frozen(value: Any) -> Any:
 class _Generation:
     """One published configuration of a kernel, and the programs compiled from it.
 
-    A program is compiled on its first launch under this generation; a later generation never
-    launches it.
+    A program is compiled on its first launch under this generation.
     """
 
     __slots__ = ("config", "programs", "building", "previous")
 
-    def __init__(self, config: dict[str, Any]) -> None:
+    def __init__(self, config: dict[str, Any] | None) -> None:
         """Start a generation of a copy of *config*, with no program compiled yet."""
         self.config = None if config is None else _Config(config)
         # What a tuning replaced, restored if a build fails before a launch completes.
@@ -282,8 +281,7 @@ class Kernel(ABC):
     def build_target(self) -> BuildTarget:
         """The device facts this kernel builds for: those of its build device.
 
-        Where no call is at hand, a build or configuration decision reads its device facts
-        here, so it reads what the build is keyed and compiled for.
+        A build or configuration decision without a call at hand reads its device facts here.
 
         Raises:
             AttributeError: Read before ``Kernel.__init__`` captured the build device.
@@ -362,9 +360,8 @@ class Kernel(ABC):
     def _workspace(self, key: Hashable, make: Callable[[], torch.Tensor]) -> torch.Tensor:
         """The tensor *make* builds for *key*, held as long as the kernel is.
 
-        For device state a program keeps across launches. The kernel holds it, not a
-        generation, because a graph captured from an earlier generation's launch still
-        addresses it; one *key* serves every generation.
+        For device state a program keeps across launches. The kernel holds it, not a generation,
+        as a graph captured from an earlier generation's launch still addresses it.
         """
         held = self.__dict__.setdefault("_workspaces", {})
         tensor = held.get(key)
@@ -386,12 +383,11 @@ class Kernel(ABC):
     def program(self, build: Callable[..., Any], *facts: Hashable) -> Any:
         """The program *build* compiles for *facts* under the generation this launch runs.
 
-        ``build(config, *facts)`` runs on the generation's first launch with these *facts*,
-        which are what a launch decides beyond the configuration, such as a row count; a
-        call-time value the program binds is one of them, so each value has its own program.
-        *build* may read only its arguments and what the kernel was constructed with: programs are
-        keyed by the code of *build* and *facts*, so a function defined per launch shares its
-        holder's programs. A build that raises leaves the generation as it was.
+        ``build(config, *facts)`` runs on the generation's first launch with these *facts*, such
+        as a row count or another call-time value the program binds. *build* may read only its
+        arguments and what the kernel was constructed with: programs are keyed by the code of
+        *build* and *facts*, so a function defined per launch shares its holder's programs. A
+        build that raises leaves the generation as it was.
 
         Returns:
             What *build* returned: the compiled program, or the programs of one launch.
@@ -501,7 +497,7 @@ class Kernel(ABC):
         """How to build this class for *call*, and what makes two builds one entry.
 
         The identity is the construction arguments; the thunk runs only on a cache miss. The
-        default constructs the class from the call record itself; a class with a narrower
+        default constructs the class from the call spec itself; a class with a narrower
         constructor overrides it. The device index belongs in the identity wherever the class
         holds state of one device; the build target does not, as the op keys every entry by it.
         """
@@ -548,11 +544,7 @@ class Kernel(ABC):
                 )
 
     def init_config(self, config: dict[str, Any] | None = None) -> None:
-        """Set ``self.config``: *config*'s value for each key it states, the default for the rest.
-
-        Tuning is not a construction step: ``request_tune()`` puts the kernel in tuned mode
-        once it exists.
-        """
+        """Set ``self.config``: *config*'s value for each key it states, the default for the rest."""
         if config is not None:
             self.config = {
                 k: config[k] if config.get(k) is not None else v
@@ -692,9 +684,8 @@ class Kernel(ABC):
     ) -> list[dict[str, Any]]:
         """Return *configs* with the untuned config added when none of them is it.
 
-        Tuning keeps the fastest config it times, so a search space that leaves out the
-        config a kernel runs untuned can make the tuned kernel slower than the untuned
-        one. Every tuning loop times what this returns.
+        A search space without the untuned config can make the tuned kernel slower than the
+        untuned one.
 
         Args:
             configs: The candidates. Each names the same keys.
@@ -783,10 +774,7 @@ class Kernel(ABC):
         return self._call_autotuned_kernel(autotuned_kernel_fn, jit_kernel, seed_config)
 
     def request_tune(self) -> None:
-        """Put this kernel in tuned mode, once.
-
-        What :meth:`autotune` does with it: tune now, or at the launch that builds the program.
-        """
+        """Put this kernel in tuned mode, once."""
         if self._tune_requested:
             return
         self._tune_requested = True

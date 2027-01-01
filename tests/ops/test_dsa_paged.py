@@ -224,8 +224,9 @@ def test_dsa_paged_sink_on_a_request_without_live_slots(row) -> None:
     ],
 )
 def test_dsa_paged_refuses(row, reason, arch) -> None:
-    """The in-tree kernels serve 64-head blocks, and on the FP8 row 64-slot key blocks and no
-    sink only."""
+    """The default kernels serve 64-head blocks, and on the FP8 row 64-slot key blocks and no
+    sink only.
+    """
     _check_refused(_call(**row), reason)
 
 
@@ -233,8 +234,9 @@ def test_dsa_paged_refuses(row, reason, arch) -> None:
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
 def test_dsa_paged_kernels_refuse_a_cache_of_another_dtype() -> None:
-    """The op's signature admits uint8 and bfloat16 caches; each in-tree kernel refuses any
-    other dtype on its own."""
+    """The op's signature admits uint8 and bfloat16 caches; each default kernel refuses any other
+    dtype on its own.
+    """
     call = DSAPagedKernelCall(
         batch=2,
         seq_len=1,
@@ -317,5 +319,5 @@ def _check_refused(call, reason):
     ],
 )
 def test_dsa_paged_refuses_bfloat16_rows(row, reason) -> None:
-    """bfloat16 rows the in-tree kernels do not read."""
+    """bfloat16 rows the default kernels do not read."""
     _check_refused(_bf16_call(**row), reason)

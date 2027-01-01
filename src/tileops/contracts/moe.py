@@ -1,6 +1,4 @@
-"""The facts of one Mixture-of-Experts call that its in-tree kernels select and build on, and
-the kernel interfaces their implementations inherit.
-"""
+"""Mixture-of-Experts call specs and kernel interfaces."""
 
 import dataclasses
 from abc import abstractmethod
@@ -115,8 +113,7 @@ class IndexedExpertCall(CallSpec):
     def grouped_dispatch(self) -> bool:
         """Whether routes that share an expert are computed as one group.
 
-        True for several tokens: the route-statistics pass runs and both GEMMs read its
-        metadata. One token has at most one route per expert, so no metadata is produced.
+        One token has at most one route per expert, so it needs no route metadata.
         """
         return self.num_tokens > 1
 
@@ -138,7 +135,7 @@ class IndexedExpertFP8Call(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class PrePermuteCall(CallSpec):
-    """Complete selection facts for one pre-permute invocation.
+    """One pre-permute call.
 
     ``scale_groups`` scales of ``scale_dtype`` per token travel with its rows, none when it is
     0; with ``has_weights`` each route's weight is written at its row.
@@ -168,11 +165,10 @@ class _MGroupedLayoutCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class MGroupedGEMMCall(_MGroupedLayoutCall):
-    """Complete selection facts for one M-grouped GEMM invocation.
+    """One M-grouped GEMM call.
 
-    ``m`` is the materialized row count (``num_groups * max_m`` for masked layouts). It is a
-    fact of the call and not of the built kernel, so it is excluded from this record's
-    equality.
+    ``m`` is the materialized row count (``num_groups * max_m`` for masked layouts). No built
+    kernel depends on it, so equality excludes it.
     """
 
     # Gated activation fused into the epilogue ("silu_and_mul", ...); None for a
@@ -190,13 +186,11 @@ class MGroupedGEMMCall(_MGroupedLayoutCall):
 
 @dataclasses.dataclass(frozen=True)
 class MGroupedGEMMFP8Call(_MGroupedLayoutCall):
-    """Complete selection facts for one block-scaled FP8 M-grouped GEMM invocation.
+    """One block-scaled FP8 M-grouped GEMM call.
 
-    The scale shapes are carried whole so an implementation can refuse a scale grid other than
-    the 1x128 (``a``) and 128x128 (``b``) blocks it reads. ``m``, the materialized row count,
-    takes part in this record's equality, as a kernel may serve only few rows; a kernel built
-    for every row count keys its entry on the call with ``m`` zero. ``a_scale_shape``, which
-    follows ``m``, is excluded from it.
+    Equality covers ``m``, the materialized row count, as a kernel may serve only few rows; a
+    kernel built for every row count keys its entry on the call with ``m`` zero. It excludes
+    ``a_scale_shape``, which follows ``m``.
     """
 
     ab_dtype: torch.dtype | None = None
@@ -220,12 +214,11 @@ class MGroupedGateUpFP8Call(MGroupedGEMMFP8Call):
 
 @dataclasses.dataclass(frozen=True)
 class MGroupedGEMMMXFP4Call(_MGroupedLayoutCall):
-    """Complete selection facts for one MXFP4 M-grouped GEMM invocation.
+    """One MXFP4 M-grouped GEMM call.
 
-    ``scale_dtype`` is the dtype of both
-    scale tensors, ``float8_e8m0fnu`` or ``float32``. ``m``, the materialized row count, takes
-    part in this record's equality, as a kernel may serve only few rows; a kernel built for every
-    row count keys its entry on the call with ``m`` zero.
+    ``scale_dtype`` is the dtype of both scale tensors, ``float8_e8m0fnu`` or ``float32``. ``m``,
+    the materialized row count, takes part in equality, as a kernel may serve only few rows; a
+    kernel built for every row count keys its entry on the call with ``m`` zero.
     """
 
     scale_dtype: torch.dtype | None = None
@@ -268,15 +261,14 @@ class FusedTopKFwdInterface(KernelInterface):
         """Score the router logits, then select each token's ``call.top_k`` experts.
 
         Scoring is ``call.scoring_func`` over each row, in float32 whatever ``call.dtype`` is.
-        With ``call.num_expert_group > 1`` the experts split into that many groups of
-        consecutive experts, each scored by the sum of its two best selection scores when a
-        bias is passed and by its best one otherwise, and the experts are selected only
-        inside the ``call.topk_group`` best groups. Ties break towards the lower expert
-        index, and among groups towards the lower group index. Nothing is written in place.
+        With ``call.num_expert_group > 1`` the experts split into that many groups of consecutive
+        experts, each scored by the sum of its two best selection scores when a bias is passed
+        and by its best one otherwise, and the experts are selected only inside the
+        ``call.topk_group`` best groups. Ties break towards the lower expert index, and among
+        groups towards the lower group index.
 
         Args:
-            gating_output: Contiguous ``(call.num_tokens, call.num_experts)`` in
-                ``call.dtype`` on ``call.device``.
+            gating_output: Contiguous ``(call.num_tokens, call.num_experts)`` in ``call.dtype``.
             correction_bias: Contiguous ``float32`` ``(call.num_experts,)``, passed exactly
                 when ``call.with_correction_bias``. It is added to the scores for the
                 selection only; the returned weights stay the unbiased scores.
@@ -302,13 +294,13 @@ class PermuteAlignFwdInterface(KernelInterface):
     def forward(self, topk_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Sort the routes by expert and pad each expert's run to ``call.block_size``.
 
-        Nothing is written in place. A padding slot holds ``call.num_routes`` in
-        *sorted_token_ids*, an index no route has, and a block past the padded length names no
-        expert in *expert_ids*: it holds a value outside ``[0, call.num_experts)``.
+        A padding slot holds ``call.num_routes`` in *sorted_token_ids*, an index no route has,
+        and a block past the padded length names no expert in *expert_ids*: it holds a value
+        outside ``[0, call.num_experts)``.
 
         Args:
             topk_ids: Contiguous ``int32`` with ``call.num_routes`` elements, each in
-                ``[0, call.num_experts)``, on ``call.device``.
+                ``[0, call.num_experts)``.
 
         Returns:
             New ``(sorted_token_ids, expert_ids, num_tokens_post_pad)``, all ``int32``:
@@ -327,11 +319,10 @@ class SharedExpertMLPFwdInterface(KernelInterface):
     def forward(
         self, hidden: torch.Tensor, w_gate_up: torch.Tensor, w_down: torch.Tensor
     ) -> torch.Tensor:
-        """Apply ``down(silu(hidden @ gate.T) * (hidden @ up.T))``; nothing is written in place.
+        """Apply ``down(silu(hidden @ gate.T) * (hidden @ up.T))``.
 
         Both matmuls accumulate in float32; the gated activation is rounded to ``call.dtype``
-        before the down projection. Every tensor is contiguous on ``call.device`` in
-        ``call.dtype``.
+        before the down projection. Every tensor is contiguous in ``call.dtype``.
 
         Args:
             hidden: ``(call.num_tokens, call.hidden_size)``.
@@ -356,7 +347,7 @@ class PrePermuteFwdInterface(KernelInterface):
         hidden_scales: torch.Tensor | None = None,
         topk_weights: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        """Gather each route's token row into its expert's segment; nothing is written in place.
+        """Gather each route's token row into its expert's segment.
 
         The row count ``P`` is ``call.num_tokens * call.top_k`` for tight packing, and that
         count padded so every expert's segment starts on a multiple of the layout's alignment
@@ -364,7 +355,7 @@ class PrePermuteFwdInterface(KernelInterface):
 
         Args:
             hidden_states: Contiguous ``(call.num_tokens, call.hidden_size)`` in
-                ``call.input_dtype`` on ``call.device``.
+                ``call.input_dtype``.
             local_expert_ids: Contiguous ``int32`` ``(call.num_tokens, call.top_k)``, each in
                 ``[0, call.num_experts)``.
             hidden_scales: Contiguous ``(call.num_tokens, call.scale_groups)`` in
@@ -410,8 +401,8 @@ class MGroupedGEMMFwdInterface(KernelInterface):
         not checked, since checking would synchronise.
 
         Args:
-            a: Contiguous ``(call.m, call.k)``, or ``(call.num_groups, call.max_m, call.k)``
-                for a masked layout, in ``call.ab_dtype`` on ``call.device``.
+            a: Contiguous ``(call.m, call.k)``, or ``(call.num_groups, call.max_m, call.k)`` for
+                a masked layout, in ``call.ab_dtype``.
             b: Contiguous ``(call.num_groups, call.n, call.k)`` in ``call.ab_dtype``.
             layout_metadata: Contiguous ``int32`` whose shape the layout fixes.
             out: An optional buffer in ``call.cd_dtype``, shaped like the return value,
@@ -452,8 +443,8 @@ class MGroupedGEMMFP8FwdInterface(KernelInterface):
         synchronise.
 
         Args:
-            a: Contiguous ``(call.m, call.k)``, or ``(call.num_groups, call.max_m, call.k)``
-                when masked, in ``call.ab_dtype`` on ``call.device``.
+            a: Contiguous ``(call.m, call.k)``, or ``(call.num_groups, call.max_m, call.k)`` when
+                masked, in ``call.ab_dtype``.
             a_scale: Contiguous ``float32`` ``call.a_scale_shape``, one scale per row and 128
                 columns of *a*.
             b: Contiguous ``(call.num_groups, call.n, call.k)`` in ``call.ab_dtype``.
@@ -489,13 +480,13 @@ class MGroupedGateUpFP8FwdInterface(KernelInterface):
         """Project each expert's rows onto its gate and up rows, apply the clamped SwiGLU and
         quantize each 128-column group of the result.
 
-        The projection is ``MGroupedGEMMFP8FwdInterface``'s, rounded to bfloat16; the SwiGLU
-        is ``silu(min(gate, limit)) * clamp(up, -limit, limit)`` in float32, rounded to
-        bfloat16, with no clamp for a limit of 0; each group's scale is its absolute maximum,
-        floored at ``call.quant_eps``, over 448. Nothing is written in place.
+        The projection is ``MGroupedGEMMFP8FwdInterface``'s, rounded to bfloat16; the SwiGLU is
+        ``silu(min(gate, limit)) * clamp(up, -limit, limit)`` in float32, rounded to bfloat16,
+        with no clamp for a limit of 0; each group's scale is its absolute maximum, floored at
+        ``call.quant_eps``, over 448.
 
         Args:
-            a: Contiguous ``(call.m, call.k)`` in ``call.ab_dtype`` on ``call.device``.
+            a: Contiguous ``(call.m, call.k)`` in ``call.ab_dtype``.
             a_scale: Contiguous ``float32`` ``call.a_scale_shape``.
             b: Contiguous ``(call.num_groups, call.n, call.k)``, each expert's ``call.n // 2``
                 gate rows then its up rows.
@@ -536,8 +527,8 @@ class MGroupedGEMMMXFP4FwdInterface(KernelInterface):
         values. The metadata's values are not checked, since checking would synchronise.
 
         Args:
-            a: Contiguous ``float8_e4m3fn`` ``(call.m, call.k)``, or ``(call.num_groups,
-                call.max_m, call.k)`` when masked, on ``call.device``.
+            a: Contiguous ``float8_e4m3fn`` ``(call.m, call.k)``, or
+                ``(call.num_groups, call.max_m, call.k)`` when masked.
             a_scale: Contiguous ``call.scale_dtype``, *a*'s shape with ``call.k / 128``
                 columns.
             b: Contiguous ``uint8`` ``(call.num_groups, call.n, call.k / 2)``.
@@ -577,7 +568,7 @@ class PostPermuteFwdInterface(KernelInterface):
 
         Args:
             expert_output: Contiguous ``(call.materialized_rows, call.hidden_size)`` in
-                ``call.input_dtype`` on ``call.device``.
+                ``call.input_dtype``.
             inverse_indices: Contiguous ``int32`` ``(call.num_tokens * call.top_k,)`` mapping
                 each route to its row of *expert_output*.
             topk_weights: Contiguous ``float32`` ``(call.num_tokens, call.top_k)``.
@@ -601,8 +592,7 @@ class IndexedRouteStatsFwdInterface(KernelInterface):
         """How many ``int32`` elements *out* holds.
 
         Per-expert route counts, then each route's rank within its expert, then up to
-        ``call.num_tokens`` routes listed per expert. The op allocates *out* from this,
-        so every implementation writes the same layout.
+        ``call.num_tokens`` routes listed per expert. The op allocates *out* from this.
         """
         return route_metadata_size(call.num_experts, call.num_tokens, call.top_k)
 
@@ -614,9 +604,8 @@ class IndexedRouteStatsFwdInterface(KernelInterface):
 
         Args:
             expert_ids: Contiguous ``int32`` ``(call.num_tokens, call.top_k)``, each in
-                ``[0, call.num_experts)``, on ``call.device``.
-            out: A contiguous ``int32`` buffer of ``output_size(call)`` elements on
-                ``call.device``.
+                ``[0, call.num_experts)``.
+            out: A contiguous ``int32`` buffer of ``output_size(call)`` elements.
 
         Returns:
             *out*, holding the per-expert route counts, each route's rank within its expert,
@@ -643,8 +632,7 @@ class IndexedExpertGateUpFwdInterface(KernelInterface):
         One route is one row of its expert's GEMM. Accumulation is float32.
 
         Args:
-            a: Contiguous ``(call.num_tokens, call.hidden_size)`` in ``call.dtype`` on
-                ``call.device``.
+            a: Contiguous ``(call.num_tokens, call.hidden_size)`` in ``call.dtype``.
             weights: Contiguous ``(call.num_experts, 2 * call.ffn_size, call.hidden_size)`` in
                 ``call.dtype``, the gate rows then the up rows.
             expert_ids: Contiguous ``int32`` ``(call.num_tokens, call.top_k)``.
@@ -674,12 +662,10 @@ class IndexedExpertDownFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Contract each route's row with its expert's down projection.
 
-        The route axis is already materialized, so *a* carries one row per route rather than
-        one per token. Accumulation is float32.
+        *a* carries one row per route. Accumulation is float32.
 
         Args:
-            a: Contiguous ``(call.num_tokens, call.top_k, call.ffn_size)`` in ``call.dtype`` on
-                ``call.device``.
+            a: Contiguous ``(call.num_tokens, call.top_k, call.ffn_size)`` in ``call.dtype``.
             weights: Contiguous ``(call.num_experts, call.hidden_size, call.ffn_size)`` in
                 ``call.dtype``.
             expert_ids: Contiguous ``int32`` ``(call.num_tokens, call.top_k)``.
@@ -710,8 +696,8 @@ class IndexedExpertGateUpFP8FwdInterface(KernelInterface):
         """Project each token onto its routed experts, apply the clamped SwiGLU and quantize.
 
         The projection accumulates in float32 and rounds to bfloat16, as does the activation;
-        each 128-column group of it is then quantized under its own scale, its maximum floored
-        at ``call.quant_eps``. Nothing is written in place.
+        each 128-column group of it is then quantized under its own scale, its maximum floored at
+        ``call.quant_eps``.
 
         Args:
             x: Contiguous float8_e4m3fn ``(call.num_tokens, call.hidden_size)``.
@@ -779,7 +765,7 @@ class IndexedWeightedReduceFwdInterface(KernelInterface):
 
         Args:
             expert_output: Contiguous ``(call.num_tokens, call.top_k, call.hidden_size)`` in
-                ``call.dtype`` on ``call.device``.
+                ``call.dtype``.
             topk_weights: Contiguous ``float32`` ``(call.num_tokens, call.top_k)``.
             output: A contiguous ``(call.num_tokens, call.hidden_size)`` buffer in
                 ``call.dtype``.

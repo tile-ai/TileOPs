@@ -3,7 +3,7 @@
 adapted sources the third-party notices leave out.
 
 - ``_REJECTED`` lists the path forms: research and translated notes, logs, SASS dumps, CUDA
-  sources outside the ``csrc/`` of ``src/tileops`` or a kernel package, scratch or staged
+  sources outside the ``csrc/`` of ``tileops.trace`` or a kernel package, scratch or staged
   tests, ``notes/``, agent scratch files and local run output.
 - A source file whose header carries a ``Copyright`` or ``SPDX-FileCopyrightText`` line
   naming any holder other than Tile-AI must be listed by path in ``THIRD_PARTY_NOTICES``;
@@ -32,7 +32,7 @@ _REJECTED = (
     ("SASS dump", re.compile(r"\.sass$")),
     (
         "CUDA source outside a package's csrc/",
-        re.compile(r"^(?!(?:src/tileops|targets/[^/]+/[^/]+/[^/]+)/csrc/).*\.cu$"),
+        re.compile(r"^(?!(?:src/tileops/trace|targets/[^/]+/[^/]+/[^/]+)/csrc/).*\.cu$"),
     ),
     (
         "scratch or staged test",

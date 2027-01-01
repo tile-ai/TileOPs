@@ -21,7 +21,7 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 
 → Boundary: [layer-boundaries.md §Test](layer-boundaries.md#test)
 
-**Contract:** the ops are the external interface. A test guards what an op call promises for the inputs and parameters a caller can pass, tuned mode (`request_tune()`) included. A direct kernel call or a config handed to an in-tree kernel is promised nothing, and no test exercises it. Exception: a call-protocol test may publish a configuration on a kernel the op reached, because publication is what it tests ([ops-design.md § Call protocol](ops-design.md#call-protocol)).
+**Contract:** the ops are the external interface. A test guards what an op call promises for the inputs and parameters a caller can pass, tuned mode (`request_tune()`) included. A direct kernel call or a config handed to a kernel is promised nothing, and no test exercises it. Exception: a call-protocol test may publish a configuration on a kernel the op reached, because publication is what it tests ([ops-design.md § Call protocol](ops-design.md#call-protocol)).
 
 **Location:**
 
@@ -45,8 +45,8 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 
 - A run defaults to `BUILTIN`, so an installed backend does not serve it. `--tileops-target=detect` restores device detection; `--tileops-target=<name>` selects a target.
 - A test of target dispatch names its target or isolates the registry.
-- An op contract test asserts nothing about the in-tree implementation — the kernel class, strategy or config chosen, or how a cache key folds a shape.
-- A test that depends on the in-tree implementations carries `in_tree_kernels`, which deselects it off the builtin target. Examples: a coverage gap, a registered stand-in, a kernel path reached by pinning `target=BUILTIN`, a warning the op's body emits.
+- An op contract test asserts nothing about the implementation that serves it — the kernel class, strategy or config chosen, or how a cache key folds a shape.
+- A test that depends on the default package's kernels carries `in_tree_kernels`, which deselects it off the builtin target. Examples: a coverage gap, an added stand-in, a kernel path reached by pinning `target=BUILTIN`, a warning the op's body emits.
 - The full `tests/ops` suite on a device other than CUDA runs under a `--tileops-target` naming a backend that serves the device; `cpu` with the builtin target is not a configuration of that suite.
 - A test of an op or a call the run's target does not serve is reported unvalidated, neither a failure nor evidence, so a backend can run the suite before it serves every op. Any other error, an op-layer refusal included, fails the test.
 

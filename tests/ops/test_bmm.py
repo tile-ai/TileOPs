@@ -96,7 +96,7 @@ def test_bmm(batch: int, m: int, n: int, k: int, dtype: torch.dtype) -> None:
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 def test_bmm_k_not_multiple_of_16_raises() -> None:
-    """The in-tree kernels refuse a K that is not a multiple of 16, which torch.bmm admits."""
+    """The default kernels refuse a K that is not a multiple of 16, which torch.bmm admits."""
     op = BMMFwdOp()
     a = torch.randn(4, 16, 24, device=run_device(), dtype=torch.float16)
     b = torch.randn(4, 24, 16, device=run_device(), dtype=torch.float16)
@@ -818,7 +818,7 @@ def test_bmm_w8a16_takes_operands_of_any_strides() -> None:
     ],
 )
 def test_bmm_w8a16_refuses(batch: int, m: int, n: int, k: int, match: str) -> None:
-    """The in-tree kernel refuses calls the signature admits but its program cannot run."""
+    """The default kernel refuses calls the signature admits but its program cannot run."""
     call = BMMW8A16Call(batch=batch, m=m, n=n, k=k, device=run_device())
     with pytest.raises(OpNotAvailableError, match=match):
         BMMW8A16FwdOp().key_for("bmm_w8a16", call)

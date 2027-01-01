@@ -41,10 +41,12 @@ _SRC = "src"
 
 _KERNEL_PACKAGES = tuple(kernel_packages())
 
+_BELOW_OPS = ("src/tileops/_kernels/", "src/tileops/contracts/", "targets/")
+
 # (trees the rule applies to, module prefixes they must not import, why)
 _LAYER_RULES = (
     (
-        ("src/tileops/_kernels/", "src/tileops/contracts/", "targets/"),
+        _BELOW_OPS,
         ("tileops._ops",),
         "kernels sit below ops — move the shared name down into contracts or the manifest",
     ),
@@ -69,8 +71,6 @@ _LAYER_RULES = (
         "tileops does not depend on an inference engine — put engine code in integrations/",
     ),
 )
-
-_BELOW_OPS = _LAYER_RULES[0][0]
 
 # What a contract module may import from tileops._kernels.
 _CONTRACT_MODULES = {"call_spec", "constants", "kernel_base"}
@@ -160,7 +160,7 @@ def _imports(tree: ast.Module, rel: str) -> Iterator[tuple[ast.AST, str, str | N
 def source_findings(source: str, rel: str, root: Path = REPO_ROOT) -> list[tuple[int, str]]:
     """(line, message) for each boundary-crossing import in *source*, read as file *rel*.
 
-    *rel* is the path relative to *root*, which holds the ``src/`` tree that imports resolve
+    *rel* is the path relative to *root*, whose ``src/`` and ``targets/`` imports resolve
     against.
     """
     tree = ast.parse(source)

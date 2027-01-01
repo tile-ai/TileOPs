@@ -155,8 +155,9 @@ def test_undeclared_overlap_and_an_uncovered_call_are_errors(monkeypatch) -> Non
 def test_an_added_implementation_its_device_cannot_run_leaves_the_call_to_the_original(
     monkeypatch,
 ) -> None:
-    """A registered implementation built for another architecture is unavailable, so the
-    implementation it is preferred over builds the entry."""
+    """An added implementation built for another architecture is unavailable, so the
+    implementation it is preferred over builds the entry.
+    """
     add_kernel(
         monkeypatch,
         _ScaleOp,
@@ -352,8 +353,9 @@ def test_a_record_names_the_fields_off_their_default() -> None:
 
 
 def test_an_installed_implementation_set_cannot_change(monkeypatch) -> None:
-    """The installed set is read-only. A later registration reaches an instance when it
-    installs again, which drops the entries built from the previous set."""
+    """The installed set is read-only. A later addition reaches an instance when it installs
+    again.
+    """
     op = _ScaleOp()
     op.entry(5)
     with pytest.raises(TypeError):
@@ -498,7 +500,7 @@ class _TorchLayerNorm(Kernel, LayerNormFwdInterface):
 
 
 class _NarrowTorchLayerNorm(_TorchLayerNorm):
-    """An added implementation for short rows, which wins over the in-tree ones there."""
+    """An added implementation for short rows, which wins over the shipped ones there."""
 
     preferred_over = frozenset(LayerNormFwdOp.kernel_types)
 

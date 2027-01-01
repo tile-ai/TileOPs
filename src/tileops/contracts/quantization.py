@@ -1,4 +1,4 @@
-"""Call records for quantization kernels."""
+"""Quantization call specs and kernel interfaces."""
 
 from __future__ import annotations
 
@@ -40,10 +40,9 @@ class DequantizeCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class QuantizeCall(CallSpec):
-    """The facts of one quantize call: the 2-D input's shape and dtype, and its group size.
+    """One quantization call on a 2-D input.
 
-    The block shapes and output dtypes are fixed by each op's signature, so the op a
-    kernel serves states them and the record does not.
+    Each op's signature fixes the block shapes and output dtypes.
     """
 
     # The input's leading extent, ``M`` or ``N``.
@@ -62,9 +61,9 @@ class INT8DequantPerTensorFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-        """Dequantize *q*; nothing is written in place.
+        """Dequantize *q*.
 
-        Both tensors are contiguous on ``call.device``.
+        Both tensors are contiguous.
 
         Args:
             q: ``int8`` ``(call.m, call.k)``.
@@ -82,9 +81,9 @@ class INT8DequantPerChannelFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-        """Dequantize *q*; nothing is written in place.
+        """Dequantize *q*.
 
-        Both tensors are contiguous on ``call.device``.
+        Both tensors are contiguous.
 
         Args:
             q: ``int8`` ``(call.m, call.k)``.
@@ -102,9 +101,9 @@ class INT8DequantPerBlockFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-        """Dequantize *q*; nothing is written in place.
+        """Dequantize *q*.
 
-        Both tensors are contiguous on ``call.device``.
+        Both tensors are contiguous.
 
         Args:
             q: ``int8`` ``(call.m, call.k)``.
@@ -122,10 +121,10 @@ class INT8QuantPerTensorFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize *x*; nothing is written in place.
+        """Quantize *x*.
 
         Args:
-            x: ``[call.rows, call.cols]``, contiguous, in ``call.dtype`` on ``call.device``.
+            x: ``[call.rows, call.cols]``, contiguous, in ``call.dtype``.
 
         Returns:
             A new ``q`` shaped like *x* in ``int8`` and a new ``scale`` ``[1]`` in
@@ -140,10 +139,10 @@ class INT8QuantPerChannelFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize each of the ``call.rows`` rows of ``w``; nothing is written in place.
+        """Quantize each of the ``call.rows`` rows of ``w``.
 
         Args:
-            w: ``[call.rows, call.cols]``, contiguous, in ``call.dtype`` on ``call.device``.
+            w: ``[call.rows, call.cols]``, contiguous, in ``call.dtype``.
 
         Returns:
             A new ``q`` shaped like *w* in ``int8`` and a new ``scale`` ``[call.rows]`` in
@@ -158,10 +157,10 @@ class INT4QuantPerGroupFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize each group of ``call.group_size`` elements of *w*; nothing is written in place.
+        """Quantize each group of ``call.group_size`` elements of *w*.
 
         Args:
-            w: ``[call.rows, call.cols]``, contiguous, in ``float16`` on ``call.device``.
+            w: ``[call.rows, call.cols]``, contiguous, in ``float16``.
 
         Returns:
             New ``int8`` packed codes ``[call.rows, call.cols // 2]`` and new ``float32``
@@ -176,10 +175,10 @@ class INT8QuantPerBlockFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize each block of the ``call.rows`` rows of ``x``; nothing is written in place.
+        """Quantize each block of the ``call.rows`` rows of ``x``.
 
         Args:
-            x: ``[call.rows, call.cols]``, contiguous, in ``call.dtype`` on ``call.device``.
+            x: ``[call.rows, call.cols]``, contiguous, in ``call.dtype``.
 
         Returns:
             A new ``q`` shaped like *x* in ``int8`` and a new ``scale``
@@ -194,10 +193,10 @@ class FP8QuantPerBlockFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize each tile of the ``call.rows x call.cols`` weight *w*; nothing is written in place.
+        """Quantize each tile of the ``call.rows x call.cols`` weight *w*.
 
         Args:
-            w: ``[call.rows, call.cols]``, contiguous, in ``call.dtype`` on ``call.device``.
+            w: ``[call.rows, call.cols]``, contiguous, in ``call.dtype``.
 
         Returns:
             A new ``q`` shaped like *w* in ``float8_e4m3fn`` and a new ``scale``
@@ -212,11 +211,11 @@ class SmoothQuantFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor, smooth: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize each of the ``call.rows`` rows of ``x / smooth``; nothing is written in place.
+        """Quantize each of the ``call.rows`` rows of ``x / smooth``.
 
         Args:
-            x: ``[call.rows, call.cols]``, contiguous, in ``call.dtype`` on ``call.device``.
-            smooth: ``[call.cols]``, contiguous, in ``float32`` on ``call.device``.
+            x: ``[call.rows, call.cols]``, contiguous, in ``call.dtype``.
+            smooth: ``[call.cols]``, contiguous, in ``float32``.
 
         Returns:
             A new ``q`` shaped like *x* in ``int8`` and a new ``scale`` ``[call.rows]`` in
@@ -229,7 +228,7 @@ class FP4QuantCall(CallSpec):
     """One per-block e2m1 quantization of a ``[*S, n]`` tensor, blocks of ``block_size``
     columns.
 
-    The leading axes ``*S`` are not part of the call: one kernel serves any token count.
+    One kernel serves every ``*S``.
     """
 
     n: int = 0
@@ -258,15 +257,15 @@ class FP4QuantFwdInterface(KernelInterface):
         place, and no output aliases the input.
 
         Args:
-            input_tensor: ``[*S, call.n]`` in ``call.dtype`` on ``call.device``, contiguous;
-                with ``call.inplace``, of any layout.
+            input_tensor: ``[*S, call.n]`` in ``call.dtype``, contiguous; with ``call.inplace``,
+                of any layout.
 
         Returns:
-            ``(q, scale)`` on ``call.device``: new contiguous ``uint8`` ``[*S, call.n // 2]``
-            codes, two a byte with the even column in the low nibble, and new contiguous
-            ``float8_e8m0fnu`` ``[*S, call.n // call.block_size]`` scales. With
-            ``call.inplace``, *input_tensor* is overwritten with each element's e2m1 value
-            times its scale and ``(None, None)`` returns.
+            ``(q, scale)``: new contiguous ``uint8`` ``[*S, call.n // 2]`` codes, two a byte with
+            the even column in the low nibble, and new contiguous ``float8_e8m0fnu``
+            ``[*S, call.n // call.block_size]`` scales. With ``call.inplace``, *input_tensor* is
+            overwritten with each element's e2m1 value times its scale and ``(None, None)``
+            returns.
         """
 
 
@@ -274,7 +273,7 @@ class FP4QuantFwdInterface(KernelInterface):
 class FP8QuantCall(CallSpec):
     """One per-group FP8 quantization of a ``[*S, k]`` tensor, groups of ``group_size`` columns.
 
-    The leading axes ``*S`` are not part of the call: one kernel serves any token count.
+    One kernel serves every ``*S``.
     """
 
     k: int = 0
@@ -313,15 +312,14 @@ class FP8QuantFwdInterface(KernelInterface):
         the input.
 
         Args:
-            input_tensor: ``[*S, call.k]`` in ``call.dtype`` on ``call.device``, contiguous;
-                with ``call.inplace``, of any layout.
-            out_q: ``[*S, call.k]`` ``float8_e4m3fn`` on ``call.device``, contiguous, the
-                codes are stored into; or None.
+            input_tensor: ``[*S, call.k]`` in ``call.dtype``, contiguous; with ``call.inplace``,
+                of any layout.
+            out_q: ``[*S, call.k]`` ``float8_e4m3fn``, contiguous, the codes are stored into; or
+                None.
 
         Returns:
-            ``(q, scale)`` on ``call.device``: the codes, *out_q* where given and otherwise a
-            new contiguous ``float8_e4m3fn`` tensor shaped as the input, and new contiguous
-            ``call.scale_dtype`` ``[*S, call.k // call.group_size]`` scales. With
-            ``call.inplace``, *input_tensor* is overwritten with each element's code times its
-            scale and ``(None, None)`` returns.
+            ``(q, scale)``: the codes, *out_q* where given and otherwise a new contiguous
+            ``float8_e4m3fn`` tensor shaped as the input, and new contiguous ``call.scale_dtype``
+            ``[*S, call.k // call.group_size]`` scales. With ``call.inplace``, *input_tensor* is
+            overwritten with each element's code times its scale and ``(None, None)`` returns.
         """

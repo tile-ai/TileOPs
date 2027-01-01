@@ -145,7 +145,7 @@ class HadamardTransformFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Transform each row of length ``call.n``; nothing is written in place.
+        """Transform each row of length ``call.n``.
 
         With ``m = call.n // call.base_order``, a row read as ``base_order`` segments of ``m``
         becomes ``x @ kron(B, H_m) / sqrt(n)``: ``H_m`` is the Sylvester Hadamard matrix of
@@ -153,8 +153,8 @@ class HadamardTransformFwdInterface(KernelInterface):
         The products accumulate in float32 and round once to ``call.dtype``.
 
         Args:
-            x: The input, ``(..., call.n)`` in ``call.dtype`` on ``call.device``, contiguous.
+            x: The input, ``(..., call.n)`` in ``call.dtype``, contiguous.
 
         Returns:
-            A new contiguous tensor on ``call.device``, shaped and typed as *x*.
+            A new contiguous tensor, shaped and typed as *x*.
         """

@@ -1,4 +1,4 @@
-"""Shared device facts for call records."""
+"""The base of every call spec, and its device facts."""
 
 import dataclasses
 import enum
@@ -21,16 +21,15 @@ _DEVICE_FACTS = (
     "l2_bytes",
 )
 
-# Device facts read alone, on first read: reading one costs more than a cache hit.
+# Read one at a time, as reading one costs more than a cache hit.
 _LAZY_DEVICE_FACTS = ("spread_clusters",)
 
 
 class _DeviceFact:
-    """A device fact of a call record: the value the caller stated, else the device's own.
+    """A device fact of a call spec: the value the caller stated, else the device's own.
 
-    A fact the caller did not state is read from ``device`` the first time it is read.
-    Hashing and comparing a record read none, so a record that is only looked up never
-    queries the device.
+    A fact the caller did not state is read from ``device`` the first time it is read. Hashing
+    and comparing a call spec read none, so a cache lookup never queries the device.
     """
 
     def __init__(self, name: str, alone: bool = False) -> None:
@@ -63,18 +62,16 @@ def _at_default(record: object, field: dataclasses.Field) -> bool:
 
 @dataclasses.dataclass(frozen=True)
 class CallSpec:
-    """A call spec: the immutable facts of one call and the device it runs on.
+    """The immutable facts of one call and the device it runs on.
 
     A family subclasses this and adds every fact its implementations read in ``refusal`` /
     ``entry_for``, and nothing a tensor's contents decide. Equality and the
     hash cover those facts and ``device``, normalized to an explicit type and index.
 
-    The device facts (``arch``, ``sm_count``, ``smem_budget``, and the CUDA tuning facts
-    ``calibration``, ``threads_per_sm``, ``regs_per_sm``, ``smem_per_sm``, ``l2_bytes``)
-    are derived from ``device`` and take no part in equality: one left unstated is read from
-    ``device`` when selection or a builder first reads it, which the dispatcher does only on
-    a miss. A caller may state them to ask ``key_for`` about a device it is not on;
-    ``kernel_for`` refuses such a call spec, since it keys what it builds by ``device``.
+    The device facts take no part in equality: one left unstated is read from ``device`` when
+    selection or a builder first reads it, which the dispatcher does only on a miss. A caller may
+    state them to ask ``key_for`` about a device it is not on; ``kernel_for`` refuses such a call
+    spec, since it keys what it builds by ``device``.
     """
 
     arch: int = dataclasses.field(default=_DeviceFact("arch"), compare=False)
@@ -159,8 +156,8 @@ class CallSpec:
     def _refuse_unkeyable(self) -> None:
         """Raise unless every compared field is an immutable value.
 
-        A tensor, a mutable container or a policy object compares by identity or not at
-        all, so a record holding one would miss the cache or return another call's entry.
+        A tensor, a mutable container or a policy object compares by identity or not at all, so a
+        call spec holding one would miss the cache or return another call's entry.
 
         Raises:
             TypeError: A compared field holds something other than a scalar, a dtype, a

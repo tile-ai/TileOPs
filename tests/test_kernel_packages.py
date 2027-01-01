@@ -253,22 +253,24 @@ def test_kernels_load_once_and_a_failed_load_is_tried_again() -> None:
 
 @pytest.mark.usefixtures("default_kernel")
 @pytest.mark.parametrize(
-    "broken",
+    ("broken", "error"),
     [
-        pytest.param(lambda: 1 / 0, id="raises"),
-        pytest.param(lambda: {"bad": object}, id="no-kernel"),
+        pytest.param(lambda: 1 / 0, ZeroDivisionError, id="raises"),
+        pytest.param(lambda: {"bad": object}, ValueError, id="no-kernel"),
         pytest.param(
-            lambda: {"a": _kernel(2, general=True), "b": _kernel(3, general=True)}, id="two-general"
+            lambda: {"a": _kernel(2, general=True), "b": _kernel(3, general=True)},
+            ValueError,
+            id="two-general",
         ),
     ],
 )
-def test_an_instance_keeps_asking_for_a_package_that_failed(broken) -> None:
+def test_an_instance_keeps_asking_for_a_package_that_failed(broken, error) -> None:
     """Neither the instance nor the registry remembers kernels that were not installed."""
     loads = [broken, lambda: {"fill": _kernel(2)}]
     register_kernels(op="RMSNormFwdOp", package="acme", load=lambda: loads.pop(0)())
     op = RMSNormFwdOp((N,))
     set_default_target("acme")
-    with pytest.raises((ZeroDivisionError, ValueError)):
+    with pytest.raises(error):
         _result(op)
     assert _result(op) == 2
 
@@ -376,10 +378,10 @@ def test_registration_refuses_what_could_not_be_selected() -> None:
 def test_a_default_package_that_cannot_be_imported_is_named(monkeypatch) -> None:
     registry.KERNEL_LOADERS.clear()
     registry.LOADED_KERNELS.clear()
-    monkeypatch.setattr(registry, "_DEFAULT_PACKAGE_MODULE", "tileops_absent_package")
-    with pytest.raises(BackendError, match="default kernel package 'nvidia-h200' cannot be"):
-        RMSNormFwdOp((N,))
-    monkeypatch.undo()
+    with monkeypatch.context() as patch:
+        patch.setattr(registry, "_DEFAULT_PACKAGE_MODULE", "tileops_absent_package")
+        with pytest.raises(BackendError, match="default kernel package 'nvidia-h200' cannot be"):
+            RMSNormFwdOp((N,))
     RMSNormFwdOp((N,))
 
 

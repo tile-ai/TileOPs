@@ -1,6 +1,4 @@
-"""The facts of one convolution call its in-tree kernels select and build on, and the kernel
-interfaces their implementations inherit.
-"""
+"""Convolution call specs and kernel interfaces."""
 
 from __future__ import annotations
 
@@ -140,11 +138,10 @@ class Conv1dFwdInterface(KernelInterface):
     def forward(
         self, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Convolve *x* with *weight*; nothing is written in place.
+        """Convolve *x* with *weight*.
 
-        Every tensor is contiguous on ``call.device`` and in ``call.dtype``, the bias
-        included. The program is compiled for one side of ``call.has_bias``, so a call
-        passes a bias exactly where the call spec said it would.
+        Every tensor is contiguous and in ``call.dtype``, the bias included. A bias is passed
+        exactly where ``call.has_bias`` is set.
 
         Args:
             x: ``(call.n, call.c_in, call.l_in)``.
@@ -167,12 +164,10 @@ class Conv2dFwdInterface(KernelInterface):
     def forward(
         self, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Convolve *x* with *weight*; nothing is written in place.
+        """Convolve *x* with *weight*.
 
-        Every tensor is contiguous on ``call.device`` and in ``call.dtype``, the bias
-        included. The program is compiled for one side of ``call.has_bias``, so a call
-        passes a bias exactly where the call spec said it would. An implementation that
-        stages another layout allocates it itself.
+        Every tensor is contiguous and in ``call.dtype``, the bias included. A bias is passed
+        exactly where ``call.has_bias`` is set.
 
         Args:
             x: ``(call.n, call.c_in, call.h, call.w)``.
@@ -195,12 +190,10 @@ class Conv3dFwdInterface(KernelInterface):
     def forward(
         self, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Convolve *x* with *weight*; nothing is written in place.
+        """Convolve *x* with *weight*.
 
-        Every tensor is contiguous on ``call.device`` and in ``call.dtype``, the bias
-        included. The program is compiled for one side of ``call.has_bias``, so a call
-        passes a bias exactly where the call spec said it would. An implementation that
-        stages another layout allocates it itself.
+        Every tensor is contiguous and in ``call.dtype``, the bias included. A bias is passed
+        exactly where ``call.has_bias`` is set.
 
         Args:
             x: ``(call.n, call.c_in, call.d, call.h, call.w)``.

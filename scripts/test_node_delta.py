@@ -8,9 +8,9 @@ Usage
 
 Run it with a Python that has the dev dependencies (torch, tilelang, pytest). Each side is
 collected against its own tree: the working tree for HEAD, and a ``git archive`` of the merge
-base with ``--base`` for the base, each with its own ``src/`` and ``targets/`` first on ``PYTHONPATH``. An
-installed ``tileops`` therefore never serves either side, and the script works from a git
-worktree.
+base with ``--base`` for the base, each with its own ``src/`` and ``targets/*/*`` projects first
+on ``PYTHONPATH``. An installed ``tileops`` therefore never serves either side, and the script
+works from a git worktree.
 
 The script always exits 0 (non-blocking); a problem it cannot count past is printed to
 stderr. Output is a human-readable table showing per-file and total node deltas, suitable

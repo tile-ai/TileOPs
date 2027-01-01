@@ -1,4 +1,4 @@
-"""Call records and interfaces of the rotary position embedding kernels."""
+"""Rotary position embedding call specs and kernel interfaces."""
 
 import dataclasses
 from abc import abstractmethod
@@ -22,8 +22,7 @@ __all__ = [
 class RoPECall(CallSpec):
     """One rotation of a query and a key whose heads are flattened, at each token's row.
 
-    The token count is not a fact of the call: a kernel serves any. ``key_heads`` is 0 for a
-    call without a key.
+    One kernel serves every token count. ``key_heads`` is 0 for a call without a key.
     """
 
     query_heads: int = 0
@@ -64,25 +63,22 @@ class RoPEPositionsFwdInterface(KernelInterface):
         ``[0, call.max_position)`` is clamped to the table rather than read out of bounds.
 
         Args:
-            positions: ``[*S]`` in ``call.position_dtype``, ``int32`` or ``int64``, on
-                ``call.device``, contiguous.
-            query: ``[*S, call.query_heads * call.head_size]`` in ``call.dtype`` on
-                ``call.device``; contiguous, or in place viewable as rows
-                ``call.row_strides[0]`` elements apart of contiguous columns.
+            positions: ``[*S]`` in ``call.position_dtype``, ``int32`` or ``int64``, contiguous.
+            query: ``[*S, call.query_heads * call.head_size]`` in ``call.dtype``; contiguous, or
+                in place viewable as rows ``call.row_strides[0]`` elements apart of contiguous
+                columns.
             key: ``[*S, call.key_heads * call.head_size]`` in the same dtype and device, laid
                 out as ``query`` with rows ``call.row_strides[1]`` apart in place, or None;
                 with ``call.key_heads`` 0 it may still be present, and empty.
-            offsets: ``[*S]`` in ``call.offset_dtype``, ``int32`` or ``int64``, on
-                ``call.device``, contiguous, or None where ``call.offset_dtype`` is. A call
-                with offsets has a key.
+            offsets: ``[*S]`` in ``call.offset_dtype``, ``int32`` or ``int64``, contiguous, or
+                None where ``call.offset_dtype`` is. A call with offsets has a key.
             cos: The cosine table, ``(call.max_position, call.rotary_dim // 2)`` in
-                ``call.dtype`` on ``call.device``, contiguous, row-major.
+                ``call.dtype``, contiguous, row-major.
             sin: The sine table, in the same shape, dtype, device and layout.
 
         Returns:
             ``(query_out, key_out)``: ``query`` and ``key`` themselves in place, otherwise new
-            contiguous tensors on ``call.device`` shaped and typed as them; ``key_out`` is None
-            where ``key`` is.
+            contiguous tensors shaped and typed as them; ``key_out`` is None where ``key`` is.
         """
 
 
@@ -106,9 +102,8 @@ class RoPENonNeoxFwdInterface(RoPEPositionsFwdInterface):
 class RoPECosSinCall(CallSpec):
     """One rotation of ``x`` by caller-given per-row ``cos`` and ``sin`` tables.
 
-    The token count, the batch and the strides of ``x`` are not facts of the call: a kernel
-    serves any. ``seqlens_dtype`` is None for dense ``x``; ``offset_dtype`` is None where
-    ``seqlen_offsets`` is an int.
+    One kernel serves every token count, batch and stride of ``x``. ``seqlens_dtype`` is None for
+    dense ``x``; ``offset_dtype`` is None where ``seqlen_offsets`` is an int.
     """
 
     heads: int = 0
@@ -149,9 +144,9 @@ class RoPECosSinFwdInterface(KernelInterface):
         tables rather than read out of bounds.
 
         Args:
-            x: ``[B, S, call.heads, call.head_dim]`` dense, or ``[Tt, call.heads,
-                call.head_dim]`` packed, in ``call.dtype`` on ``call.device``, at any
-                strides. Written in place where ``call.inplace``.
+            x: ``[B, S, call.heads, call.head_dim]`` dense, or
+                ``[Tt, call.heads, call.head_dim]`` packed, in ``call.dtype``, at any strides.
+                Written in place where ``call.inplace``.
             cos: ``[P, call.rotary_half]`` in ``call.cos_dtype``, contiguous.
             sin: ``[P, call.rotary_half]`` in ``call.sin_dtype``, contiguous.
             cu_seqlens: ``[B + 1]`` sequence starts in ``call.seqlens_dtype``, contiguous,

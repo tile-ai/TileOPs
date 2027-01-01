@@ -4,9 +4,9 @@ Rules a reader has to apply by hand. A rule that can be checked mechanically liv
 `scripts/lint/`, the ruff configuration or `.pre-commit-config.yaml`, which state why each
 one holds.
 
-- The `__init__.py` of a kernel package's subpackage imports nothing: import a symbol from the module that defines it. An op that needs a kernel interface then imports no kernel.
+- The `__init__.py` of a kernel package's subpackage imports nothing: import a symbol from the module that defines it. Importing one module of it then loads no other kernel.
 
-- Reach a C++/CUDA source in a kernel package's `csrc/` through that package's `_csrc.csrc_path("<file>")`.
+- Reach a C++/CUDA source in a kernel package's `csrc/` through that package's `_csrc`: `csrc_include("<file>")` for compiler flags, `csrc_path("<file>")` for a path.
 
 - Each TileLang kernel is one `@T.prim_func` whose body opens `with T.Kernel(...)`; sub-routines use `@T.macro`, never nested `prim_func`.
 

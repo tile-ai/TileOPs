@@ -1,4 +1,4 @@
-"""Pooling call specs and the kernel interfaces their implementations inherit."""
+"""Pooling call specs and kernel interfaces."""
 
 import dataclasses
 from abc import abstractmethod
@@ -33,8 +33,8 @@ __all__ = [
 class AvgPoolCall(CallSpec):
     """One average-pooling call over an ``(n, c_in, *size)`` input.
 
-    ``size``, ``window``, ``stride`` and ``pad`` hold one entry per spatial axis, in the
-    input's axis order, so the same record serves the 1d, 2d and 3d interfaces.
+    ``size``, ``window``, ``stride`` and ``pad`` hold one entry per spatial axis, in the input's
+    axis order.
     """
 
     n: int = 0
@@ -104,22 +104,21 @@ class AvgPool1dFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Average each window of ``x``'s length axis; nothing is written in place.
+        """Average each window of ``x``'s length axis.
 
         Padding is not read: a window overlapping it sums the input elements it covers.
-        The output aliases no input.
 
         Args:
-            x: The input, ``(call.n, call.c_in, call.size[0])`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order.
+            x: The input, ``(call.n, call.c_in, call.size[0])`` in ``call.dtype``, contiguous in
+                that axis order.
 
         Returns:
-            A new contiguous ``(call.n, call.c_in, out_l)`` tensor in ``call.dtype`` on
-            ``call.device``, where ``out_l`` follows ``call.window``, ``call.stride``,
-            ``call.pad`` and ``call.ceil_mode`` as ``torch.nn.functional.avg_pool1d``
-            defines it. A window's divisor is the count of positions it covers, the padded
-            ones included exactly when ``call.count_include_pad``. Sums accumulate in
-            ``float32`` and are cast back at the store.
+            A new contiguous ``(call.n, call.c_in, out_l)`` tensor in ``call.dtype``, where
+            ``out_l`` follows ``call.window``, ``call.stride``, ``call.pad`` and
+            ``call.ceil_mode`` as ``torch.nn.functional.avg_pool1d`` defines it. A window's
+            divisor is the count of positions it covers, the padded ones included exactly when
+            ``call.count_include_pad``. Sums accumulate in ``float32`` and are cast back at the
+            store.
         """
 
 
@@ -130,23 +129,21 @@ class AvgPool2dFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Average each window of ``x``'s spatial axes; nothing is written in place.
+        """Average each window of ``x``'s spatial axes.
 
         Padding is not read: a window overlapping it sums the input elements it covers.
-        The output aliases no input.
 
         Args:
-            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order.
+            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, contiguous in
+                that axis order.
 
         Returns:
-            A new contiguous ``(call.n, call.c_in, out_h, out_w)`` tensor in ``call.dtype``
-            on ``call.device``, with the output extents
-            ``torch.nn.functional.avg_pool2d`` gives for ``call.window``, ``call.stride``,
-            ``call.pad`` and ``call.ceil_mode``. A window's divisor is
-            ``call.divisor_override`` where it is set, else the count of positions the
-            window covers with the padded ones included exactly when
-            ``call.count_include_pad``. Sums accumulate in ``float32``.
+            A new contiguous ``(call.n, call.c_in, out_h, out_w)`` tensor in ``call.dtype``, with
+            the output extents ``torch.nn.functional.avg_pool2d`` gives for ``call.window``,
+            ``call.stride``, ``call.pad`` and ``call.ceil_mode``. A window's divisor is
+            ``call.divisor_override`` where it is set, else the count of positions the window
+            covers with the padded ones included exactly when ``call.count_include_pad``. Sums
+            accumulate in ``float32``.
         """
 
 
@@ -157,23 +154,21 @@ class AvgPool3dFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Average each window of ``x``'s spatial axes; nothing is written in place.
+        """Average each window of ``x``'s spatial axes.
 
         Padding is not read: a window overlapping it sums the input elements it covers.
-        The output aliases no input.
 
         Args:
-            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order.
+            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, contiguous in
+                that axis order.
 
         Returns:
             A new contiguous ``(call.n, call.c_in, out_d, out_h, out_w)`` tensor in
-            ``call.dtype`` on ``call.device``, with the output extents
-            ``torch.nn.functional.avg_pool3d`` gives for ``call.window``, ``call.stride``,
-            ``call.pad`` and ``call.ceil_mode``. A window's divisor is
-            ``call.divisor_override`` where it is set, else the count of positions the
-            window covers with the padded ones included exactly when
-            ``call.count_include_pad``. Sums accumulate in ``float32``.
+            ``call.dtype``, with the output extents ``torch.nn.functional.avg_pool3d`` gives for
+            ``call.window``, ``call.stride``, ``call.pad`` and ``call.ceil_mode``. A window's
+            divisor is ``call.divisor_override`` where it is set, else the count of positions the
+            window covers with the padded ones included exactly when ``call.count_include_pad``.
+            Sums accumulate in ``float32``.
         """
 
 
@@ -184,22 +179,20 @@ class MaxPool1dFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Take each window's maximum; nothing is written in place.
+        """Take each window's maximum.
 
-        A window's positions step by ``call.dilation``. The padded positions read as
-        negative infinity, so a window covering only padding yields it. The output aliases
-        no input.
+        A window's positions step by ``call.dilation``. The padded positions read as negative
+        infinity, so a window covering only padding yields it.
 
         Args:
-            x: The input, ``(call.n, call.c_in, call.size[0])`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order.
+            x: The input, ``(call.n, call.c_in, call.size[0])`` in ``call.dtype``, contiguous in
+                that axis order.
 
         Returns:
-            A new contiguous ``(call.n, call.c_in, out_l)`` tensor in ``call.dtype`` on
-            ``call.device``, with the output extents ``torch.nn.functional.max_pool1d``
-            gives for ``call.window``, ``call.stride``, ``call.pad``, ``call.dilation``
-            and ``call.ceil_mode``. The comparison runs in float32 and the result is stored in
-            ``call.dtype``.
+            A new contiguous ``(call.n, call.c_in, out_l)`` tensor in ``call.dtype``, with the
+            output extents ``torch.nn.functional.max_pool1d`` gives for ``call.window``,
+            ``call.stride``, ``call.pad``, ``call.dilation`` and ``call.ceil_mode``. The
+            comparison runs in float32 and the result is stored in ``call.dtype``.
         """
 
 
@@ -210,22 +203,20 @@ class MaxPool2dFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Take each window's maximum; nothing is written in place.
+        """Take each window's maximum.
 
-        A window's positions step by ``call.dilation``. The padded positions read as
-        negative infinity, so a window covering only padding yields it. The output aliases
-        no input.
+        A window's positions step by ``call.dilation``. The padded positions read as negative
+        infinity, so a window covering only padding yields it.
 
         Args:
-            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order.
+            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, contiguous in
+                that axis order.
 
         Returns:
-            A new contiguous ``(call.n, call.c_in, out_h, out_w)`` tensor in ``call.dtype`` on
-            ``call.device``, with the output extents ``torch.nn.functional.max_pool2d``
-            gives for ``call.window``, ``call.stride``, ``call.pad``, ``call.dilation``
-            and ``call.ceil_mode``. The comparison runs in float32 and the result is stored in
-            ``call.dtype``.
+            A new contiguous ``(call.n, call.c_in, out_h, out_w)`` tensor in ``call.dtype``, with
+            the output extents ``torch.nn.functional.max_pool2d`` gives for ``call.window``,
+            ``call.stride``, ``call.pad``, ``call.dilation`` and ``call.ceil_mode``. The
+            comparison runs in float32 and the result is stored in ``call.dtype``.
         """
 
 
@@ -236,21 +227,20 @@ class MaxPool3dFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Take each window's maximum; nothing is written in place.
+        """Take each window's maximum.
 
-        A window's positions step by ``call.dilation``. The padded positions read as
-        negative infinity, so a window covering only padding yields it. The output aliases
-        no input.
+        A window's positions step by ``call.dilation``. The padded positions read as negative
+        infinity, so a window covering only padding yields it.
 
         Args:
-            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order.
+            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, contiguous in
+                that axis order.
 
         Returns:
-            A new contiguous ``(call.n, call.c_in, out_d, out_h, out_w)`` tensor in ``call.dtype`` on
-            ``call.device``, with the output extents ``torch.nn.functional.max_pool3d``
-            gives for ``call.window``, ``call.stride``, ``call.pad``, ``call.dilation``
-            and ``call.ceil_mode``. The comparison runs in float32 and the result is stored in
+            A new contiguous ``(call.n, call.c_in, out_d, out_h, out_w)`` tensor in
+            ``call.dtype``, with the output extents ``torch.nn.functional.max_pool3d`` gives for
+            ``call.window``, ``call.stride``, ``call.pad``, ``call.dilation`` and
+            ``call.ceil_mode``. The comparison runs in float32 and the result is stored in
             ``call.dtype``.
         """
 
@@ -262,21 +252,20 @@ class MaxPool1dIndicesFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Take each window's maximum and where it sat; nothing is written in place.
+        """Take each window's maximum and where it sat.
 
-        A window's positions step by ``call.dilation``. The padded positions read as
-        negative infinity. Neither output aliases an input.
+        A window's positions step by ``call.dilation``. The padded positions read as negative
+        infinity.
 
         Args:
-            x: The input, ``(call.n, call.c_in, call.size[0])`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order.
+            x: The input, ``(call.n, call.c_in, call.size[0])`` in ``call.dtype``, contiguous in
+                that axis order.
 
         Returns:
-            New contiguous ``(values, indices)`` on ``call.device``, both
-            ``(call.n, call.c_in, out_l)`` with the extents
-            ``torch.nn.functional.max_pool1d`` gives: ``values`` in ``call.dtype``, and
-            ``indices`` in ``int64``, each the flat position of its maximum within the
-            input's length axis. A tie takes the lowest position.
+            New contiguous ``(values, indices)``, both ``(call.n, call.c_in, out_l)`` with the
+            extents ``torch.nn.functional.max_pool1d`` gives: ``values`` in ``call.dtype``, and
+            ``indices`` in ``int64``, each the flat position of its maximum within the input's
+            length axis. A tie takes the lowest position.
         """
 
 
@@ -287,20 +276,19 @@ class MaxPool2dIndicesFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Take each window's maximum and where it sat; nothing is written in place.
+        """Take each window's maximum and where it sat.
 
-        A window's positions step by ``call.dilation``. The padded positions read as
-        negative infinity. Neither output aliases an input.
+        A window's positions step by ``call.dilation``. The padded positions read as negative
+        infinity.
 
         Args:
-            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order.
+            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, contiguous in
+                that axis order.
 
         Returns:
-            New contiguous ``(values, indices)`` on ``call.device``, both
-            ``(call.n, call.c_in, out_h, out_w)`` with the extents
-            ``torch.nn.functional.max_pool2d`` gives: ``values`` in ``call.dtype``, and
-            ``indices`` in ``int64``, each the flat position of its maximum within the
+            New contiguous ``(values, indices)``, both ``(call.n, call.c_in, out_h, out_w)`` with
+            the extents ``torch.nn.functional.max_pool2d`` gives: ``values`` in ``call.dtype``,
+            and ``indices`` in ``int64``, each the flat position of its maximum within the
             input's ``(h, w)`` plane. A tie takes the lowest position.
         """
 
@@ -312,21 +300,21 @@ class MaxPool3dIndicesFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Take each window's maximum and where it sat; nothing is written in place.
+        """Take each window's maximum and where it sat.
 
-        A window's positions step by ``call.dilation``. The padded positions read as
-        negative infinity. Neither output aliases an input.
+        A window's positions step by ``call.dilation``. The padded positions read as negative
+        infinity.
 
         Args:
-            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, on
-                ``call.device``, contiguous in that axis order.
+            x: The input, ``(call.n, call.c_in, *call.size)`` in ``call.dtype``, contiguous in
+                that axis order.
 
         Returns:
-            New contiguous ``(values, indices)`` on ``call.device``, both
+            New contiguous ``(values, indices)``, both
             ``(call.n, call.c_in, out_d, out_h, out_w)`` with the extents
             ``torch.nn.functional.max_pool3d`` gives: ``values`` in ``call.dtype``, and
-            ``indices`` in ``int64``, each the flat position of its maximum within the
-            input's ``(d, h, w)`` volume. A tie takes the lowest position.
+            ``indices`` in ``int64``, each the flat position of its maximum within the input's
+            ``(d, h, w)`` volume. A tie takes the lowest position.
         """
 
 
@@ -337,23 +325,21 @@ class AdaptiveAvgPool2dFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Average each output cell's input window; nothing is written in place.
+        """Average each output cell's input window.
 
         Output cell ``(i, j)`` averages the input rows ``floor(i * h_in / out_h)`` up to
         ``ceil((i + 1) * h_in / out_h)`` and the columns given the same way, as
-        ``torch.nn.functional.adaptive_avg_pool2d`` defines it. Windows may overlap, the
-        divisor is the count of positions the window covers, and sums accumulate in
-        ``float32``. The output aliases no input.
+        ``torch.nn.functional.adaptive_avg_pool2d`` defines it. Windows may overlap, the divisor
+        is the count of positions the window covers, and sums accumulate in ``float32``.
 
         Args:
             x: The input, ``(call.n, call.c_in, call.h_in, call.w_in)``, or
-                ``(call.c_in, call.h_in, call.w_in)`` when ``call.n`` is 1 and the caller
-                passed an unbatched input, in ``call.dtype`` on ``call.device``, contiguous
-                in that axis order.
+                ``(call.c_in, call.h_in, call.w_in)`` when ``call.n`` is 1 and the caller passed
+                an unbatched input, in ``call.dtype``, contiguous in that axis order.
 
         Returns:
-            A new contiguous tensor in ``call.dtype`` on ``call.device``, of ``x``'s rank,
-            with the trailing two axes replaced by ``(call.out_h, call.out_w)``.
+            A new contiguous tensor in ``call.dtype``, of ``x``'s rank, with the trailing two
+            axes replaced by ``(call.out_h, call.out_w)``.
         """
 
 
@@ -364,23 +350,21 @@ class AdaptiveMaxPool2dFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Take each output cell's window maximum; nothing is written in place.
+        """Take each output cell's window maximum.
 
-        Output cell ``(i, j)`` takes the maximum over the input rows
-        ``floor(i * h_in / out_h)`` up to ``ceil((i + 1) * h_in / out_h)`` and the columns
-        given the same way, which is what ``torch.nn.functional.adaptive_max_pool2d`` uses.
-        Every window holds at least one position, so no fill value is read. The output
-        aliases no input.
+        Output cell ``(i, j)`` takes the maximum over the input rows ``floor(i * h_in / out_h)``
+        up to ``ceil((i + 1) * h_in / out_h)`` and the columns given the same way, which is what
+        ``torch.nn.functional.adaptive_max_pool2d`` uses. Every window holds at least one
+        position, so no fill value is read.
 
         Args:
             x: The input, ``(call.n, call.c_in, call.h_in, call.w_in)``, or
-                ``(call.c_in, call.h_in, call.w_in)`` when ``call.n`` is 1 and the caller
-                passed an unbatched input, in ``call.dtype`` on ``call.device``, contiguous
-                in that axis order.
+                ``(call.c_in, call.h_in, call.w_in)`` when ``call.n`` is 1 and the caller passed
+                an unbatched input, in ``call.dtype``, contiguous in that axis order.
 
         Returns:
-            A new contiguous tensor in ``call.dtype`` on ``call.device``, of ``x``'s rank,
-            with the trailing two axes replaced by ``(call.out_h, call.out_w)``.
+            A new contiguous tensor in ``call.dtype``, of ``x``'s rank, with the trailing two
+            axes replaced by ``(call.out_h, call.out_w)``.
         """
 
 
@@ -391,25 +375,23 @@ class AdaptiveMaxPool2dIndicesFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Take each output cell's window maximum and where it sat; nothing is written in place.
+        """Take each output cell's window maximum and where it sat.
 
         The windows are the ones ``torch.nn.functional.adaptive_max_pool2d`` uses: cell
         ``(i, j)`` covers the rows ``floor(i * h_in / out_h)`` up to
-        ``ceil((i + 1) * h_in / out_h)`` and the columns given the same way. Every window
-        holds at least one position. Neither output aliases an input.
+        ``ceil((i + 1) * h_in / out_h)`` and the columns given the same way. Every window holds
+        at least one position.
 
         Args:
             x: The input, ``(call.n, call.c_in, call.h_in, call.w_in)``, or
-                ``(call.c_in, call.h_in, call.w_in)`` when ``call.n`` is 1 and the caller
-                passed an unbatched input, in ``call.dtype`` on ``call.device``, contiguous
-                in that axis order.
+                ``(call.c_in, call.h_in, call.w_in)`` when ``call.n`` is 1 and the caller passed
+                an unbatched input, in ``call.dtype``, contiguous in that axis order.
 
         Returns:
-            New contiguous ``(values, indices)`` on ``call.device``, of ``x``'s rank, with
-            the trailing two axes replaced by ``(call.out_h, call.out_w)``: ``values`` in
-            ``call.dtype``, and ``indices`` in ``int64``, each the flat position of its
-            maximum within the input's ``(h_in, w_in)`` plane. A tie takes the lowest
-            position.
+            New contiguous ``(values, indices)``, of ``x``'s rank, with the trailing two axes
+            replaced by ``(call.out_h, call.out_w)``: ``values`` in ``call.dtype``, and
+            ``indices`` in ``int64``, each the flat position of its maximum within the input's
+            ``(h_in, w_in)`` plane. A tie takes the lowest position.
         """
 
 
@@ -425,11 +407,11 @@ class MeanPoolingFwdInterface(KernelInterface):
         cu_seqlens: torch.Tensor | None,
         chunk_indices: torch.Tensor | None,
     ) -> torch.Tensor:
-        """Average each chunk over the sequence axis; nothing is written in place.
+        """Average each chunk over the sequence axis.
 
-        Every tensor is contiguous on ``call.device``. A chunk is divided by the tokens it
-        actually holds, so a short last chunk averages no padding. Sums accumulate in
-        ``call.accum_dtype`` and are cast back at the boundary.
+        Every tensor is contiguous. A chunk is divided by the tokens it actually holds, so a
+        short last chunk averages no padding. Sums accumulate in ``call.accum_dtype`` and are
+        cast back at the boundary.
 
         Args:
             x: ``(call.batch_size, call.seq_len, call.heads, call.dim)`` in ``call.dtype``.

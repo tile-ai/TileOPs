@@ -10,14 +10,16 @@
 - ``and`` / ``or`` with a non-bool constant operand in a ``@T.prim_func`` or ``@T.macro``
   body, where TIR yields a bool rather than the operand.
 - A file-level ``# ruff: noqa`` or ``# flake8: noqa``.
-- ``os.environ`` or ``os.getenv`` in ``src/tileops/``, ``targets/``, ``workloads/`` or ``benchmarks/``, and
-  ``monkeypatch.setenv`` in ``tests/`` or ``benchmarks/``; that code takes arguments.
-- TileLang's ``autotune`` reached in ``src/tileops/``, ``targets/``, ``workloads/`` or ``benchmarks/``
-  outside ``tileops._kernels.autotune``; its cache key leaves out the input supplier.
+- ``os.environ`` or ``os.getenv`` in ``src/tileops/``, ``targets/``, ``workloads/`` or
+  ``benchmarks/``, and ``monkeypatch.setenv`` in ``tests/`` or ``benchmarks/``; that code takes
+  arguments.
+- TileLang's ``autotune`` reached in ``src/tileops/``, ``targets/``, ``workloads/`` or
+  ``benchmarks/`` outside ``tileops._kernels.autotune``; its cache key leaves out the input
+  supplier.
 - A ``functools`` memo cache in ``src/tileops/_kernels/`` or ``targets/`` outside
-  ``tileops._kernels.build_target`` without a documented device-independent exemption,
-  and a JIT object made at module or class scope there
-  that ``@target_cache`` does not wrap; a cached build is keyed by the target it was built for.
+  ``tileops._kernels.build_target`` without a documented device-independent exemption, and a JIT
+  object made at module or class scope there that ``@target_cache`` does not wrap; a cached build
+  is keyed by the target it was built for.
 - A ``call_extern`` / ``call_pure_extern`` target that is neither ``tileops::...`` nor in
   ``_EXTERN_TARGETS``, or that does not resolve to strings bound in the same file. Call the
   ``T.*`` intrinsic that emits it; a function no intrinsic emits joins ``_EXTERN_TARGETS``
@@ -27,12 +29,12 @@
   field, as the start of a declared name.
 - Outside ``tileops._kernels.build_target``, a list or tuple holding both
   ``*CUDA_COMPILE_FLAGS`` and ``"-DENABLE_BF16"``; that is ``CUDA_BF16_COMPILE_FLAGS``.
-- ``self.dtype_to_str(self.dtype)`` in a kernel class there outside
-  ``Kernel`` itself; that is ``self.dtype_str``.
-- There too, a class whose first base is ``Kernel`` overriding
-  ``_compile``, ``entry_for`` or ``default_config`` with the kind (sync or async),
-  decorators, parameter names and defaults, and body of ``Kernel``'s own, docstrings and
-  annotations aside; the override changes nothing.
+- ``self.dtype_to_str(self.dtype)`` in a kernel class of ``src/tileops/_kernels/`` or
+  ``targets/`` other than ``Kernel``; that is ``self.dtype_str``.
+- In the same trees, a class whose first base is ``Kernel`` overriding ``_compile``,
+  ``entry_for`` or ``default_config`` with the kind (sync or async), decorators, parameter names
+  and defaults, and body of ``Kernel``'s own, docstrings and annotations aside; the override
+  changes nothing.
 
 A ``csrc`` header among the named files runs the default scan.
 

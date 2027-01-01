@@ -20,7 +20,7 @@ FLAGGED = [
 ]
 
 ACCEPTED = [
-    pytest.param("src/tileops/csrc/gemm.cu", id="cuda-in-csrc"),
+    pytest.param("src/tileops/trace/csrc/gemm.cu", id="cuda-in-csrc"),
     pytest.param(
         "targets/nvidia/h200/tileops_nvidia_h200/csrc/gemm.cu", id="cuda-in-kernel-package-csrc"
     ),

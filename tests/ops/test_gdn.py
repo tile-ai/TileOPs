@@ -552,7 +552,7 @@ def test_gdn_partitioned_prefill_normalizes_the_key_it_stages() -> None:
 
 
 def _check_partitioned(workload, *inputs, **params) -> None:
-    """Check a call the in-tree prefill walks in partitions."""
+    """Check a call the default prefill walks in partitions."""
     check(workload, GDNFwdOp(**params, target=BUILTIN), *inputs)
 
 
@@ -1432,7 +1432,7 @@ def test_gdn_mixed_compiled_refusal_preserves_decode():
 
 
 def _check_mixed_refusal(mixed):
-    """A valid decode must not advance when no in-tree kernel serves the prompt."""
+    """A valid decode must not advance when no default kernel serves the prompt."""
     device = run_device()
     pool = torch.randn(4, 2, 64, 64, device=device)
     before = pool.clone()

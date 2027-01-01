@@ -7,29 +7,11 @@ __all__ = ["grouped_gemm_entry"]
 
 
 def grouped_gemm_entry(cls: type, call: GroupedGEMMCall) -> Entry:
-    """The entry for a grouped-GEMM candidate: both take the same construction arguments.
-
-    The device index is in the identity because the kernel is compiled for the
-    architecture it is built on.
-    """
-    index = call.device_index
-    identity = (
-        call.numel,
-        call.num_experts,
-        call.n,
-        call.k,
-        call.dtype,
-        call.transpose_a,
-        call.transpose_b,
-        index,
-    )
-    return identity, lambda: cls(
-        call.numel,
-        call.num_experts,
-        call.n,
-        call.k,
-        call.dtype,
-        transpose_a=call.transpose_a,
-        transpose_b=call.transpose_b,
-        device_index=index,
-    )
+    """The entry for a grouped-GEMM candidate: all take the same construction arguments."""
+    args = (call.numel, call.num_experts, call.n, call.k, call.dtype)
+    options = {
+        "transpose_a": call.transpose_a,
+        "transpose_b": call.transpose_b,
+        "device_index": call.device_index,
+    }
+    return (*args, *options.values()), lambda: cls(*args, **options)

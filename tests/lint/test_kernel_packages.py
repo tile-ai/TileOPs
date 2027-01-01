@@ -39,12 +39,14 @@ def test_a_lint_and_its_hook_cover_the_kernel_packages(hook: str) -> None:
     trees = [REPO_ROOT / tree for tree in getattr(lint, LINTS[hook])]
     pattern = re.compile(HOOKS[hook]["files"])
     for package in kernel_packages().values():
-        assert any(tree.is_relative_to(package) or package.is_relative_to(tree) for tree in trees)
+        assert any(
+            tree.is_relative_to(package) or package.is_relative_to(tree) for tree in trees
+        ), f"{hook} scans {trees}, without {package}"
     for tree in trees:
         suffix = ".h" if tree.name == "csrc" else ".py"
         files = [tree] if tree.is_file() else sorted(tree.rglob(f"*{suffix}"))
         missed = [f for f in files if not pattern.search(f.relative_to(REPO_ROOT).as_posix())]
-        assert missed == []
+        assert missed == [], hook
 
 
 @pytest.mark.parametrize(

@@ -264,16 +264,12 @@ def test_every_op_test_file_reaches_the_targeted_arm() -> None:
 
 
 def test_every_native_source_forces_gpu_smoke() -> None:
-    """Kernels compile `src/tileops/csrc` in at build time; a file the arm misses
-    reads as a non-Python change and skips GPU smoke."""
-    arms = re.findall(r"^\s*(src/tileops/csrc[^)\n]*)\)\s*$", _policy_script(), re.M)
-    assert len(arms) == 1, f"expected one src/tileops/csrc case arm, found {arms}"
+    """A native source the arm misses reads as a non-Python change and skips GPU smoke."""
+    arms = re.findall(r"^\s*(src/tileops/trace/csrc[^)\n]*)\)\s*$", _policy_script(), re.M)
+    assert len(arms) == 1, f"expected one src/tileops/trace/csrc case arm, found {arms}"
 
-    # Read off the tree, not `git ls-files`: a test that needs a repository
-    # cannot run from an installed package or an exported source archive, and
-    # the question is which files exist, which the directory answers.
     sources = []
-    for root in (REPO_ROOT / "src/tileops/csrc", *REPO_ROOT.glob("targets/*/*/*/csrc")):
+    for root in (REPO_ROOT / "src/tileops/trace/csrc", *REPO_ROOT.glob("targets/*/*/*/csrc")):
         found = sorted(str(p.relative_to(REPO_ROOT)) for p in root.rglob("*") if p.is_file())
         assert found, f"expected native sources under {root}"
         sources += found
