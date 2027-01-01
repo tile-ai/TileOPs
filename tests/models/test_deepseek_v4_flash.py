@@ -11,7 +11,7 @@ import json
 import random
 import time
 import weakref
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from unittest import mock
 
 import pytest
@@ -839,25 +839,42 @@ def _batch_ids() -> torch.Tensor:
     return torch.randint(0, _SMALL["vocab_size"], shape, generator=g).to(run_device())
 
 
+def _chunks(n: int) -> list[int]:
+    """Lengths of the chunks a prompt of ``n`` tokens runs in, which end at 128 and 130 if it is
+    past them. They take four values in all, as each length builds kernels of its own."""
+    chunks = []
+    for start, stop in itertools.pairwise(sorted({0, *(cut for cut in (128, 130) if cut < n), n})):
+        rest, span = stop - start, []
+        for length in (242, 116, 3, 1):
+            span += [length] * (rest // length)
+            rest %= length
+        chunks += reversed(span)
+    return chunks
+
+
 def _prefilled(
-    model, ids: torch.Tensor, cuts: tuple[int, ...] = ()
+    model, ids: torch.Tensor, whole: Container[int] = ()
 ) -> tuple[RequestCache, list[list[torch.Tensor]]]:
-    """A cache, every byte 0x7F before ``prefill_batch`` ran the requests' prompts, each cut at
-    those of ``cuts`` it reaches past, and by slot a list of the logits of its prompt's last token,
-    if it has a prompt."""
+    """A cache, every byte 0x7F before ``prefill_batch`` ran the requests' prompts, those of the
+    slots ``whole`` in one chunk and the others in ``_chunks``, and by slot a list of the logits of
+    its prompt's last token, if it has a prompt."""
     cache = RequestCache(model.config, len(_PROMPTS), _BATCH_LEN, model.device)
     for t in _tensors(cache.layers):
         t.fill_(0x7F)
     slots, logits = [cache.allocate() for _ in _PROMPTS], [[] for _ in _PROMPTS]
-    for start, stop in itertools.pairwise((0, *cuts, _BATCH_LEN)):
-        slots = [slot for slot in slots if _PROMPTS[slot] > start]
-        chunks = [ids[slot, start : min(stop, _PROMPTS[slot])] for slot in slots]
-        out = model.prefill_batch(chunks, [start] * len(slots), slots, cache)
+    chunks = [[n] if slot in whole else _chunks(n) for slot, n in enumerate(_PROMPTS)]
+    while slots := [slot for slot in slots if chunks[slot]]:
+        starts = [cache.passed[slot] for slot in slots]
+        ends = [start + chunks[slot].pop(0) for slot, start in zip(slots, starts, strict=True)]
+        tokens = [ids[slot, a:b] for slot, a, b in zip(slots, starts, ends, strict=True)]
+        out = model.prefill_batch(tokens, starts, slots, cache)
         for slot, row in zip(slots, out.split(1), strict=True):
             logits[slot] = [row]
     return cache, logits
 
 
+# Each chunk length builds its own kernels; without cached ones this outlasts the nightly's limit.
+@pytest.mark.timeout(1800, method="thread")
 @pytest.mark.sm90
 def test_batched_steps_match_the_official_model_run_a_request_at_a_time(checkpoint):
     """Each request's logits of its prompt, run in chunks cut inside windows of 4 and at the end of
@@ -873,7 +890,7 @@ def test_batched_steps_match_the_official_model_run_a_request_at_a_time(checkpoi
         path, device=run_device(), max_seq_len=_BATCH_LEN, cuda_graph=False
     )
     ids = _batch_ids()
-    cache, logits = _prefilled(mine, ids, (3, 128, 130))
+    cache, logits = _prefilled(mine, ids)
     for slots, positions in _batches():
         out = mine.decode_batch(ids[slots, positions], positions, slots, cache)
         for slot, row in zip(slots, out, strict=True):
@@ -914,11 +931,12 @@ def test_a_batch_of_one_gives_the_one_request_step_bitwise(checkpoint, monkeypat
     model = DeepseekV4FlashForCausalLM(config, device=run_device(), max_seq_len=_BATCH_LEN)
     model.load_weights(read_checkpoint(path))
     ids = _batch_ids()
-    cache, logits = _prefilled(model, ids)
+    compared = (16, 1, 15)
+    cache, logits = _prefilled(model, ids, whole=compared)
     with monkeypatch.context() as patch, pytest.raises(MemoryError):
         patch.setattr(model, "_logits", mock.Mock(side_effect=MemoryError))
         model.decode_batch(ids[16, _PROMPTS[16:]], _PROMPTS[16:], [16], cache)
-    for slot in (16, 1, 15):
+    for slot in compared:
         n, row = _PROMPTS[slot], ids[slot : slot + 1]
         assert torch.equal(model(row[:, :n], 0), logits[slot][0]), f"slot {slot}'s prompt"
         for p in range(n, n + 10):
