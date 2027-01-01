@@ -10,16 +10,13 @@ from tilelang import language as T
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
-from tileops._kernels.linear_attention.gla.call_spec import (
-    PASS_CONFIGS,
-    GLACall,
-    dense_refusal,
-)
+from tileops._kernels.linear_attention.gla.call_spec import GLACall, dense_refusal
 from tileops._kernels.linear_attention.gla.dense_prefill_subchunk import (
     _GLADensePrefillKernel,
     gla_fwd_a_kernel,
     gla_precompute_g_kernel,
 )
+from tileops._kernels.linear_attention.gla.pass_configs import PASS_CONFIGS
 
 
 @target_cache(maxsize=32)

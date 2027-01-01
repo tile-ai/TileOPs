@@ -16,6 +16,7 @@ from tileops._kernels.attention.call_spec import (
 )
 from tileops._kernels.attention.gqa.decode import (
     GQADecodeKernel,
+    dense_decode_program,
     gqa_decode_kernel,
 )
 from tileops._kernels.attention.gqa.decode_common import (
@@ -182,9 +183,9 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
 
     @classmethod
     def refusal(cls, call: AttentionCall) -> str | None:
-        """The calls :attr:`AttentionCall.dense_decode_program` names ``"batch1"``, within
+        """The calls :func:`dense_decode_program` names ``"batch1"``, within
         the group and head dimension one 64-row consumer tile holds."""
-        if call.dense_decode_program != "batch1":
+        if dense_decode_program(call) != "batch1":
             return "does not serve this call"
         if call.heads // call.heads_kv > 64 or call.dim > 128:
             return "requires at most 64 heads a KV head and head dimension at most 128"

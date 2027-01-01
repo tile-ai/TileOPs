@@ -23,9 +23,9 @@ from tileops._kernels.constants import (
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops._kernels.gemm.call_spec import GEMMW4A8Call, GEMMW4A8FwdInterface
+from tileops._kernels.gemm.call_spec import W4A8_GROUP_SIZE, GEMMW4A8Call, GEMMW4A8FwdInterface
 from tileops._kernels.gemm.common import flat_view
-from tileops._kernels.gemm.w4a8_repack import GROUP_SIZE, W4A8_LAYOUT
+from tileops._kernels.gemm.w4a8_repack import W4A8_LAYOUT
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.tiling import align_up
 
@@ -48,13 +48,13 @@ def _shared_bytes(
         The bytes without and with the in-CTA partial-sum slots.
     """
     units = warpgroups // unit_warpgroups
-    groups = block_k // GROUP_SIZE
+    groups = block_k // W4A8_GROUP_SIZE
 
     def footprint(nbytes: int) -> int:
         return align_up(nbytes, SHARED_BUFFER_ALIGN_BYTES)
 
     ring = (
-        footprint(units * stages * groups * m_tile * GROUP_SIZE)
+        footprint(units * stages * groups * m_tile * W4A8_GROUP_SIZE)
         + footprint(
             units
             * stages
@@ -94,7 +94,7 @@ def _check_config(m: int, n: int, k: int, cfg: dict, smem_budget: int, sm_count:
         )
     if unit_warpgroups == 2 and n % (2 * WGMMA_ROWS):
         return f"unit_warpgroups 2 needs n a multiple of {2 * WGMMA_ROWS}, got {n}"
-    block_ks = tuple(GROUP_SIZE * groups for groups in (1, 2, 4))
+    block_ks = tuple(W4A8_GROUP_SIZE * groups for groups in (1, 2, 4))
     if block_k not in block_ks:
         return f"block_k {block_k} must be one of {block_ks}"
     if stages < 2:
@@ -192,8 +192,8 @@ def _gemm_w4a8_decode_kernel(
     *unit_partials*.
     """
     units = warpgroups // unit_warpgroups
-    groups_per_chunk = block_k // GROUP_SIZE
-    k_groups = k // GROUP_SIZE
+    groups_per_chunk = block_k // W4A8_GROUP_SIZE
+    k_groups = k // W4A8_GROUP_SIZE
     unit_k = W4A8_LAYOUT.unit_k
     k_slices = k // unit_k
     chunk_slices = block_k // unit_k
@@ -224,7 +224,7 @@ def _gemm_w4a8_decode_kernel(
     rotated = units == 1
     # WGMMA descriptors address shared memory in 16-byte units.
     desc_unit = 16
-    act_stage16 = groups_per_chunk * block_tokens * GROUP_SIZE // desc_unit
+    act_stage16 = groups_per_chunk * block_tokens * W4A8_GROUP_SIZE // desc_unit
     # Named barriers: the consumer warpgroups sync on 4, and each consumer warpgroup takes
     # 8 + its index, below the hardware's 16.
     consumer_bar, consumer_threads = 4, WARPGROUP_THREADS * warpgroups
@@ -241,9 +241,9 @@ def _gemm_w4a8_decode_kernel(
     lane_words = unit_bytes // WARP_LANES // torch.uint32.itemsize
     # K of one WGMMA instruction for FP8 operands.
     mma_k = 32
-    steps_per_group = GROUP_SIZE // mma_k
+    steps_per_group = W4A8_GROUP_SIZE // mma_k
     steps_per_slice = unit_k // mma_k
-    slices_per_group = GROUP_SIZE // unit_k
+    slices_per_group = W4A8_GROUP_SIZE // unit_k
     # Two K64 slices of A fragments: decoding one overlaps the other's WGMMAs.
     ring_slices = 2
     ring = ring_slices * steps_per_slice
@@ -394,7 +394,7 @@ def _gemm_w4a8_decode_kernel(
             for q in T.vectorized(lane_words):
                 vnext[q] = src[q]
             for gi in T.unroll(groups_per_chunk):
-                if (not flip) or gi * GROUP_SIZE < kc:
+                if (not flip) or gi * W4A8_GROUP_SIZE < kc:
                     # Tables of group gi from the quad lane that built them: {a0, a1, b0, b1,
                     # a1 and b1 with entry 7 cleared, selector flips of a negative scale for rows
                     # srow0 and srow0 + 8}.
@@ -443,7 +443,7 @@ def _gemm_w4a8_decode_kernel(
                             boff = (
                                 stage * act_stage16
                                 + (
-                                    (s // steps_per_group) * block_tokens * GROUP_SIZE
+                                    (s // steps_per_group) * block_tokens * W4A8_GROUP_SIZE
                                     + (s % steps_per_group) * mma_k
                                 )
                                 // desc_unit
@@ -646,7 +646,8 @@ def _gemm_w4a8_decode_kernel(
         ):
             with T.Kernel(num_ctas, threads=threads) as cid:
                 aring = T.alloc_shared(
-                    (units * num_stages * groups_per_chunk, block_tokens, GROUP_SIZE), "float8_e4m3"
+                    (units * num_stages * groups_per_chunk, block_tokens, W4A8_GROUP_SIZE),
+                    "float8_e4m3",
                 )
                 wring = T.alloc_shared(
                     (units * num_stages, unit_warpgroups, chunk_units, unit_words), "uint64"
@@ -771,9 +772,9 @@ def _gemm_w4a8_decode_kernel(
                                         leader_scope_threads=WARP_LANES,
                                     )
                             for bx in T.unroll(groups_per_chunk):
-                                k0 = c * block_k + bx * GROUP_SIZE
+                                k0 = c * block_k + bx * W4A8_GROUP_SIZE
                                 T.tma_copy(
-                                    act[0:block_tokens, k0 : k0 + GROUP_SIZE],
+                                    act[0:block_tokens, k0 : k0 + W4A8_GROUP_SIZE],
                                     aring[
                                         (producer_unit * num_stages + s) * groups_per_chunk + bx,
                                         :,
@@ -1095,7 +1096,7 @@ class GEMMW4A8DecodeKernel(Kernel, GEMMW4A8FwdInterface):
     # item's K where K allows: the config selection picks them and the 40-token dispatch rule
     # counts in them.
     _WIDE_UNIT_WARPGROUPS = 2
-    _WIDE_ITEM_K = 4 * GROUP_SIZE
+    _WIDE_ITEM_K = 4 * W4A8_GROUP_SIZE
     base_token_limit = 32
     token_tiles = (8, 16, base_token_limit, 40)
     preferred_over = frozenset({"gemm_w4a8_prefill"})
@@ -1136,8 +1137,8 @@ class GEMMW4A8DecodeKernel(Kernel, GEMMW4A8FwdInterface):
             block_bytes = W4A8_LAYOUT.tile_rows * call.k // 2
             if block_bytes >= board.min_slow_block_stride and block_bytes & (block_bytes - 1) == 0:
                 return f"40-token tiles need {block_bytes}-byte weight blocks off a power of two"
-        if call.group_size != GROUP_SIZE:
-            return f"requires group_size {GROUP_SIZE}"
+        if call.group_size != W4A8_GROUP_SIZE:
+            return f"requires group_size {W4A8_GROUP_SIZE}"
         if (
             call.m < 1
             or call.n <= 0

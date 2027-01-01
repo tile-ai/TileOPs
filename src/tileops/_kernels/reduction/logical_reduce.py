@@ -25,8 +25,6 @@ from tileops._kernels.reduction._primitives import (
     FP32_EXACT_INT_LIMIT,
     down_rows_launcher,
     down_rows_splits,
-    edge_axis_split,
-    edge_extents,
     restore_reduced,
     rows_for_axes,
     tune_by_forward,
@@ -35,6 +33,8 @@ from tileops._kernels.reduction.call_spec import (
     CountNonzeroFwdInterface,
     LogicalReduceCall,
     LogicalReduceFwdInterface,
+    edge_axis_split,
+    edge_extents,
 )
 from tileops._kernels.streaming_load import load16
 from tileops._kernels.tiling import ceil_div

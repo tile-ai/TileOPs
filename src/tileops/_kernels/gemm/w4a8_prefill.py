@@ -19,15 +19,10 @@ from tileops._kernels.constants import (
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops._kernels.gemm.call_spec import GEMMW4A8Call, GEMMW4A8FwdInterface
+from tileops._kernels.gemm.call_spec import W4A8_GROUP_SIZE, GEMMW4A8Call, GEMMW4A8FwdInterface
 from tileops._kernels.gemm.common import flat_view, tma_2d
 from tileops._kernels.gemm.w4a8_decode import GEMMW4A8DecodeKernel
-from tileops._kernels.gemm.w4a8_repack import (
-    GROUP_SIZE,
-    W4A8_LAYOUT,
-    store_scale_table,
-    stored_scale_tables,
-)
+from tileops._kernels.gemm.w4a8_repack import W4A8_LAYOUT, store_scale_table, stored_scale_tables
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.tiling import align_up, grouped_tile_id
 
@@ -999,8 +994,8 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
                 f"m={call.m} is a decode token count "
                 f"(serves m > {GEMMW4A8DecodeKernel.base_token_limit})"
             )
-        if call.group_size != GROUP_SIZE:
-            return f"requires group_size {GROUP_SIZE}, got {call.group_size}"
+        if call.group_size != W4A8_GROUP_SIZE:
+            return f"requires group_size {W4A8_GROUP_SIZE}, got {call.group_size}"
         if call.n <= 0 or call.k <= 0:
             return f"requires positive N and K, got n={call.n}, k={call.k}"
         if call.k % W4A8_LAYOUT.tile_k:

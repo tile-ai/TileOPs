@@ -10,13 +10,9 @@ from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops._kernels.linear_attention.call_spec import StateInput
-from tileops._kernels.linear_attention.gla.call_spec import (
-    PASS_CONFIGS,
-    GLACall,
-    GLAFwdInterface,
-    dense_refusal,
-)
+from tileops._kernels.linear_attention.gla.call_spec import GLACall, GLAFwdInterface, dense_refusal
 from tileops._kernels.linear_attention.gla.chunk_fwd import GLATuningSweep
+from tileops._kernels.linear_attention.gla.pass_configs import PASS_CONFIGS
 from tileops._kernels.linear_attention.v_tile import GEMM_MIN_N, min_gemm_n
 
 __all__ = ["GLADensePrefillSubchunkKernel"]

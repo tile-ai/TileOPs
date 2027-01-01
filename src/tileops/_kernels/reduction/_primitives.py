@@ -42,8 +42,6 @@ __all__ = [
     "compute_tile_n",
     "down_rows_launcher",
     "down_rows_splits",
-    "edge_axis_split",
-    "edge_extents",
     "exp_shifted",
     "exp_shifted_scaled",
     "extrema_combine",
@@ -732,33 +730,6 @@ def _cluster_row_groups(reduced: int) -> int:
     line_bytes = 128
     widest = _LEADING_POLICY.cluster_threads * VECTOR_ACCESS_BYTES // line_bytes
     return min(widest, 1 << (reduced - 1).bit_length())
-
-
-def edge_axis_split(ndim: int, axes: "tuple[int, ...]") -> "tuple[int, int]":
-    """Split *axes* into ``(leading, trailing)`` counts when they hug both edges.
-
-    Returns ``(0, 0)`` unless *axes* is a non-empty prefix plus a non-empty
-    suffix with at least one kept axis in between — the layout an edge-axis
-    reduction handles without permuting the tensor.
-    """
-    k = 0
-    while k < len(axes) and axes[k] == k:
-        k += 1
-    j = len(axes) - k
-    if k == 0 or j == 0:
-        return (0, 0)
-    if tuple(axes[k:]) != tuple(range(ndim - j, ndim)):
-        return (0, 0)
-    if k + j >= ndim:
-        return (0, 0)
-    return (k, j)
-
-
-def edge_extents(shape: "tuple[int, ...]", k: int, j: int) -> "tuple[int, int, int]":
-    """The ``(lead, kept, trail)`` extents of *shape* around a *k*-axis prefix and a *j*-axis
-    suffix."""
-    end = len(shape) - j
-    return prod(shape[:k]), prod(shape[k:end]), prod(shape[end:])
 
 
 def _down_rows_ops(op_kind: str, divisor: float, out_dtype: str, epilogue: str):

@@ -110,7 +110,7 @@ class GQADecodeNarrowGroupKernel(Kernel, GQADenseFwdInterface):
     @classmethod
     def refusal(cls, call: AttentionCall) -> str | None:
         """Serve single-query decode when the KV tiles fill half to one SM90 wave."""
-        if call.dense_decode_program != "split" or call.return_lse or call.batch != 1:
+        if dense_decode_program(call) != "split" or call.return_lse or call.batch != 1:
             return "requires single-request split decode with output only"
         if call.dtype != torch.float16 or call.dim != 128 or call.heads != 8 * call.heads_kv:
             return "requires eight FP16 query heads of width 128 per KV head"
@@ -776,16 +776,45 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         )(*launch)
 
 
+def dense_decode_program(call: AttentionCall) -> str | None:
+    """The SM90 decode program that serves this contiguous call: ``"split"`` (keys in
+    32 parts), ``"batch1"`` or ``"ws"`` (warp-specialized); ``None`` where a prefill or the
+    general decode program serves it.
+
+    For one position, each program serves where its CTAs fill the SMs best; a unit is one
+    batch entry, KV head and 64-row block of its group. ``"ws"`` does not fuse RoPE.
+    """
+    if call.is_fp8 or call.uses_sliding_window or call.arch != 90:
+        return None
+    if call.max_seqlen_q > 1:
+        return "ws" if call.max_seqlen_q <= 64 and not call.fuse_rope else None
+    if call.fuse_rope:
+        if call.batch1_decode((torch.float16,), (128,)):
+            return "batch1"
+        return "split" if call.dim == 128 else None
+    head_block = GQADecodeSplitKernel.HEAD_BLOCK
+    parts = GQADecodeSplitKernel.PARTS
+    units = call.batch * call.heads_kv * -(-(call.heads // call.heads_kv) // head_block)
+    tiles = -(-call.seqlen_kv // GQADecodeSplitKernel.KEY_TILE)
+    if units * tiles <= call.sm_count and call.dim in (64, 128, 256):
+        return "split"
+    if call.dim == 128 and call.sm_count < 2 * units * parts <= 2 * call.sm_count:
+        return "split"
+    if call.batch == 1 and 2 * units * parts <= call.sm_count:
+        return "batch1"
+    return "ws"
+
+
 class GQADecodeSplitKernel(GQADecodeKernel):
     """The general decode program with its keys in 32 parts, for the calls
-    :attr:`AttentionCall.dense_decode_program` names ``"split"``."""
+    :func:`dense_decode_program` names ``"split"``."""
 
     general: bool = False
     # The region is fitted to SM90.
     supported_archs: list[int] = [90]
     preferred_over = frozenset({"gqa_dense_decode_ws"})
     # The program's 64-row block of a KV head's group, its base key tile and its key parts,
-    # which the region in ``AttentionCall.dense_decode_program`` counts CTAs by.
+    # which the region in ``dense_decode_program`` counts CTAs by.
     HEAD_BLOCK = 64
     KEY_TILE = 64
     PARTS = 32
@@ -793,7 +822,7 @@ class GQADecodeSplitKernel(GQADecodeKernel):
     @classmethod
     def refusal(cls, call: AttentionCall) -> str | None:
         """The split's region, within what the general decode program serves."""
-        if call.dense_decode_program != "split":
+        if dense_decode_program(call) != "split":
             return "does not serve this call"
         return super().refusal(call)
 

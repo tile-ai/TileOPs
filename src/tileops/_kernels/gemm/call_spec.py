@@ -12,6 +12,7 @@ from tileops._kernels.constants import QUANT_SCALE_BLOCK
 from tileops._kernels.kernel_base import KernelInterface
 
 __all__ = [
+    "W4A8_GROUP_SIZE",
     "BMMCall",
     "BMMFP8Call",
     "BMMFP8FwdInterface",
@@ -35,6 +36,9 @@ __all__ = [
     "W4A16RepackCall",
     "W4A16RepackFwdInterface",
 ]
+
+# The only weight group along K the W4A8 GEMMs serve.
+W4A8_GROUP_SIZE = 128
 
 
 @dataclasses.dataclass(frozen=True)

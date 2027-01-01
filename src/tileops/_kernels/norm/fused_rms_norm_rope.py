@@ -21,7 +21,7 @@ from tileops._kernels.norm.rms_norm import (
     warp_row_shape,
 )
 from tileops._kernels.quantization.group_quant import exponent_scale, ue8m0_scale_exponent
-from tileops._kernels.rope_positions import rotate_adjacent_pair
+from tileops._kernels.rope.positions import rotate_adjacent_pair
 from tileops._kernels.streaming_load import load16
 from tileops._kernels.warp_reduce import warp_reduce
 

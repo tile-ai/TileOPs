@@ -13,22 +13,14 @@ from tileops._kernels.constants import (
     WARP_LANES,
     WARP_SHUFFLE_STAGES,
 )
-from tileops._kernels.indexing.call_spec import MaskedScatterCall, MaskedScatterFwdInterface
+from tileops._kernels.indexing.call_spec import (
+    MaskedScatterCall,
+    MaskedScatterFwdInterface,
+    mask_runs,
+)
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 
-__all__ = ["MaskedScatterKernel", "mask_runs"]
-
-
-def mask_runs(shape: tuple, mask_shape: tuple) -> tuple[int, int]:
-    """Split the broadcast *shape* at ``lead``: each run of ``run_len`` elements, the trailing
-    axes over which *mask* has extent 1, shares one mask value.
-
-    Returns:
-        ``(lead, run_len)``: the mask holds one value per position of ``shape[:lead]``.
-    """
-    aligned = (1,) * (len(shape) - len(mask_shape)) + tuple(mask_shape)
-    lead = max((i + 1 for i, extent in enumerate(aligned) if extent != 1), default=0)
-    return lead, math.prod(shape[lead:])
+__all__ = ["MaskedScatterKernel"]
 
 
 @target_cache(maxsize=32)

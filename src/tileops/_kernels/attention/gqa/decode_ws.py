@@ -16,7 +16,7 @@ from tileops._kernels.attention.call_spec import (
     GQADenseFwdInterface,
     check_head_groups,
 )
-from tileops._kernels.attention.gqa.decode import GQADecodeKernel
+from tileops._kernels.attention.gqa.decode import GQADecodeKernel, dense_decode_program
 from tileops._kernels.attention.gqa.decode_common import (
     COMPILE_FLAGS,
     allocate_partials,
@@ -437,11 +437,11 @@ class GQADecodeWSKernel(Kernel, GQADenseFwdInterface):
     @classmethod
     def refusal(cls, call: AttentionCall) -> str | None:
         """Unrotated 16-bit dense decode, one query position or the packed positions
-        :attr:`AttentionCall.dense_decode_program` names, at the head dimensions this plan
+        :func:`dense_decode_program` names, at the head dimensions this plan
         builds for."""
         if call.return_lse:
             return "does not return the log-sum-exp"
-        if not (call.dense_decode_region or call.dense_decode_program == "ws"):
+        if not (call.dense_decode_region or dense_decode_program(call) == "ws"):
             return "does not serve this call"
         if call.fuse_rope:
             return "does not fuse RoPE"

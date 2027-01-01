@@ -2,8 +2,6 @@
 
 import math
 import operator
-from abc import abstractmethod
-from dataclasses import dataclass
 
 import tilelang
 import tilelang.language as T
@@ -11,115 +9,31 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.elementwise._division import approx_fdiv
 from tileops._kernels.elementwise.activations import SigmoidFwdKernel, SiLUFwdKernel
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import Kernel
 from tileops._kernels.linear_attention.prefill_common import softplus
 from tileops._kernels.norm._config import block_sum, group_lanes
+from tileops._kernels.sequence_modeling.call_spec import (
+    FusedGatedDeltaNetDecodeCall,
+    FusedGatedDeltaNetDecodeFwdInterface,
+    GatedResidualMixCall,
+    GatedResidualMixFwdInterface,
+    GatedResidualProjectionCall,
+    GatedResidualProjectionFwdInterface,
+    MoEResidualMergeCall,
+    MoEResidualMergeFwdInterface,
+)
 from tileops._kernels.streaming_load import load16_nc_evict_first
 from tileops._kernels.warp_reduce import warp_reduce
 
 __all__ = [
-    "FusedGatedDeltaNetDecodeCall",
-    "FusedGatedDeltaNetDecodeFwdInterface",
     "FusedGatedDeltaNetDecodeKernel",
-    "GatedResidualMixCall",
-    "GatedResidualMixFwdInterface",
     "GatedResidualMixKernel",
-    "GatedResidualProjectionCall",
-    "GatedResidualProjectionFwdInterface",
     "GatedResidualProjectionKernel",
-    "MoEResidualMergeCall",
-    "MoEResidualMergeFwdInterface",
     "MoEResidualMergeKernel",
 ]
-
-
-@dataclass(frozen=True)
-class GatedResidualMixCall(CallSpec):
-    """``batch`` tokens of ``streams`` residual streams ``hidden`` wide, mixed at ``rank``."""
-
-    batch: int = 0
-    streams: int = 0
-    hidden: int = 0
-    rank: int = 0
-    eps: float = 1e-6
-
-
-class GatedResidualMixFwdInterface(KernelInterface):
-    """Grouped RMSNorm, low-rank stream mixing and raw injection logits."""
-
-    request = GatedResidualMixCall
-
-    @abstractmethod
-    def forward(self, residual, norm_weight, joint_weight, up_weight):
-        """Return two BF16 tensors [B,D] and [B,S], mixed input and raw injection logits; no read-only input is modified."""
-
-
-@dataclass(frozen=True)
-class GatedResidualProjectionCall(CallSpec):
-    """``batch`` branches ``branch_width`` wide projected into ``streams`` streams ``hidden``
-    wide."""
-
-    batch: int = 0
-    streams: int = 0
-    hidden: int = 0
-    branch_width: int = 0
-
-
-class GatedResidualProjectionFwdInterface(KernelInterface):
-    """Branch projection injected into the gated residual streams."""
-
-    request = GatedResidualProjectionCall
-
-    @abstractmethod
-    def forward(self, branch, weight, residual, logits):
-        """Return BF16 residual [B,S*D] after projection and gated injection; no read-only input is modified."""
-
-
-@dataclass(frozen=True)
-class FusedGatedDeltaNetDecodeCall(CallSpec):
-    """``batch`` inputs ``hidden`` wide projected to ``projected`` columns, ``channels`` of them
-    convolved, over ``heads`` recurrent states ``head_dim`` square."""
-
-    batch: int = 0
-    hidden: int = 0
-    projected: int = 0
-    channels: int = 0
-    heads: int = 0
-    head_dim: int = 0
-    eps: float = 1e-6
-
-
-class FusedGatedDeltaNetDecodeFwdInterface(KernelInterface):
-    """One projected Gated DeltaNet step over its convolution and recurrent states."""
-
-    request = FusedGatedDeltaNetDecodeCall
-
-    @abstractmethod
-    def forward(self, x, in_weight, conv_weight, conv_state, state, a_log, dt_bias, norm_weight):
-        """Return BF16 gated normalized output [B,H*K]; update both states in place; no read-only input is modified."""
-
-
-@dataclass(frozen=True)
-class MoEResidualMergeCall(CallSpec):
-    """``batch`` expert outputs ``hidden`` wide merged into ``streams`` residual streams."""
-
-    batch: int = 0
-    streams: int = 0
-    hidden: int = 0
-
-
-class MoEResidualMergeFwdInterface(KernelInterface):
-    """Shared and routed expert outputs merged and injected into the residual streams."""
-
-    request = MoEResidualMergeCall
-
-    @abstractmethod
-    def forward(self, shared, routed, shared_logit, logits, residual):
-        """Return BF16 residual [B,S*D] after shared/routed merge and gated injection; no read-only input is modified."""
 
 
 @T.macro

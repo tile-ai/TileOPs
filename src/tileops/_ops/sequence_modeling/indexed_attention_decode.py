@@ -6,11 +6,11 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.sequence_modeling.indexed_attention_decode import (
+from tileops._kernels.sequence_modeling.call_spec import (
     IndexedAttentionDecodeCall,
     IndexedAttentionDecodeFwdInterface,
-    IndexedAttentionDecodeKernel,
 )
+from tileops._kernels.sequence_modeling.indexed_attention_decode import IndexedAttentionDecodeKernel
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 

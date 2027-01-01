@@ -6,25 +6,25 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.sequence_modeling.gated_decode import (
+from tileops._kernels.sequence_modeling.call_spec import (
     FusedGatedDeltaNetDecodeCall,
     FusedGatedDeltaNetDecodeFwdInterface,
-    FusedGatedDeltaNetDecodeKernel,
     GatedResidualMixCall,
     GatedResidualMixFwdInterface,
-    GatedResidualMixKernel,
     GatedResidualProjectionCall,
     GatedResidualProjectionFwdInterface,
-    GatedResidualProjectionKernel,
-    MoEResidualMergeCall,
-    MoEResidualMergeFwdInterface,
-    MoEResidualMergeKernel,
-)
-from tileops._kernels.sequence_modeling.indexed_moe_residual import (
     IndexedMoEResidualCall,
     IndexedMoEResidualFwdInterface,
-    IndexedMoEResidualKernel,
+    MoEResidualMergeCall,
+    MoEResidualMergeFwdInterface,
 )
+from tileops._kernels.sequence_modeling.gated_decode import (
+    FusedGatedDeltaNetDecodeKernel,
+    GatedResidualMixKernel,
+    GatedResidualProjectionKernel,
+    MoEResidualMergeKernel,
+)
+from tileops._kernels.sequence_modeling.indexed_moe_residual import IndexedMoEResidualKernel
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 

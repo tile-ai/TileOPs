@@ -27,7 +27,7 @@ from tileops._kernels.quantization.group_quant import (
     exponent_scale,
     ue8m0_scale_exponent,
 )
-from tileops._kernels.rope_positions import rotate_adjacent_pair
+from tileops._kernels.rope.positions import rotate_adjacent_pair
 from tileops._kernels.transform.hadamard_register import (
     butterflies,
     first_bits,

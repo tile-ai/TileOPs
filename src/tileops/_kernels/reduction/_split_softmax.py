@@ -21,9 +21,9 @@ from tileops._kernels.reduction._primitives import (
     FRAGMENT_ELEMS_PER_THREAD,
     BlockConfigPlanner,
     RowTiledAutotuneMixin,
-    edge_extents,
     rows_for_axes,
 )
+from tileops._kernels.reduction.call_spec import edge_extents
 from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
 
 __all__ = [

@@ -1,42 +1,23 @@
 """Sigmoid-gated mean across residual streams."""
 
-from abc import abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import tilelang
 import tilelang.language as T
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.elementwise.activations import SigmoidFwdKernel
-from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
+from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.sequence_modeling.call_spec import (
+    GatedStreamMeanCall,
+    GatedStreamMeanFwdInterface,
+)
 from tileops._kernels.tiling import ceil_div
 
 __all__ = [
-    "GatedStreamMeanCall",
-    "GatedStreamMeanFwdInterface",
     "GatedStreamMeanKernel",
 ]
-
-
-@dataclass(frozen=True)
-class GatedStreamMeanCall(CallSpec):
-    """Token count, number of residual streams and per-stream width."""
-
-    tokens: int = 0
-    streams: int = 0
-    hidden: int = 0
-
-
-class GatedStreamMeanFwdInterface(KernelInterface):
-    """Round sigmoid and product separately to BF16 before averaging in FP32."""
-
-    request = GatedStreamMeanCall
-
-    @abstractmethod
-    def forward(self, logits, values):
-        """Read BF16 logits and values [T,S,D] and return a fresh BF16 tensor [T,D]."""
 
 
 @target_cache(maxsize=32)

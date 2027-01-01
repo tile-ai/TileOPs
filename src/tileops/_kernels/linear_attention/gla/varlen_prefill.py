@@ -18,11 +18,11 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops._kernels.linear_attention.call_spec import StateInput
 from tileops._kernels.linear_attention.chunk_plan import packed_offsets
 from tileops._kernels.linear_attention.gla.call_spec import (
-    PASS_CONFIGS,
     GLACall,
     GLAFwdInterface,
     extents_refusal,
 )
+from tileops._kernels.linear_attention.gla.pass_configs import PASS_CONFIGS
 from tileops._kernels.linear_attention.prefill_common import locate_chunk
 from tileops._kernels.linear_attention.v_tile import GEMM_MIN_N
 from tileops._kernels.tiling import align_up

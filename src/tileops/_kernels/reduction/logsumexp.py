@@ -15,12 +15,7 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import CompiledProgram
-from tileops._kernels.reduction._primitives import (
-    DEFAULT_THREADS,
-    edge_axis_split,
-    exp_shifted,
-    restore_reduced,
-)
+from tileops._kernels.reduction._primitives import DEFAULT_THREADS, exp_shifted, restore_reduced
 from tileops._kernels.reduction._split_softmax import (
     SoftmaxFamilyKernelBase,
     SoftmaxFamilyRowKernel,
@@ -29,7 +24,11 @@ from tileops._kernels.reduction._split_softmax import (
     make_block_split_fold,
     softmax_split_partials_kernel,
 )
-from tileops._kernels.reduction.call_spec import LogSumExpCall, LogSumExpFwdInterface
+from tileops._kernels.reduction.call_spec import (
+    LogSumExpCall,
+    LogSumExpFwdInterface,
+    edge_axis_split,
+)
 from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
 from tileops._kernels.warp_reduce import warp_reduce
 
