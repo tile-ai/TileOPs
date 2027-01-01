@@ -86,9 +86,9 @@ _PATHS = (
         "rows-past-int32",
         some=(),
     ),
-    # Five groups of 25 accesses on 16 lanes of two: a lane past its group's end would read
+    # Five groups of 13 accesses on 8 lanes of two: a lane past its group's end would read
     # and store the next group's columns of the same row if its slots were not masked.
-    _case([3], 500, _BF16, _FULL, "groups-with-empty-slots", group_size=100),
+    _case([3], 520, _BF16, _FULL, "groups-with-empty-slots", group_size=104),
     # 100 is no multiple of 8: 4-element accesses, 25 on 16 lanes of two, seven slots empty.
     _case([5], 100, _BF16, _FULL, "vec-4"),
     # 10 elements: 2-element accesses, five on 4 lanes of two.
