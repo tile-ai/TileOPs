@@ -356,6 +356,22 @@ def _varlen_generated(dtype="int32", requires=(), some=()):
     return entry
 
 
+def test_boolean_metadata_rejects_nonbinary_values():
+    entry = _varlen_generated(dtype="bool", some=["m"])
+    sig = entry["signature"]
+    sig["forall"]["mask"] = "Seq[Int]"
+    sig["inputs"]["m"].update(shape="[B]", values="as_tensor(mask)")
+    plan = entry_plan("Varlen", entry, _ADTS)
+    row = entry["workloads"][0]
+    case = row["dtype_cases"][0]
+    call = instantiate(plan, {**row, "mask": [0, 1]}, case)
+    mask = call.materialize("cpu")["m"]
+    assert mask.dtype == torch.bool and mask.tolist() == [False, True]
+    for invalid, reason in ((-1, "non-negative list"), (2, "outside bool")):
+        with pytest.raises(RowError, match=reason):
+            instantiate(plan, {**row, "mask": [0, invalid]}, case)
+
+
 def _varlen_starred(p="tuple[int, int, int]", value=None):
     """A generated tensor whose starred axes a fixed-length tuple type counts."""
     entry = _with_param(_varlen_generated(some=["m"]), p={"type": p})
@@ -483,7 +499,7 @@ _ENTRY_ERRORS = [
     ("Varlen", _varlen_empty_chunks(), None),
     ("Varlen", _varlen_with(values="bogus(L)"), "is not a call of a built-in"),
     ("Varlen", _varlen_divided(K=0), "refinement fails: K > 0"),
-    ("Varlen", _varlen_generated(dtype="float32", some=["m"]), "need an int32 or int64 dtype"),
+    ("Varlen", _varlen_generated(dtype="float32", some=["m"]), "need a bool, int32 or int64 dtype"),
     ("Varlen", _varlen_generated(dtype="int64", some=["m"]), None),
     ("Varlen", _varlen_starred(value=[1, 2, 3]), "yields rank 2"),
     (

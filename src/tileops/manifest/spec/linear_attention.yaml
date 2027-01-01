@@ -70,6 +70,9 @@ GDNFwdOp:
   # from slot state_indices[n, num_accepted_tokens[n] - 1] and writes the state after token t
   # to slot state_indices[n, t]. Slot -1 is never written, and a sequence starting from it has
   # unspecified outputs and slots. Slots a call writes are distinct; slot 0 is an ordinary state.
+  # Like vLLM's model_executor/layers/mamba/ops/gather_initial_states.py (gather_initial_states),
+  # a false has_initial_state[n] starts prefill at zero. The final state still goes to
+  # state_indices[n]. FlashInfer's ref_api has no per-sequence history mask.
   family: linear_attention
   status: implemented
   ref_api: flashinfer.gdn_prefill.chunk_gated_delta_rule
@@ -89,7 +92,7 @@ GDNFwdOp:
         cases:
         - {when: false, is: "[Ns]"}
         - {when: true, is: "[Ns, L]"}
-    forall: {B: Dim, S: Dim, H: Dim, HV: Dim, K: Dim, V: Dim, N: Dim, P: Dim, L: Dim, T: "DType[float16 | bfloat16]", seq_lens: "Seq[Int]"}
+    forall: {B: Dim, S: Dim, H: Dim, HV: Dim, K: Dim, V: Dim, N: Dim, P: Dim, L: Dim, T: "DType[float16 | bfloat16]", seq_lens: "Seq[Int]", history: "Seq[Int]"}
     params:
       scale: {type: "float | None", default: null}
       use_qk_l2norm_in_kernel: {type: bool, default: false}
@@ -111,8 +114,9 @@ GDNFwdOp:
       dt_bias: {dtype: float32, shape: "[HV]", type: "Tensor | None", default: null}
       state_indices: {dtype: int32, shape: "Slots[present(num_accepted_tokens), Ns, L]", type: "Tensor | None", default: null, kw_only: true, values: "distinct_ids(slots, P)", requires: ["in_range(-1, P)"]}
       num_accepted_tokens: {dtype: int32, shape: "[Ns]", type: "Tensor | None", default: null, kw_only: true, values: "full((Ns,), 1)", requires: ["in_range(1, L + 1)"]}
+      has_initial_state: {dtype: bool, values: "as_tensor(history)", shape: "[Ns]", type: "Tensor | None", default: null, kw_only: true}
     outputs:
-      o: {dtype: T, shape: "[B, S, HV, V]"}
+      o: {dtype: T, shape: "[B, S, HV, V]", buffer: out, contiguous: true}
       final_state: {dtype: float32, shape: "State[state_v_first, present(state_indices), Ns, P, HV, K, V]", alias: initial_state}
     let:
       # Sequences, and the shape of their slot indices.
@@ -129,6 +133,7 @@ GDNFwdOp:
     - "not present(scale) or -inf < scale < inf"
     - "not present(state_indices) or present(initial_state)"
     - "not present(num_accepted_tokens) or present(state_indices)"
+    - "not present(has_initial_state) or (present(state_indices) and not present(num_accepted_tokens) and (present(cu_seqlens) or S > 1))"
     # A sequence writes the state after each of its tokens to a slot of its own.
     - "not present(num_accepted_tokens) or present(cu_seqlens) or S <= L"
   workloads:
@@ -207,6 +212,7 @@ GDNFwdOp:
   - {B: 64, S: 1, H: 16, HV: 48, K: 128, V: 128, P: 256, use_qk_l2norm_in_kernel: true, state_v_first: true, some: [initial_state, state_indices], dtype_cases: [{T: bfloat16}], label: qwen3.6-27b-dec-pool}
   - {B: 4, S: 1, H: 16, HV: 48, K: 128, V: 128, P: 16, use_qk_l2norm_in_kernel: true, state_v_first: true, some: [initial_state, state_indices], dtype_cases: [{T: bfloat16}], label: qwen3.6-27b-dec-padded}
   - {B: 1, S: 4096, H: 16, HV: 48, K: 128, V: 128, P: 256, seq_lens: [3000, 1000, 96], use_qk_l2norm_in_kernel: true, state_v_first: true, some: [initial_state, cu_seqlens, state_indices], dtype_cases: [{T: bfloat16}], label: qwen3.6-27b-pf-pool}
+  - {B: 1, S: 254, H: 16, HV: 48, K: 128, V: 128, P: 8, seq_lens: [127, 127], history: [0, 1], use_qk_l2norm_in_kernel: true, state_v_first: true, some: [initial_state, cu_seqlens, state_indices, has_initial_state], dtype_cases: [{T: bfloat16}], label: qwen3.6-27b-pf-mixed}
   - {B: 1, S: 256, H: 16, HV: 48, K: 128, V: 128, P: 512, L: 4, seq_lens: "repeat(4, 64)", use_qk_l2norm_in_kernel: true, state_v_first: true, some: [initial_state, cu_seqlens, state_indices, num_accepted_tokens], dtype_cases: [{T: bfloat16}], label: qwen3.6-27b-spec-verify}
   - {B: 64, S: 1, H: 16, HV: 32, K: 128, V: 128, P: 256, use_qk_l2norm_in_kernel: true, state_v_first: true, some: [initial_state, state_indices], dtype_cases: [{T: bfloat16}], label: qwen3.6-35b-a3b-dec-pool}
   - {B: 64, S: 4, H: 16, HV: 32, K: 128, V: 128, P: 512, L: 4, use_qk_l2norm_in_kernel: true, state_v_first: true, some: [initial_state, state_indices, num_accepted_tokens], dtype_cases: [{T: bfloat16}], label: qwen3.6-35b-a3b-spec}

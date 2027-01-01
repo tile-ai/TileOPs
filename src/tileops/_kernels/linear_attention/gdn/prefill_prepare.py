@@ -16,7 +16,7 @@ from tileops._kernels.linear_attention.prefill_common import (
     step_size,
     token_tensor,
 )
-from tileops._kernels.state_pool import state_row
+from tileops._kernels.state_pool import state_pool_type, state_row
 
 
 @target_cache(maxsize=32)
@@ -286,6 +286,8 @@ def _build_correct_h0_kernel(
     use_raw_h0,
     state_v_first: bool = False,
     pooled: bool = False,
+    slot_stride=0,
+    masked: bool = False,
 ):
     block_DV = 32
     cp_batch_size = T.dynamic("cp_batch_size")
@@ -353,7 +355,9 @@ def _build_correct_h0_kernel(
                 )
 
     @T.macro
-    def start_from_raw(raw_h0, slots, ht_buffer, mt_buffer, fallback_mask, seq_map_r2c, cp_h0):
+    def start_from_raw(
+        raw_h0, slots, history, ht_buffer, mt_buffer, fallback_mask, seq_map_r2c, cp_h0
+    ):
         with T.Kernel(T.ceildiv(DV, block_DV) * H * raw_batch_size, threads=128) as (bbhv,):
             bbh, bv = (
                 bbhv // T.ceildiv(DV, block_DV),
@@ -371,21 +375,37 @@ def _build_correct_h0_kernel(
             # layout comes from how the loop consumes it. Hence a plain store.
             if state_v_first:
                 T.copy(
-                    raw_h0[state_row(slots, bb), bh, bv * block_DV : (bv + 1) * block_DV, 0:DK],
+                    raw_h0[
+                        state_row(slots, bb, history if masked else None),
+                        bh,
+                        bv * block_DV : (bv + 1) * block_DV,
+                        0:DK,
+                    ],
                     h_fragment,
                 )
                 for iv, ik in T.Parallel(block_DV, DK):
                     cp_h0[seq_start_idx, bh, bv * block_DV + iv, ik] = raw_h0[
-                        state_row(slots, bb), bh, bv * block_DV + iv, ik
+                        state_row(slots, bb, history if masked else None),
+                        bh,
+                        bv * block_DV + iv,
+                        ik,
                     ]
             else:
                 T.copy(
-                    raw_h0[state_row(slots, bb), bh, 0:DK, bv * block_DV : (bv + 1) * block_DV],
+                    raw_h0[
+                        state_row(slots, bb, history if masked else None),
+                        bh,
+                        0:DK,
+                        bv * block_DV : (bv + 1) * block_DV,
+                    ],
                     h_fragment,
                 )
                 for ik, iv in T.Parallel(DK, block_DV):
                     cp_h0[seq_start_idx, bh, ik, bv * block_DV + iv] = raw_h0[
-                        state_row(slots, bb), bh, ik, bv * block_DV + iv
+                        state_row(slots, bb, history if masked else None),
+                        bh,
+                        ik,
+                        bv * block_DV + iv,
                     ]
 
             kernel_body(
@@ -401,18 +421,22 @@ def _build_correct_h0_kernel(
             )
 
     if use_raw_h0 and pooled:
+        pool_type = state_pool_type((pool_size, H, *state_axes), res_dtype, slot_stride)
 
         @T.prim_func
         def correct_h0_kernel(
-            raw_h0: T.Tensor([pool_size, H, *state_axes], dtype=res_dtype),
+            raw_h0: pool_type,
             slots: T.Tensor([raw_batch_size], dtype="int32"),
+            history: T.Tensor([raw_batch_size], "uint8" if masked else "int32"),
             ht_buffer: T.Tensor([cp_batch_size, H, DK, DV], dtype=buffer_dtype),
             mt_buffer: T.Tensor([cp_batch_size, H, DK, DK], dtype=buffer_dtype),
             fallback_mask: T.Tensor([cp_batch_size, H], dtype=mask_dtype),
             seq_map_r2c: T.Tensor([raw_batch_size + 1], dtype=seqlen_dtype),
             cp_h0: T.Tensor([cp_batch_size, H, *state_axes], dtype=res_dtype),
         ):
-            start_from_raw(raw_h0, slots, ht_buffer, mt_buffer, fallback_mask, seq_map_r2c, cp_h0)
+            start_from_raw(
+                raw_h0, slots, history, ht_buffer, mt_buffer, fallback_mask, seq_map_r2c, cp_h0
+            )
 
     elif use_raw_h0:
 
@@ -425,7 +449,9 @@ def _build_correct_h0_kernel(
             seq_map_r2c: T.Tensor([raw_batch_size + 1], dtype=seqlen_dtype),
             cp_h0: T.Tensor([cp_batch_size, H, *state_axes], dtype=res_dtype),
         ):
-            start_from_raw(raw_h0, None, ht_buffer, mt_buffer, fallback_mask, seq_map_r2c, cp_h0)
+            start_from_raw(
+                raw_h0, None, None, ht_buffer, mt_buffer, fallback_mask, seq_map_r2c, cp_h0
+            )
 
     else:
 
@@ -483,6 +509,8 @@ def correct_initial_states_program(
     use_raw_h0,
     state_v_first,
     pooled=False,
+    slot_stride=0,
+    masked: bool = False,
 ):
     """The program :func:`correct_initial_states` launches.
 
@@ -502,6 +530,8 @@ def correct_initial_states_program(
         use_raw_h0=use_raw_h0,
         state_v_first=state_v_first,
         pooled=pooled,
+        slot_stride=slot_stride,
+        masked=masked,
     )
 
 
@@ -514,6 +544,7 @@ def correct_initial_states(
     seq_map_r2c: torch.Tensor,  # [raw_batch_size + 1]
     state_v_first: bool = False,
     state_indices: torch.Tensor | None = None,  # [raw_batch_size], the slots of raw_h0
+    history: torch.Tensor | None = None,
 ):
     cp_batch_size = fallback_mask.shape[0]
     _, num_heads, k_head_dim, v_head_dim = ht_buffer.shape
@@ -527,7 +558,11 @@ def correct_initial_states(
         device=ht_buffer.device,
     )
     if raw_h0 is not None:
-        slots = () if state_indices is None else (state_indices,)
+        slots = (
+            ()
+            if state_indices is None
+            else (state_indices, state_indices if history is None else history.view(torch.uint8))
+        )
         program(
             raw_h0,
             *slots,

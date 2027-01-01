@@ -137,13 +137,20 @@ def overlap_checks(
 
 
 def aligned(
-    op: Op, plan: _Plan, inputs: tuple, writes: dict[str, torch.Tensor], written: frozenset
+    op: Op,
+    plan: _Plan,
+    inputs: tuple,
+    writes: dict[str, torch.Tensor],
+    written: frozenset,
+    *,
+    layout_only: bool = False,
 ) -> tuple[tuple, dict, tuple]:
     """*inputs* and *writes* with each tensor at a position in ``plan.copied``, counting
     *inputs* then *writes*, replaced by an aligned copy, and the ``(copy, caller's tensor)``
     pairs to copy back.
 
-    A copy holds the caller's values, so an element the implementation leaves unwritten keeps
+    Preflight uses *layout_only* to see the clone's strides without copying its values.
+    A launch copies the caller's values, so an element the implementation leaves unwritten keeps
     them. *written* names the inputs the implementation writes; every entry of *writes* is
     written. A copy hides no overlap: the call has been checked to write no tensor sharing a
     byte with another.
@@ -156,7 +163,7 @@ def aligned(
         back = plan.staging[written] = tuple(i for i in plan.copied if names[i] in writing)
     tensors = list(passed)
     for i in plan.copied:
-        tensors[i] = passed[i].clone()
+        tensors[i] = torch.empty_like(passed[i]) if layout_only else passed[i].clone()
     count = len(leaves(inputs))
     if writes:
         writes = dict(zip(writes, tensors[count:], strict=True))

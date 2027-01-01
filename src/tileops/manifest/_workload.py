@@ -371,10 +371,10 @@ def _dtype_value(node: ast.expr, scope: dict):
     return PRIMITIVES[callee(node.func)](*(_dtype_value(a, scope) for a in node.args))
 
 
-def _within(values, bound: int) -> bool:
+def _within(values, lower: int, upper: int) -> bool:
     if isinstance(values, list):
-        return all(_within(v, bound) for v in values)
-    return is_integer(values) and -bound <= values < bound
+        return all(_within(v, lower, upper) for v in values)
+    return is_integer(values) and lower <= values < upper
 
 
 def _point(sig: Signature, scope: dict, some: set[str]) -> dict:
@@ -815,10 +815,12 @@ def _generate(
     """
     fn = callee(parse(sig.inputs[t].values).func)
     dtype = _dtype_value(b.dtypes[t], scope)
-    # The integer dtypes generated values may take, with their ranges.
-    ranges = {"int32": 2**31, "int64": 2**63}
+    # Reject non-binary values before materialization can coerce them to True.
+    ranges = {"bool": (0, 2), "int32": (-(2**31), 2**31), "int64": (-(2**63), 2**63)}
     if dtype not in ranges:
-        raise RowError(f"tensor {t!r}: generated values need an int32 or int64 dtype, not {dtype}")
+        raise RowError(
+            f"tensor {t!r}: generated values need a bool, int32 or int64 dtype, not {dtype}"
+        )
     args = [_evaluate(a, scope, f"tensor {t!r} values") for a in b.generators[t]]
     values = None
     if metadata:
@@ -828,7 +830,7 @@ def _generate(
             values = GENERATORS[fn](*args)
         except ValueError as exc:
             raise RowError(f"tensor {t!r}: {exc}") from None
-        if not _within(values, ranges[dtype]):
+        if not _within(values, *ranges[dtype]):
             raise RowError(f"tensor {t!r}: {sig.inputs[t].values} yields values outside {dtype}")
     shape = GENERATOR_SHAPES[fn](*(a for a in args if not isinstance(a, random.Random)))
     rank = _fixed_rank(

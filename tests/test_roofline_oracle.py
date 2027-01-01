@@ -1164,10 +1164,36 @@ class TestSpecOnlyRecounts:
             num_accepted_tokens=None,
             o=((2, 1, 2, 4), _BF16),
             final_state=None,  # the pool written above
+            **({"has_initial_state": None} if name == "GDNFwdOp" else {}),
         )
         # Per token and value head: 7 per state value, plus KDA's decay and step terms.
         per_head = 7 * 16 + (4 + 2 * 4 if name == "KDAFwdOp" else 0)
         assert flops == 2 * 2 * per_head + (2 * 4 if name == "KDAFwdOp" else 0)
+
+    def test_gdn_mixed_history_reads_one_slot_and_writes_both(self):
+        row = {"B": 2, "S": 3, "H": 1, "HV": 2, "K": 4, "V": 4, "P": 5}
+        row["some"] = ["initial_state", "state_indices", "has_initial_state"]
+        row["history"] = [0, 1]
+        (_, moved), _call = _evaluated("GDNFwdOp", row, {"T": "bfloat16"})
+        assert moved == _ledger(
+            "GDNFwdOp",
+            q=((2, 3, 1, 4), _BF16),
+            k=((2, 3, 1, 4), _BF16),
+            v=((2, 3, 2, 4), _BF16),
+            g=((2, 3, 2), _BF16),
+            beta=((2, 3, 2), _BF16),
+            initial_state=((1, 2, 4, 4), _F32),
+            initial_state_write=((2, 2, 4, 4), _F32),
+            cu_seqlens=None,
+            cu_seqlens_cpu=None,
+            A_log=None,
+            dt_bias=None,
+            state_indices=((2,), _I32),
+            num_accepted_tokens=None,
+            has_initial_state=((2,), torch.bool),
+            o=((2, 3, 2, 4), _BF16),
+            final_state=None,
+        )
 
     @pytest.mark.parametrize("name", ["GDNFwdOp", "KDAFwdOp"])
     def test_gated_delta_rule_rollback_writes_a_slot_a_token(self, name):
@@ -1193,6 +1219,7 @@ class TestSpecOnlyRecounts:
             num_accepted_tokens=((3,), _I32),
             o=((1, 6, 2, 4), _BF16),
             final_state=None,  # the pool written above
+            **({"has_initial_state": None} if name == "GDNFwdOp" else {}),
         )
 
     def test_causal_conv1d_touches_the_dilated_window_of_each_named_state(self):

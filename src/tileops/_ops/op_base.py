@@ -991,6 +991,18 @@ class Op(ABC):
             plans[key] = plan
         return plan
 
+    def preflight(self, select: Callable[..., object], /, *args: object, **kwargs: object) -> None:
+        """Check and dispatch one part of a composite call before any part writes state.
+
+        Pass the same arguments as to the op. For an in-tree call, *select* receives
+        the manifest inputs in signature order and must only inspect their metadata.
+        Staged tensors have the launch layout but uninitialized contents.
+        A registered target uses its own builder. No kernel runs and the last
+        completed call stays unchanged.
+        """
+        inputs, writes, execution = self._split_forward_args(args, kwargs)
+        self._execute(inputs, writes, execution=execution, preflight=select)
+
     def _execute(
         self,
         inputs: "tuple[torch.Tensor | None, ...]",
@@ -1000,6 +1012,8 @@ class Op(ABC):
         key: object = _UNOBSERVED,
         plan: "_Plan | None" = None,
         addresses: "tuple | None" = None,
+        *,
+        preflight: Callable[..., object] | None = None,
     ) -> object:
         """Run one eager call on whichever set of kernels serves this instance.
 
@@ -1010,6 +1024,10 @@ class Op(ABC):
         not every input the call writes: an op that registers an inplace companion writes
         nothing through its default operator. A caller that already observed the call passes
         its *key*, *plan* and the *addresses* it observed.
+
+        With *preflight*, run the same checks and resolve the implementation without
+        launching it or recording a completed call. The callback selects the in-tree
+        kernel from manifest inputs. A registered target uses its usual builder.
 
         Raises:
             CheckError: A tensor the call writes shares a byte with another call tensor;
@@ -1050,18 +1068,35 @@ class Op(ABC):
                 # its result is built here, so no result check runs. A named target must exist.
                 if self._target_builder is _UNRESOLVED and self.target is not None:
                     select_target(self.target, plan.call.device)
+                if preflight is not None:
+                    calls.pop()
+                    return None
                 result = plan.result_check.empty_result(inputs, writes)
             else:
                 caller_inputs = inputs
                 kernel_written = plan.call.written if written is None else written
                 back = ()
                 if plan.copied:
-                    inputs, writes, back = aligned(self, plan, inputs, writes, kernel_written)
+                    inputs, writes, back = aligned(
+                        self,
+                        plan,
+                        inputs,
+                        writes,
+                        kernel_written,
+                        layout_only=preflight is not None,
+                    )
                 builder = self._target_builder
                 if builder is _UNRESOLVED:
                     # Set before selecting, so a selection that fails halfway is undone too.
                     bound_here = True
                     builder = self._bind_target(plan.call.device)
+                if preflight is not None:
+                    if builder is None:
+                        preflight(*inputs)
+                    else:
+                        self._target_kernel(builder, inputs, plan.call.device)
+                    calls.pop()
+                    return None
                 if builder is not None:
                     result = self._run_on_target(
                         builder, inputs, writes, plan.call.device, kernel_written, execution
@@ -1160,6 +1195,16 @@ class Op(ABC):
             else t
             for name, t in zip(names, inputs, strict=True)
         )
+        kernel = self._target_kernel(builder, inputs, device)
+        result = kernel(*inputs, **writes, **(execution or {}))
+        # An op whose every output is an input it writes returns nothing, as its forward does.
+        outputs = type(self)._signature.sig.outputs
+        if outputs and all(name in names for name in outputs):
+            return None
+        return result
+
+    def _target_kernel(self, builder: object, inputs: tuple, device: torch.device) -> object:
+        """Resolve a target by input specs without launching it or copying inputs."""
         params = self._manifest_params()
         # The builder's description of each input keys the kernel: an absent input keeps its
         # slot as ``None``, so two calls differing only in which one they omit key apart, and a
@@ -1178,12 +1223,7 @@ class Op(ABC):
                     kernel = built[signature] = self._build_target_kernel(
                         builder, device, specs, owned
                     )
-        result = kernel(*inputs, **writes, **(execution or {}))
-        # An op whose every output is an input it writes returns nothing, as its forward does.
-        outputs = type(self)._signature.sig.outputs
-        if outputs and all(name in names for name in outputs):
-            return None
-        return result
+        return kernel
 
     def _traced_device(self, args: tuple, kwargs: dict) -> torch.device:
         """The call device of a ``forward`` call no check placed, from its *args* and

@@ -17,7 +17,7 @@ import tilelang.language as T
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, MAX_BLOCK_THREADS, WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops._kernels.linear_attention.prefill_common import L2NORM_EPS, softplus
-from tileops._kernels.state_pool import state_row
+from tileops._kernels.state_pool import state_pool_type, state_row
 
 __all__ = ["decode_launch", "delta_decode_tl", "key_of"]
 
@@ -94,6 +94,7 @@ def delta_decode_tl(
     tokens: int = 1,
     drafts: int = 1,
     slot_stride: int = 0,
+    direct_out: bool = False,
 ) -> Callable:
     """Build the decode program for one recurrence variant and block shape.
 
@@ -117,6 +118,7 @@ def delta_decode_tl(
         varlen: Under *rollback*, take the sequences packed in one row at the offsets the
             program reads, rather than *tokens* to a row.
         tokens: Under *rollback* without *varlen*, the tokens of each sequence.
+        direct_out: GDN supplies the output buffer as the last input before any returned state.
         slot_stride: Elements between consecutive single-step pool slots, or zero if packed.
         drafts: Under *rollback*, the slots of each sequence, which bound its tokens.
         threads: Threads one block runs, a whole number of warps.
@@ -176,9 +178,16 @@ def delta_decode_tl(
     # Token elements a thread stages as one 16-byte vector of a query or key row.
     token_vector = math.gcd(dim, 8)
 
-    # A pooled build writes the advanced state into the pool, so only the output is returned.
+    # Keep the allocating launch signature unless GDN supplies a destination.
+    if not gated:
+        outputs = [-2, -1]
+    elif pooled:
+        outputs = [] if direct_out else [-1]
+    else:
+        outputs = [-1] if direct_out else [-2, -1]
+
     @tilelang.jit(
-        out_idx=[-1] if pooled else [-2, -1],
+        out_idx=outputs,
         compile_flags=[*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math"],
     )
     def _decode():
@@ -654,11 +663,7 @@ def delta_decode_tl(
                 step(q, k, v, g, beta, A_log, dt_bias, state, slots, accepted, offsets, o, state)
 
         elif pooled:
-            pool_type = (
-                T.StridedTensor(pool_shape, (slot_stride, dim * dim, dim, 1), "float32")
-                if slot_stride
-                else T.Tensor(pool_shape, "float32")
-            )
+            pool_type = state_pool_type(pool_shape, "float32", slot_stride)
 
             @T.prim_func
             def delta_decode(

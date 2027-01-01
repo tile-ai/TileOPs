@@ -267,6 +267,7 @@ class GatedDeltaCall(CallWorkload):
         dt_bias,
         state_indices=None,
         num_accepted_tokens=None,
+        has_initial_state=None,
     ):
         p = self.call.indices
         flags = dict(
@@ -293,10 +294,16 @@ class GatedDeltaCall(CallWorkload):
                 state_indices,
                 num_accepted_tokens,
             )
-        return on_state_pool(
-            lambda state: reference(
+
+        def run(state):
+            if has_initial_state is not None:
+                state = state.masked_fill(~has_initial_state[:, None, None, None], 0)
+            return reference(
                 q, k, v, g, beta, state, cu_seqlens, cu_seqlens_cpu, a_log, dt_bias, **flags
-            ),
+            )
+
+        return on_state_pool(
+            run,
             initial_state,
             state_indices,
         )

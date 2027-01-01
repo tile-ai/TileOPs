@@ -2,10 +2,10 @@
 
 import tilelang.language as T
 
-__all__ = ["state_row"]
+__all__ = ["state_pool_type", "state_row"]
 
 
-def state_row(slots, row):
+def state_row(slots, row, history=None):
     """The row of a state tensor that holds *row*'s state: its slot of a pool, else *row*.
 
     A slot is widened to int64: a pool's flat offsets pass int32 well within one GPU's
@@ -14,5 +14,17 @@ def state_row(slots, row):
 
     A slot of -1 reads and writes nothing: TileLang guards each global access whose index it
     cannot bound with ``0 <= slot < pool``.
+    Pass *history* only for loads. A fresh sequence then reads zero even when
+    its destination slot still contains a previous request's state.
     """
-    return row if slots is None else T.cast(slots[row], "int64")
+    if slots is None:
+        return row
+    slot = T.cast(slots[row], "int64")
+    return slot if history is None else T.if_then_else(history[row] != 0, slot, T.int64(-1))
+
+
+def state_pool_type(shape, dtype, slot_stride):
+    """A four-dimensional pool of packed states, with optional padding between slots."""
+    if not slot_stride:
+        return T.Tensor(shape, dtype)
+    return T.StridedTensor(shape, (slot_stride, shape[2] * shape[3], shape[3], 1), dtype)

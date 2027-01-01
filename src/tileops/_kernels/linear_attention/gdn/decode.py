@@ -85,13 +85,12 @@ class GDNDenseDecodeFwdKernel(StateInput, Kernel, GDNFwdInterface):
         # registers lets the slot read and the state loads go first.
         self.lane_rows = self.state_v_first and self.pooled and not self.rollback
         self.init_config()
-        self.program(self._compile)
         device = self._build_device
         # The parameters this build leaves unread are declared one element wide.
         self._unread = torch.empty(1, dtype=torch.float32, device=device)
         self._unread_offsets = torch.empty(1, dtype=torch.int64, device=device)
 
-    def _compile(self, cfg: dict):
+    def _compile(self, cfg: dict, direct_out: bool = False):
         """The decode program in the block shape *cfg* states."""
         return delta_decode_tl(
             self.batch,
@@ -101,6 +100,7 @@ class GDNDenseDecodeFwdKernel(StateInput, Kernel, GDNFwdInterface):
             self.scale,
             self.dtype_str,
             gated=True,
+            direct_out=direct_out,
             gate_in_kernel=self.gate_in_kernel,
             beta_sigmoid=self.beta_sigmoid,
             allow_neg_eigval=self.allow_neg_eigval,
@@ -157,27 +157,37 @@ class GDNDenseDecodeFwdKernel(StateInput, Kernel, GDNFwdInterface):
         dt_bias: torch.Tensor | None = None,
         state_indices: torch.Tensor | None = None,
         num_accepted_tokens: torch.Tensor | None = None,
+        out: torch.Tensor | None = None,
+        has_initial_state: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         del cu_seqlens_cpu
         self._require_devices(q=q, k=k, v=v, g=g, beta=beta)
         q, k, v, g, beta = (tensor.contiguous() for tensor in (q, k, v, g, beta))
         state = self._state_in(initial_state)
         gate_params = (A_log, dt_bias) if self.gate_in_kernel else (self._unread, self._unread)
-        program = self.program(self._compile)
+        args = (q, k, v, g, beta, *gate_params, state)
         if self.rollback:
             offsets = cu_seqlens if self.varlen else self._unread_offsets
-            return program(
-                q, k, v, g, beta, *gate_params, state, state_indices, num_accepted_tokens, offsets
-            ), state
-        if self.pooled:
-            # The pool is advanced in place and returned as the final state.
-            return program(q, k, v, g, beta, *gate_params, state, state_indices), state
-        return program(q, k, v, g, beta, *gate_params, state)
+            args += (state_indices, num_accepted_tokens, offsets)
+        elif self.pooled:
+            args += (state_indices,)
+        if out is None:
+            result = self.program(self._compile)(*args)
+            return (result, state) if self.pooled else result
+        final = self.program(self._compile, True)(*args, out)
+        return out, state if self.pooled else final
 
 
 @target_cache(maxsize=32)
-@tilelang.jit(out_idx=[6, 7], pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True})
-def _gdn_decode_column_kernel(batch_size, heads, scale, neg_eigval):
+def _gdn_decode_column_kernel(batch_size, heads, scale, neg_eigval, direct_out):
+    compile_column = tilelang.jit(
+        out_idx=[7] if direct_out else [6, 7],
+        pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
+    )
+    return compile_column(_column_program)(batch_size, heads, scale, neg_eigval)
+
+
+def _column_program(batch_size, heads, scale, neg_eigval):
     # A block keeps a 16-column tile of the 128-row state in registers; a thread owns
     # pairs of adjacent columns.
     width, threads = 16, 64
@@ -279,9 +289,11 @@ class GDNColumnDecodeKernel(Kernel, GDNFwdInterface):
         super().__init__(device_index=call.device_index)
         self.call = call
 
-    def _compile(self, cfg):
+    def _compile(self, cfg, direct_out=False):
         call = self.call
-        return _gdn_decode_column_kernel(call.batch, call.heads, call.scale, call.allow_neg_eigval)
+        return _gdn_decode_column_kernel(
+            call.batch, call.heads, call.scale, call.allow_neg_eigval, direct_out
+        )
 
     def forward(
         self,
@@ -297,8 +309,13 @@ class GDNColumnDecodeKernel(Kernel, GDNFwdInterface):
         dt_bias=None,
         state_indices=None,
         num_accepted_tokens=None,
+        out=None,
+        has_initial_state=None,
     ):
         del cu_seqlens, cu_seqlens_cpu, A_log, dt_bias, state_indices, num_accepted_tokens
         self._require_devices(q=q, k=k, v=v, g=g, beta=beta, initial_state=initial_state)
         q, k, v, g, beta = (tensor.contiguous() for tensor in (q, k, v, g, beta))
-        return self.program(self._compile)(q, k, v, g, beta, initial_state)
+        if out is None:
+            return self.program(self._compile)(q, k, v, g, beta, initial_state)
+        final = self.program(self._compile, True)(q, k, v, g, beta, initial_state, out)
+        return out, final

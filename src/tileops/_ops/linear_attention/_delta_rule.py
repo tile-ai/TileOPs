@@ -38,6 +38,8 @@ class _GatedDeltaRuleFwdOp(Op):
         num_accepted_tokens: torch.Tensor | None,
         *,
         slot_stride: int = 0,
+        has_initial_state: torch.Tensor | None = None,
+        out: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         state = initial_state
         if state is not None and not slot_stride:
@@ -53,10 +55,43 @@ class _GatedDeltaRuleFwdOp(Op):
                 num_accepted_tokens,
             )
         )
+        if out is not None or has_initial_state is not None:
+            inputs += (out,)
+        if has_initial_state is not None:
+            inputs += (has_initial_state.contiguous(),)
+        kernel = self._delta_kernel(
+            q,
+            v,
+            initial_state,
+            cu_seqlens,
+            dt_bias,
+            state_indices,
+            num_accepted_tokens,
+            slot_stride,
+        )
+        o, final_state = kernel(*inputs)
+        if state_indices is not None and final_state is not initial_state:
+            # A strided pool was advanced as a contiguous copy; the call updates the caller's.
+            initial_state.copy_(final_state)
+            final_state = initial_state
+        return o, final_state
+
+    def _delta_kernel(
+        self,
+        q,
+        v,
+        initial_state,
+        cu_seqlens,
+        dt_bias,
+        state_indices,
+        num_accepted_tokens,
+        slot_stride,
+    ):
+        """Resolve the same kernel for a single call and for each half of a mixed call."""
         batch, seq_len, heads, dim_k = q.shape
         value_heads, dim_v = v.shape[2:]
         (interface,) = self.interfaces
-        o, final_state = self.kernel_for(
+        return self.kernel_for(
             interface,
             lambda: self._delta_call(
                 batch if cu_seqlens is None else cu_seqlens.numel() - 1,
@@ -82,9 +117,4 @@ class _GatedDeltaRuleFwdOp(Op):
                 device=q.device,
                 **({"slot_stride": slot_stride} if slot_stride else {}),
             ),
-        )(*inputs)
-        if state_indices is not None and final_state is not initial_state:
-            # A strided pool was advanced as a contiguous copy; the call updates the caller's.
-            initial_state.copy_(final_state)
-            final_state = initial_state
-        return o, final_state
+        )
