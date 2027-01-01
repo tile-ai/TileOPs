@@ -7,7 +7,10 @@ attention probabilities rounded to bfloat16, as its TileLang kernel rounds them.
 """
 
 import json
+import random
 import time
+from collections.abc import Iterator
+from unittest import mock
 
 import pytest
 import torch
@@ -525,7 +528,7 @@ def test_decode_queries_see_exactly_their_window(moved):
             if moved:
                 step = steps.setdefault(n, step).moved_to(pos)
             labels = torch.tensor([pos, pos + 1 + (junk if kept < n else 0)], device=device)[:n]
-            cache.index_copy_(0, step.ring(), labels)
+            cache.index_copy_(0, step.ring(0), labels)
             for i, rows in enumerate(step.window.long()):
                 seen = sorted(cache[rows[rows >= 0]].tolist())
                 expected = [*range(max(0, pos + i - win + 1), pos), *labels[: i + 1].tolist()]
@@ -798,6 +801,134 @@ def test_a_request_in_a_dirty_slot_matches_a_fresh_model(checkpoint, prompt_len,
         assert torch.equal(*drafts), f"draft after the call at {start}"
     for t, before in zip(_tensors(cache.layers), others, strict=True):
         assert torch.equal(t[[0, 2]], before)
+
+
+_BATCH_LEN = 384
+_BATCH_SIZES = (1, 3, 17, 3, 17, 1, 17, 3, 17, 1, 17, 17)
+_PROMPTS = (0, 1, 3, 6, 119, 121, 123, 124, 126, 127, 128, 249, 250, 251, 253, 254)
+_PROMPTS += (_BATCH_LEN - len(_BATCH_SIZES),)
+
+
+def _batches() -> Iterator[tuple[list[int], list[int]]]:
+    """The slots and positions of steps of ``_BATCH_SIZES`` of 17 requests, the one in slot ``s``
+    after a prompt of ``_PROMPTS[s]`` tokens, slot 0's after none. A step's rows are in no order of
+    slots and close a window of 4 or of 128 or turn the window ring in some rows only. The last
+    slot's request is in every step and ends at the cache's last position. ``_BATCH_LEN``, a
+    multiple of 128 as ``decode_batch`` requires, holds three windows of 128, each closed by some
+    request. 17 requests are past the 16 rows up to which the FP8 GEMMs run a kernel of their own.
+    Each size comes back after others, and 17 often enough that every request closes a window of
+    4."""
+    rng, passed = random.Random(9), list(_PROMPTS)
+    for size in _BATCH_SIZES:
+        slots = [16, *rng.sample(range(16), size - 1)]
+        yield slots, [passed[slot] for slot in slots]
+        for slot in slots:
+            passed[slot] += 1
+
+
+def _batch_ids() -> torch.Tensor:
+    """The tokens ``[17, _BATCH_LEN]`` of the requests of ``_batches``."""
+    g = torch.Generator().manual_seed(9)
+    shape = (len(_PROMPTS), _BATCH_LEN)
+    return torch.randint(0, _SMALL["vocab_size"], shape, generator=g).to(run_device())
+
+
+def _prefilled(model, ids: torch.Tensor) -> RequestCache:
+    """A cache, every byte 0x7F before ``forward`` ran each request's prompt in its slot."""
+    cache = RequestCache(model.config, len(_PROMPTS), _BATCH_LEN, model.device)
+    for t in _tensors(cache.layers):
+        t.fill_(0x7F)
+    own = model._states
+    for row, n in zip(ids, _PROMPTS, strict=True):
+        model._states = cache.states(cache.allocate())
+        if n:
+            model(row[None, :n], 0)
+    model._states = own
+    return cache
+
+
+@pytest.mark.sm90
+def test_batched_steps_match_the_official_model_run_a_request_at_a_time(checkpoint):
+    """Over ``_batches``, each request's logits match the official model's, which runs it alone,
+    one token a step, to within twice the reference's own rounding. They are not those of
+    ``forward`` bit for bit, as ops round a row by the batch it is in. The official model keeps
+    compressor state from one request to the next, so each starts from a new model's buffers."""
+    path, tensors = checkpoint
+    mine = DeepseekV4FlashForCausalLM.from_pretrained(
+        path, device=run_device(), max_seq_len=_BATCH_LEN
+    )
+    ids = _batch_ids()
+    cache, logits = _prefilled(mine, ids), [[] for _ in _PROMPTS]
+    for slots, positions in _batches():
+        out = mine.decode_batch(ids[slots, positions], positions, slots, cache)
+        for slot, row in zip(slots, out, strict=True):
+            logits[slot].append(row[None])
+    with official_defaults(run_device()), torch.inference_mode():
+        on_device = {k: v.to(run_device()) for k, v in tensors.items()}
+        refs = [official_model(on_device, _SMALL, _BATCH_LEN, rounded=r) for r in (False, True)]
+        new = [[b.clone() for b in ref.buffers()] for ref in refs]
+        for slot, (actual, n) in enumerate(zip(logits, _PROMPTS, strict=True)):
+            for ref, buffers in zip(refs, new, strict=True):
+                for b, first in zip(ref.buffers(), buffers, strict=True):
+                    b.copy_(first)
+                if n:
+                    ref(ids[slot : slot + 1, :n], 0)
+            steps = [(ids[slot : slot + 1, p : p + 1], p) for p in range(n, n + len(actual))]
+            expected, rounded = ([ref(*step) for step in steps] for ref in refs)
+            check_within_rounding(actual, expected, rounded, f"request {slot}'s logits")
+
+
+@pytest.mark.sm90
+def test_a_batch_of_one_gives_the_one_request_step_bitwise(checkpoint, monkeypatch):
+    """Steps of one request in a slot of a cache, the first run again after it raised past the last
+    layer, return the logits ``forward`` returns for it in the model's own cache bitwise, before the
+    first window of 4 closes and over the closing of one of 128, and leave ``forward``'s request
+    where it was. An indexer top-k of 8 lets its scores reach the logits."""
+    path, _ = checkpoint
+    config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
+    model = DeepseekV4FlashForCausalLM(config, device=run_device(), max_seq_len=_BATCH_LEN)
+    model.load_weights(read_checkpoint(path))
+    ids = _batch_ids()
+    cache = _prefilled(model, ids)
+    with monkeypatch.context() as patch, pytest.raises(MemoryError):
+        patch.setattr(model, "_logits", mock.Mock(side_effect=MemoryError))
+        model.decode_batch(ids[16, _PROMPTS[16:]], _PROMPTS[16:], [16], cache)
+    for slot in (16, 1, 8):
+        n, row = _PROMPTS[slot], ids[slot : slot + 1]
+        model(row[:, :n], 0)
+        for p in range(n, n + 10):
+            expected = model(row[:, p : p + 1], p)
+            actual = model.decode_batch(row[:, p], [p], [slot], cache)
+            assert torch.equal(actual, expected), f"slot {slot}, position {p}"
+
+
+def test_decode_batch_refuses_what_a_cache_cannot_run():
+    """No request, a slot given twice or holding no request, a position before the first or past the
+    cache, lists of different lengths, and a cache longer than the model, with part of a window or
+    of another config are refused."""
+    config = DeepseekV4FlashConfig.from_hf(_SMALL)
+    model = DeepseekV4FlashForCausalLM(config, device=run_device(), max_seq_len=256)
+    cache, part, long = (RequestCache(config, 3, n, model.device) for n in (256, 192, 384))
+    fewer = {**_SMALL, "num_hidden_layers": 2, "compress_ratios": [0, 4, 0]}
+    other = RequestCache(DeepseekV4FlashConfig.from_hf(fewer), 3, 256, model.device)
+    for c in (cache, part, long, other):
+        assert [c.allocate(), c.allocate()] == [0, 1]
+    ids = torch.zeros(2, dtype=torch.long, device=run_device())
+    with pytest.raises(ValueError, match=r"ids of shape \(0,\), 0 positions"):
+        model.decode_batch(ids[:0], (), (), cache)
+    for positions, slots, c, match in [
+        ((5, 5), (1, 1), cache, "given twice"),
+        ((5, 5), (0, 2), cache, "slot 2 holds no request"),
+        ((5, -1), (0, 1), cache, r"positions must be in \[0, 256\)"),
+        ((256, 5), (0, 1), cache, r"positions must be in \[0, 256\)"),
+        ((5,), (0,), cache, r"ids of shape \(2,\), 1 positions"),
+        ((5, 5), (0,), cache, "2 positions and 1 slots"),
+        ((5, 5), (0, 1), part, r"multiple of each of \(4, 128\)"),
+        ((5, 5), (0, 1), long, "at most 256"),
+        ((5, 5), (0, 1), other, "another config"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            model.decode_batch(ids, positions, slots, c)
 
 
 def test_the_throughput_run_samples_the_first_layer_of_each_kind():

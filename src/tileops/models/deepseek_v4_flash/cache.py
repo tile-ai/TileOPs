@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 import torch
@@ -117,7 +118,9 @@ class RequestCache:
             LayerState.zeros(cfg, ratio, slots, max_seq_len, device)
             for ratio in cfg.compress_ratios[: cfg.n_layers + mtp]
         ]
+        self.config = cfg
         self.slots = slots
+        self.max_seq_len = max_seq_len
         self._used: set[int] = set()
 
     def allocate(self) -> int:
@@ -132,6 +135,13 @@ class RequestCache:
     def states(self, slot: int) -> list[LayerState]:
         """Each layer's one-slot view of ``slot``, for calls that run its request alone; raises
         ``ValueError`` unless a request holds it."""
-        if slot not in self._used:
-            raise ValueError(f"slot {slot} holds no request")
+        self.check([slot])
         return [_at(layer, slot) for layer in self.layers]
+
+    def check(self, slots: Sequence[int]) -> None:
+        """Raise ``ValueError`` unless a request holds each of ``slots``, no two the same."""
+        for slot in slots:
+            if slot not in self._used:
+                raise ValueError(f"slot {slot} holds no request")
+        if len(set(slots)) != len(slots):
+            raise ValueError(f"a slot is given twice: {list(slots)}")
