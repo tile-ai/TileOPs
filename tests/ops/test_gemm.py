@@ -1705,7 +1705,7 @@ def _counting_fp8_programs(monkeypatch: pytest.MonkeyPatch, kernel: type, build:
             id="split-k-any-m",
         ),
         pytest.param(
-            8448, 512, (385, 200, 256, 257, 1100), "block128", 2, marks=pytest.mark.full, id="waves"
+            None, 512, (385, 200, 256, 257, 1100), "block128", 2, marks=pytest.mark.full, id="waves"
         ),
         pytest.param(
             17408, 512, (60, 17, 64, 100), "block128", 2, marks=pytest.mark.full, id="short-waves"
@@ -1723,14 +1723,16 @@ def _counting_fp8_programs(monkeypatch: pytest.MonkeyPatch, kernel: type, build:
 )
 def test_gemm_fp8_general_kernels_build_a_program_per_config(
     monkeypatch: pytest.MonkeyPatch,
-    n: int,
+    n: int | None,
     k: int,
     ms: tuple[int, ...],
     scales: str,
     programs: int,
 ) -> None:
     """The Ms that share a configuration run one program, in any order, and each M's result is
-    its own: Ms at the edges of a consumer's rows, a tile, a wave of tiles and a tile group."""
+    its own: Ms at the edges of a consumer's rows, a tile, a wave of tiles and a tile group.
+    An N of None is the one whose grid at M = 256 fills one wave of the device."""
+    n = 64 * device_facts(torch.device(run_device()).index).sm_count if n is None else n
     built = _counting_fp8_programs(monkeypatch, _GEMMFP8Kernel, "_launcher")
     op = GEMMFP8FwdOp(target=BUILTIN)
     for m in ms:
@@ -1745,7 +1747,7 @@ def test_gemm_fp8_general_kernels_build_a_program_per_config(
     ("ms", "n", "k", "scales"),
     [
         pytest.param((17, 60), 1536, 4096, "block128x128", marks=pytest.mark.smoke, id="split-k"),
-        pytest.param((200, 600), 1536, 512, "block128", marks=pytest.mark.full, id="run-time-grid"),
+        pytest.param((200, 600), 1024, 512, "block128", marks=pytest.mark.full, id="run-time-grid"),
     ],
 )
 def test_gemm_fp8_general_kernel_graphs_of_two_ms_replay_one_program(
