@@ -11,7 +11,11 @@ from tilelang.transform import PassConfigKey
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import QUANT_SCALE_BLOCK, WARPGROUP_THREADS
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops._kernels.moe.call_spec import MGroupedGEMMFP8Call, MGroupedGEMMFP8FwdInterface
+from tileops._kernels.moe.call_spec import (
+    FP8_DECODE_ROWS,
+    MGroupedGEMMFP8Call,
+    MGroupedGEMMFP8FwdInterface,
+)
 from tileops._kernels.moe.grouped_tasks import GroupedGEMMConfigMixin
 from tileops._kernels.moe.moe_grouped_gemm_fp8 import fp8_tuning_operands
 
@@ -130,9 +134,7 @@ class MoEGroupedGEMMFP8DecodeKernel(Kernel, MGroupedGEMMFP8FwdInterface):
     supported_archs: list[int] = [90]
     preferred_over = frozenset({"grouped_gemm_fp8"})
     _ROW_TILE = FP8_ROW_TILE
-    # Up to this many rows the general kernel's 64-row tiles hold mostly rows no expert of
-    # theirs owns.
-    _MAX_ROWS = 64
+    _MAX_ROWS = FP8_DECODE_ROWS
     _THREADS = WARPGROUP_THREADS
     _BLOCK_N = (64, 128)
     _NUM_STAGES = (2, 3, 4, 6)

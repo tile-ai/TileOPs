@@ -17,10 +17,7 @@ from tileops._kernels.constants import (
     WARP_SHUFFLE_STAGES,
 )
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
-from tileops._kernels.reduction._primitives import (
-    restore_same_shape,
-    rows_for_axes,
-)
+from tileops._kernels.reduction._primitives import restore_same_shape, rows_for_axes
 from tileops._kernels.reduction.call_spec import (
     CumprodFwdInterface,
     CumsumFwdInterface,

@@ -25,8 +25,6 @@ from tileops._kernels.reduction._primitives import (
     block_fold,
     down_rows_launcher,
     down_rows_splits,
-    edge_axis_split,
-    edge_extents,
     extrema_combine,
     fold_rows_kernel,
     identity_for,
@@ -41,6 +39,8 @@ from tileops._kernels.reduction.call_spec import (
     VarianceFwdInterface,
     VarMeanFwdInterface,
     VectorNormFwdInterface,
+    edge_axis_split,
+    edge_extents,
 )
 from tileops._kernels.tiling import ALIGNMENT, align_up, ceil_div
 from tileops._kernels.warp_reduce import warp_reduce

@@ -4,91 +4,25 @@
 tokens, at any strides, in place or not.
 """
 
-import dataclasses
 import math
-from abc import abstractmethod
 
 import tilelang
 import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import (
     MAX_GRID_YZ_BLOCKS,
     VECTOR_ACCESS_BYTES,
     WARP_LANES,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.rope_positions import _rotate_pair
+from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.rope.call_spec import RoPECosSinCall, RoPECosSinFwdInterface
+from tileops._kernels.rope.positions import _rotate_pair
 
 __all__ = [
-    "RoPECosSinCall",
-    "RoPECosSinFwdInterface",
     "RoPECosSinKernel",
 ]
-
-
-@dataclasses.dataclass(frozen=True)
-class RoPECosSinCall(CallSpec):
-    """One rotation of ``x`` by caller-given per-row ``cos`` and ``sin`` tables.
-
-    The token count, the batch and the strides of ``x`` are not facts of the call: a kernel
-    serves any. ``seqlens_dtype`` is None for dense ``x``; ``offset_dtype`` is None where
-    ``seqlen_offsets`` is an int.
-    """
-
-    heads: int = 0
-    head_dim: int = 0
-    rotary_half: int = 0
-    interleaved: bool = False
-    inplace: bool = False
-    dtype: torch.dtype | None = None
-    cos_dtype: torch.dtype | None = None
-    sin_dtype: torch.dtype | None = None
-    seqlens_dtype: torch.dtype | None = None
-    offset_dtype: torch.dtype | None = None
-
-
-class RoPECosSinFwdInterface(KernelInterface):
-    """The rotation of each token's heads by the table row its sequence position names.
-
-    Pair ``k`` of a head's first ``2 * call.rotary_half`` columns is ``(x[k], x[k + Rh])``
-    (NeoX) or ``(x[2k], x[2k + 1])`` (interleaved) and becomes ``(a * c - b * s,
-    b * c + a * s)`` with ``c, s = cos[row, k], sin[row, k]``.
-    """
-
-    request = RoPECosSinCall
-
-    @abstractmethod
-    def forward(
-        self,
-        x: torch.Tensor,
-        cos: torch.Tensor,
-        sin: torch.Tensor,
-        cu_seqlens: torch.Tensor | None,
-        seqlen_offsets: int | torch.Tensor,
-    ) -> torch.Tensor:
-        """Rotate the leading ``2 * call.rotary_half`` columns of each head of ``x``.
-
-        Token ``s`` of sequence ``b`` reads row ``s + seqlen_offsets[b]`` of the tables, an
-        int offset serving every sequence; a row outside ``[0, P)`` is clamped to the
-        tables rather than read out of bounds.
-
-        Args:
-            x: ``[B, S, call.heads, call.head_dim]`` dense, or ``[Tt, call.heads,
-                call.head_dim]`` packed, in ``call.dtype`` on ``call.device``, at any
-                strides. Written in place where ``call.inplace``.
-            cos: ``[P, call.rotary_half]`` in ``call.cos_dtype``, contiguous.
-            sin: ``[P, call.rotary_half]`` in ``call.sin_dtype``, contiguous.
-            cu_seqlens: ``[B + 1]`` sequence starts in ``call.seqlens_dtype``, contiguous,
-                for packed ``x``; None for dense.
-            seqlen_offsets: An int, or ``[B]`` in ``call.offset_dtype``, contiguous.
-
-        Returns:
-            ``x`` itself where ``call.inplace``, its untouched columns as they were; else a
-            new contiguous tensor shaped and typed as ``x``.
-        """
 
 
 def _vectors(columns, stride, vec: int):

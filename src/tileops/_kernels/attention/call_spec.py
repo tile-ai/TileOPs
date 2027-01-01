@@ -169,38 +169,6 @@ class AttentionCall(CallSpec):
         """The contiguous decode region: one query position, no window, not FP8."""
         return not self.is_fp8 and self.max_seqlen_q == 1 and not self.uses_sliding_window
 
-    @property
-    def dense_decode_program(self) -> str | None:
-        """The SM90 decode program that serves this contiguous call: ``"split"`` (keys in
-        32 parts), ``"batch1"`` or ``"ws"`` (warp-specialized); ``None`` where a prefill or the
-        general decode program serves it.
-
-        For one position, each program serves where its CTAs fill the SMs best; a unit is one
-        batch entry, KV head and 64-row block of its group. ``"ws"`` does not fuse RoPE.
-        """
-        if self.is_fp8 or self.uses_sliding_window or self.arch != 90:
-            return None
-        if self.max_seqlen_q > 1:
-            return "ws" if self.max_seqlen_q <= 64 and not self.fuse_rope else None
-        if self.fuse_rope:
-            if self.batch1_decode((torch.float16,), (128,)):
-                return "batch1"
-            return "split" if self.dim == 128 else None
-        # The kernel module imports this one, so the split program's constants are read here.
-        from tileops._kernels.attention.gqa.decode import GQADecodeSplitKernel
-
-        head_block = GQADecodeSplitKernel.HEAD_BLOCK
-        parts = GQADecodeSplitKernel.PARTS
-        units = self.batch * self.heads_kv * -(-(self.heads // self.heads_kv) // head_block)
-        tiles = -(-self.seqlen_kv // GQADecodeSplitKernel.KEY_TILE)
-        if units * tiles <= self.sm_count and self.dim in (64, 128, 256):
-            return "split"
-        if self.dim == 128 and self.sm_count < 2 * units * parts <= 2 * self.sm_count:
-            return "split"
-        if self.batch == 1 and 2 * units * parts <= self.sm_count:
-            return "batch1"
-        return "ws"
-
     def batch1_decode(self, dtypes: tuple[torch.dtype, ...], dims: tuple[int, ...]) -> bool:
         """Whether this is a batch-1 call in one of *dtypes* at one of *dims*, unsoftcapped,
         with up to 64 query heads a KV head: the batch-1 kernels' shape at their dtypes and

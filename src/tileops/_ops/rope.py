@@ -25,17 +25,17 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.rope_cos_sin import (
+from tileops._kernels.rope.call_spec import (
+    RoPECall,
     RoPECosSinCall,
     RoPECosSinFwdInterface,
-    RoPECosSinKernel,
-)
-from tileops._kernels.rope_positions import (
-    RoPECall,
     RoPENeoxPositionIdsFwdInterface,
+    RoPENonNeoxFwdInterface,
+)
+from tileops._kernels.rope.cos_sin import RoPECosSinKernel
+from tileops._kernels.rope.positions import (
     RoPENeoxPositionIdsKernel,
     RoPENeoxStagedRowsKernel,
-    RoPENonNeoxFwdInterface,
     RoPENonNeoxKernel,
     RoPENonNeoxStagedRowsKernel,
 )

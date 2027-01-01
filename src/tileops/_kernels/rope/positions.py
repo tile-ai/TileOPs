@@ -9,117 +9,32 @@ rotate each head's leading ``rotary_dim`` columns and copy the rest, or in place
 untouched; one built kernel serves every token count.
 """
 
-import dataclasses
 import math
-from abc import abstractmethod
 
 import tilelang
 import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import (
     MAX_BLOCK_THREADS,
     MAX_GRID_YZ_BLOCKS,
     VECTOR_ACCESS_BYTES,
     WARP_LANES,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.rope.call_spec import (
+    RoPECall,
+    RoPENeoxPositionIdsFwdInterface,
+    RoPENonNeoxFwdInterface,
+)
 
 __all__ = [
-    "RoPECall",
-    "RoPENeoxPositionIdsFwdInterface",
     "RoPENeoxPositionIdsKernel",
     "RoPENeoxStagedRowsKernel",
-    "RoPENonNeoxFwdInterface",
     "RoPENonNeoxKernel",
     "RoPENonNeoxStagedRowsKernel",
 ]
-
-
-@dataclasses.dataclass(frozen=True)
-class RoPECall(CallSpec):
-    """One rotation of a query and a key whose heads are flattened, at each token's row.
-
-    The token count is not a fact of the call: a kernel serves any. ``key_heads`` is 0 for a
-    call without a key.
-    """
-
-    query_heads: int = 0
-    key_heads: int = 0
-    head_size: int = 0
-    rotary_dim: int = 0
-    max_position: int = 0
-    dtype: torch.dtype | None = None
-    position_dtype: torch.dtype = torch.int64
-    # None for a call without offsets.
-    offset_dtype: torch.dtype | None = None
-    # In place, the elements from one token's query row to the next and from one key row to
-    # the next (0 without a key); None for a call that writes new tensors.
-    row_strides: tuple[int, int] | None = None
-
-
-class RoPEPositionsFwdInterface(KernelInterface):
-    """The contract both rotation conventions share; only the pairing differs."""
-
-    request = RoPECall
-
-    @abstractmethod
-    def forward(
-        self,
-        positions: torch.Tensor,
-        query: torch.Tensor,
-        key: torch.Tensor | None,
-        offsets: torch.Tensor | None,
-        cos: torch.Tensor,
-        sin: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Rotate each token's leading rotary columns, in place where ``call.row_strides`` is set.
-
-        Token ``t`` reads table row ``positions[t] + offsets[t]`` (``positions[t]`` without
-        offsets) and rotates the first
-        ``call.rotary_dim`` columns of each head of ``call.head_size`` columns; the remaining
-        columns are copied, or in place left as they are. A position outside
-        ``[0, call.max_position)`` is clamped to the table rather than read out of bounds.
-
-        Args:
-            positions: ``[*S]`` in ``call.position_dtype``, ``int32`` or ``int64``, on
-                ``call.device``, contiguous.
-            query: ``[*S, call.query_heads * call.head_size]`` in ``call.dtype`` on
-                ``call.device``; contiguous, or in place viewable as rows
-                ``call.row_strides[0]`` elements apart of contiguous columns.
-            key: ``[*S, call.key_heads * call.head_size]`` in the same dtype and device, laid
-                out as ``query`` with rows ``call.row_strides[1]`` apart in place, or None;
-                with ``call.key_heads`` 0 it may still be present, and empty.
-            offsets: ``[*S]`` in ``call.offset_dtype``, ``int32`` or ``int64``, on
-                ``call.device``, contiguous, or None where ``call.offset_dtype`` is. A call
-                with offsets has a key.
-            cos: The cosine table, ``(call.max_position, call.rotary_dim // 2)`` in
-                ``call.dtype`` on ``call.device``, contiguous, row-major.
-            sin: The sine table, in the same shape, dtype, device and layout.
-
-        Returns:
-            ``(query_out, key_out)``: ``query`` and ``key`` themselves in place, otherwise new
-            contiguous tensors on ``call.device`` shaped and typed as them; ``key_out`` is None
-            where ``key`` is.
-        """
-
-
-class RoPENeoxPositionIdsFwdInterface(RoPEPositionsFwdInterface):
-    """The GPT-NeoX rotation: column ``k`` of a head pairs with ``k + rotary_dim / 2``.
-
-    Pair ``k`` becomes ``(x[k] * cos[k] - x[k + h] * sin[k], x[k + h] * cos[k] + x[k] *
-    sin[k])`` with ``h = rotary_dim / 2``.
-    """
-
-
-class RoPENonNeoxFwdInterface(RoPEPositionsFwdInterface):
-    """The RoFormer (GPT-J) rotation: columns ``2k`` and ``2k + 1`` of a head pair up.
-
-    Pair ``k`` becomes ``(x[2k] * cos[k] - x[2k + 1] * sin[k], x[2k + 1] * cos[k] + x[2k] *
-    sin[k])``.
-    """
 
 
 def _staged_sides(key_heads: int) -> int:

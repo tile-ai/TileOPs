@@ -1,8 +1,7 @@
 """One request's indexed, sigmoid-gated attention over a contiguous KV cache."""
 
 import math
-from abc import abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import tilelang
 import tilelang.language as T
@@ -10,38 +9,17 @@ import torch
 
 from tileops._kernels.attention.nsa.varlen import nsa_fwd_varlen_gather_kernel
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import LOG2E
-from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
+from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.sequence_modeling.call_spec import (
+    IndexedAttentionDecodeCall,
+    IndexedAttentionDecodeFwdInterface,
+)
 from tileops._kernels.tiling import ceil_div
 
 __all__ = [
-    "IndexedAttentionDecodeCall",
-    "IndexedAttentionDecodeFwdInterface",
     "IndexedAttentionDecodeKernel",
 ]
-
-
-@dataclass(frozen=True)
-class IndexedAttentionDecodeCall(CallSpec):
-    """The program specializes on head layout and selection width, not cache capacity."""
-
-    batch: int = 0
-    heads: int = 0
-    kv_heads: int = 0
-    dim: int = 0
-    slots: int = 0
-    capacity: int = 0
-
-
-class IndexedAttentionDecodeFwdInterface(KernelInterface):
-    """Append one KV row, attend to selected four-token blocks and gate the result."""
-
-    request = IndexedAttentionDecodeCall
-
-    @abstractmethod
-    def forward(self, q, k, v, gate, blocks, position, k_cache, v_cache):
-        """Update both caches at position and return BF16 [B,H,D]."""
 
 
 @target_cache(maxsize=16)

@@ -28,12 +28,12 @@ from tileops._kernels.linear_attention.call_spec import (
     GLAChunkCall,
     head_count_refusal,
 )
-from tileops._kernels.linear_attention.gla.call_spec import PASS_CONFIGS
 from tileops._kernels.linear_attention.gla.chunk_fwd import (
     GLAChunkLaunches,
     chunk_gate_cumsum,
     gla_state_walk_kernel,
 )
+from tileops._kernels.linear_attention.gla.pass_configs import PASS_CONFIGS
 
 __all__ = ["GLAChunkBwdKernel"]
 

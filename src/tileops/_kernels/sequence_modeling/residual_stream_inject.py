@@ -1,40 +1,21 @@
 """Weighted branch injection into residual streams."""
 
-from abc import abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import tilelang
 import tilelang.language as T
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.call_spec import CallSpec
-from tileops._kernels.kernel_base import Entry, Kernel, KernelInterface
+from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.sequence_modeling.call_spec import (
+    ResidualStreamInjectCall,
+    ResidualStreamInjectFwdInterface,
+)
 from tileops._kernels.tiling import ceil_div
 
 __all__ = [
-    "ResidualStreamInjectCall",
-    "ResidualStreamInjectFwdInterface",
     "ResidualStreamInjectKernel",
 ]
-
-
-@dataclass(frozen=True)
-class ResidualStreamInjectCall(CallSpec):
-    """Token count, number of residual streams and per-stream width."""
-
-    tokens: int = 0
-    streams: int = 0
-    hidden: int = 0
-
-
-class ResidualStreamInjectFwdInterface(KernelInterface):
-    """Add a branch scaled by a distinct weight for each token and stream."""
-
-    request = ResidualStreamInjectCall
-
-    @abstractmethod
-    def forward(self, residual, branch, injection):
-        """Return a fresh [T,S,D] tensor, rounding the product before addition."""
 
 
 @target_cache(maxsize=32)

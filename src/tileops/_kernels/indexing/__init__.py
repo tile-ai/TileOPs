@@ -5,10 +5,11 @@ from tileops._kernels.indexing.call_spec import (
     EmbeddingFwdInterface,
     MaskedScatterCall,
     MaskedScatterFwdInterface,
+    mask_runs,
 )
 from tileops._kernels.indexing.concat import ConcatKernel
 from tileops._kernels.indexing.embedding import EmbeddingKernel
-from tileops._kernels.indexing.masked_scatter import MaskedScatterKernel, mask_runs
+from tileops._kernels.indexing.masked_scatter import MaskedScatterKernel
 
 __all__ = [
     "ConcatCall",

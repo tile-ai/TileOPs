@@ -14,7 +14,7 @@ from tileops._kernels.linear_attention.call_spec import (
     GLAChunkFwdInterface,
     head_count_refusal,
 )
-from tileops._kernels.linear_attention.gla.call_spec import PASS_CONFIGS
+from tileops._kernels.linear_attention.gla.pass_configs import PASS_CONFIGS
 
 
 @T.macro

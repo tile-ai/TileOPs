@@ -1,43 +1,23 @@
 """Indexed single-token projections for routed and shared experts of equal width."""
 
-from abc import abstractmethod
-from dataclasses import dataclass
-
 import tilelang
 import tilelang.language as T
 from tilelang.transform import PassConfigKey
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.elementwise._division import approx_fdiv
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.sequence_modeling.call_spec import (
+    IndexedMoEResidualCall,
+    IndexedMoEResidualFwdInterface,
+)
 from tileops._kernels.sequence_modeling.gated_decode import merge_column
 
-__all__ = ["IndexedMoEResidualCall", "IndexedMoEResidualFwdInterface", "IndexedMoEResidualKernel"]
-
-
-@dataclass(frozen=True)
-class IndexedMoEResidualCall(CallSpec):
-    """One shared expert follows the routed experts in both weight tensors."""
-
-    batch: int = 0
-    hidden: int = 0
-    ffn: int = 0
-    experts: int = 0
-    top_k: int = 0
-    streams: int = 0
-
-
-class IndexedMoEResidualFwdInterface(KernelInterface):
-    """Apply selected SwiGLU experts, gate the shared expert and update residuals."""
-
-    request = IndexedMoEResidualCall
-
-    @abstractmethod
-    def forward(self, x, gate_up, down, weights, ids, shared_logit, logits, residual):
-        """Return BF16 residual streams [1,S*D] using the supplied route weights and IDs."""
+__all__ = [
+    "IndexedMoEResidualKernel",
+]
 
 
 @target_cache(maxsize=16)

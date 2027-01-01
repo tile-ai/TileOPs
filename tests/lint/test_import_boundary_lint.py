@@ -58,6 +58,30 @@ REJECTED = [
         id="kernel-imports-op-nested",
     ),
     pytest.param(
+        "src/tileops/_kernels/gemm/call_spec.py",
+        "def f():\n    from tileops._kernels.gemm.dense import N\n",
+        "a call spec reads no kernel",
+        id="call-spec-imports-kernel",
+    ),
+    pytest.param(
+        "src/tileops/_kernels/gemm/call_spec.py",
+        "from tileops import _kernels\n",
+        "a call spec reads no kernel",
+        id="call-spec-imports-kernels-package",
+    ),
+    pytest.param(
+        "src/tileops/_kernels/gemm/call_spec.py",
+        "from ... import _kernels\n",
+        "a call spec reads no kernel",
+        id="call-spec-imports-kernels-package-relatively",
+    ),
+    pytest.param(
+        "src/tileops/_kernels/gemm/call_spec.py",
+        "import tilelang\n",
+        "imports tilelang",
+        id="call-spec-imports-tilelang",
+    ),
+    pytest.param(
         "benchmarks/ops/bench_x.py",
         "from tileops._kernels.constants import N\n",
         "public op interface",
@@ -119,6 +143,17 @@ ACCEPTED = [
         "src/tileops/_kernels/k.py",
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from tileops._ops.moe import X\n",
         id="kernel-type-only-import",
+    ),
+    pytest.param(
+        "src/tileops/_kernels/gemm/call_spec.py",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n"
+        "    from tileops._kernels.gemm.dense import X\n",
+        id="call-spec-type-only-import",
+    ),
+    pytest.param(
+        "src/tileops/_kernels/gemm/call_spec.py",
+        "from tileops._kernels import constants\n",
+        id="call-spec-imports-constants-module",
     ),
     pytest.param(
         "src/tileops/_kernels/k.py",

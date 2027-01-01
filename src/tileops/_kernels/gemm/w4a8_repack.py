@@ -13,7 +13,6 @@ from tileops._kernels.gemm.call_spec import W4A8RepackCall, W4A8RepackFwdInterfa
 from tileops._kernels.kernel_base import Entry, Kernel
 
 __all__ = [
-    "GROUP_SIZE",
     "W4A8_LAYOUT",
     "W4A8RepackKernel",
     "store_scale_table",
@@ -58,8 +57,6 @@ class W4A8Layout:
 
 
 W4A8_LAYOUT = W4A8Layout()
-# The only weight group along K the W4A8 GEMMs serve.
-GROUP_SIZE = 128
 
 
 @target_cache(maxsize=32)

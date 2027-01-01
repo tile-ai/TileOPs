@@ -1,58 +1,16 @@
 """EOS-bounded n-gram hashing and a subsequent, race-free context update."""
 
-from abc import abstractmethod
-from dataclasses import dataclass
-
 import tilelang
 import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.call_spec import CallSpec
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import Kernel
+from tileops._kernels.sequence_modeling.call_spec import NGramHashCall, NGramHashFwdInterface
 
-__all__ = ["NGramHashCall", "NGramHashFwdInterface", "NGramHashKernel"]
-
-
-@dataclass(frozen=True)
-class NGramHashCall(CallSpec):
-    """Static hash and context layout facts; metadata values stay on device."""
-
-    width: int = 0
-    row_stride: int = 0
-    col_stride: int = 0
-    order: int = 0
-    heads: int = 0
-    eos: int = 0
-    packed: bool = False
-    slotted: bool = False
-    rollback: bool = False
-
-
-class NGramHashFwdInterface(KernelInterface):
-    """Hash tokens and update the addressed context rows in place."""
-
-    request = NGramHashCall
-
-    @abstractmethod
-    def forward(
-        self,
-        input_ids,
-        context,
-        multipliers,
-        primes,
-        offsets,
-        cu_seqlens=None,
-        context_indices=None,
-        num_accepted_tokens=None,
-    ):
-        """Return int64 ids with a final heads axis on call.device.
-
-        Read-only tensors are contiguous. Context retains the strides in the call
-        and is written in place. Optional int32 metadata has the manifest shapes;
-        context indices are distinct. Hashing reads the pre-call history, then
-        the context commits the ordinary tail or speculative history window.
-        """
+__all__ = [
+    "NGramHashKernel",
+]
 
 
 @target_cache(maxsize=32)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from abc import abstractmethod
 
 import torch
@@ -17,7 +18,20 @@ __all__ = [
     "EmbeddingFwdInterface",
     "MaskedScatterCall",
     "MaskedScatterFwdInterface",
+    "mask_runs",
 ]
+
+
+def mask_runs(shape: tuple, mask_shape: tuple) -> tuple[int, int]:
+    """Split the broadcast *shape* at ``lead``: each run of ``run_len`` elements, the trailing
+    axes over which *mask* has extent 1, shares one mask value.
+
+    Returns:
+        ``(lead, run_len)``: the mask holds one value per position of ``shape[:lead]``.
+    """
+    aligned = (1,) * (len(shape) - len(mask_shape)) + tuple(mask_shape)
+    lead = max((i + 1 for i, extent in enumerate(aligned) if extent != 1), default=0)
+    return lead, math.prod(shape[lead:])
 
 
 @dataclasses.dataclass(frozen=True)

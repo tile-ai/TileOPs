@@ -13,6 +13,7 @@ from tileops._kernels.moe import (
     MoEGroupedGEMMFP8Kernel,
     MoEGroupedGEMMFP8MMAKernel,
 )
+from tileops._kernels.moe.call_spec import FP8_DECODE_ROWS
 from tileops._ops.moe._scaled_grouped_gemm import _ScaledGroupedGEMMOp
 
 __all__ = ["MoEGroupedGEMMFP8FwdOp"]
@@ -41,7 +42,7 @@ class MoEGroupedGEMMFP8FwdOp(_ScaledGroupedGEMMOp):
 
     # The row limit of the in-tree SM90 decode kernel: tight ``physical_psum`` calls of at
     # most this many rows in all run on it.
-    decode_rows: ClassVar[int] = MoEGroupedGEMMFP8DecodeKernel._MAX_ROWS
+    decode_rows: ClassVar[int] = FP8_DECODE_ROWS
     kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
         "grouped_gemm_fp8": MoEGroupedGEMMFP8Kernel,
         "grouped_gemm_fp8_mma": MoEGroupedGEMMFP8MMAKernel,

@@ -40,7 +40,7 @@ from tileops._kernels.gemm import (
     W4A16RepackFwdInterface,
     W4A16RepackKernel,
 )
-from tileops._kernels.gemm.w4a8_repack import GROUP_SIZE as W4A8_TABLE_GROUP
+from tileops._kernels.gemm.call_spec import W4A8_GROUP_SIZE
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -574,13 +574,13 @@ class GEMMW4A8FwdOp(Op):
         n, k = packed_weight.shape[0], 2 * packed_weight.shape[1]
         scales = () if weight_group_scale is None else (weight_group_scale.contiguous(),)
         if scales and (
-            self.group_size != W4A8_TABLE_GROUP
+            self.group_size != W4A8_GROUP_SIZE
             or weight_group_scale.dtype != torch.float8_e4m3fn
-            or tuple(weight_group_scale.shape) != (n, k // W4A8_TABLE_GROUP)
+            or tuple(weight_group_scale.shape) != (n, k // W4A8_GROUP_SIZE)
         ):
             raise ValueError(
                 f"repack writes tables of float8_e4m3fn group scales of shape "
-                f"{(n, k // W4A8_TABLE_GROUP)} with group_size {W4A8_TABLE_GROUP}, got "
+                f"{(n, k // W4A8_GROUP_SIZE)} with group_size {W4A8_GROUP_SIZE}, got "
                 f"{weight_group_scale.dtype} {tuple(weight_group_scale.shape)} with group_size "
                 f"{self.group_size}"
             )

@@ -4,6 +4,9 @@
 - ``src/tileops/_kernels/`` imports ``tileops._ops``; kernels sit below ops. An import under
   ``if TYPE_CHECKING:`` is exempt: it is type-only and adds no runtime dependency. Kernels
   may import ``tileops.manifest``, which every layer depends on.
+- a ``call_spec.py`` under ``src/tileops/_kernels/`` imports ``tilelang``, or a kernel module:
+  an interface is implemented from its contract alone. It may import another ``call_spec``,
+  ``constants`` and ``kernel_base``. An import under ``if TYPE_CHECKING:`` is exempt.
 - ``benchmarks/``, ``workloads/``, ``src/tileops/models/`` or ``integrations/`` imports
   ``tileops._kernels`` or ``tileops._ops``; they reach ops through the public op interface.
 - ``src/tileops/`` imports an inference engine (``sglang``, ``vllm``) or its TileOPs plugin
@@ -48,6 +51,9 @@ _LAYER_RULES = (
         "tileops does not depend on an inference engine — put engine code in integrations/",
     ),
 )
+
+# What a call_spec.py may import from tileops._kernels, by the module's last name.
+_CONTRACT_MODULES = {"call_spec", "constants", "kernel_base"}
 
 
 def _within(name: str, prefix: str) -> bool:
@@ -134,8 +140,10 @@ def source_findings(source: str, rel: str, root: Path = REPO_ROOT) -> list[tuple
         marked = any(_ALLOW.search(lines[n - 1]) for n in range(node.lineno, node.end_lineno + 1))
         if marked:
             continue
-        message = _layer_message(rel, module, symbol, id(node) in type_only) or _private_message(
-            rel, module, symbol, root
+        message = (
+            _layer_message(rel, module, symbol, id(node) in type_only)
+            or (id(node) not in type_only and _contract_message(rel, module, symbol))
+            or _private_message(rel, module, symbol, root)
         )
         # One finding per statement and reason, however many names it imports.
         if message and (node.lineno, message) not in out:
@@ -154,6 +162,21 @@ def _layer_message(rel: str, module: str, symbol: str | None, type_only: bool) -
             if _within(full, prefix) or _within(module, prefix):
                 return f"imports {prefix} — {why}"
     return None
+
+
+def _contract_message(rel: str, module: str, symbol: str | None) -> str | None:
+    if not (rel.startswith("src/tileops/_kernels/") and rel.endswith("/call_spec.py")):
+        return None
+    if _within(module, "tilelang"):
+        return (
+            "imports tilelang — a call spec states the contract; keep build options in the kernels"
+        )
+    full = f"{module}.{symbol}" if symbol and symbol != "*" else module
+    if not _within(full, "tileops._kernels"):
+        return None
+    if {module.rpartition(".")[2], symbol} & _CONTRACT_MODULES:
+        return None
+    return f"imports {full} — a call spec reads no kernel; move the shared name into the call spec"
 
 
 def _private_message(rel: str, module: str, symbol: str | None, root: Path) -> str | None:
