@@ -7,9 +7,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.norm.call_spec import FusedRMSNormRoPECall, FusedRMSNormRoPEFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.norm import FusedRMSNormRoPECall, FusedRMSNormRoPEFwdInterface
 
 __all__ = ["FusedRMSNormRoPEFwdOp"]
 

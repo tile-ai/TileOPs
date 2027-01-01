@@ -3,15 +3,15 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention.call_spec import (
-    AttentionCall,
-    GQABwdInterface,
-    GQAPreprocessBwdInterface,
-)
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.attention.gqa.parameters import attention_window, score_softcap
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.attention import (
+    AttentionCall,
+    GQABwdInterface,
+    GQAPreprocessBwdInterface,
+)
 
 __all__ = ["GQADenseBwdOp"]
 

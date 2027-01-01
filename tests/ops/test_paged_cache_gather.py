@@ -6,13 +6,13 @@ import torch
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import check
-from tileops._kernels.attention.paged_cache_gather import (
+from tileops.attention import PagedKVCacheGatherFwdOp
+from tileops.backend import BUILTIN
+from tileops_nvidia_h200.attention.paged_cache_gather import (
     PagedKVCacheGatherKernel,
     PagedKVCacheGatherRowsKernel,
     PagedKVCacheGatherShortKernel,
 )
-from tileops.attention import PagedKVCacheGatherFwdOp
-from tileops.backend import BUILTIN
 from workloads.attention.paged_cache_gather import PagedKVCacheGatherWorkload
 
 

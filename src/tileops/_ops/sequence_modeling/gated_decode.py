@@ -6,7 +6,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.sequence_modeling.call_spec import (
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.sequence_modeling import (
     FusedGatedDeltaNetDecodeCall,
     FusedGatedDeltaNetDecodeFwdInterface,
     GatedResidualMixCall,
@@ -18,8 +20,6 @@ from tileops._kernels.sequence_modeling.call_spec import (
     MoEResidualMergeCall,
     MoEResidualMergeFwdInterface,
 )
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 
 __all__ = [
     "FusedGatedDeltaNetDecodeFwdOp",

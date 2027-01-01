@@ -494,7 +494,7 @@ def test_builtin_keeps_the_in_tree_kernels_even_when_a_target_claims_the_device(
 def test_a_replacement_kernel_runs_on_the_devices_it_declares(monkeypatch):
     """Device support is the kernel class's statement, so a CPU replacement is not refused."""
     from tileops._kernels.kernel_base import Kernel
-    from tileops._kernels.norm.call_spec import RMSNormFwdInterface
+    from tileops.contracts.norm import RMSNormFwdInterface
 
     class CpuRMSNorm(Kernel, RMSNormFwdInterface):
         devices = frozenset({"cpu"})

@@ -6,9 +6,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.moe.call_spec import FusedTopKCall, FusedTopKFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.moe import FusedTopKCall, FusedTopKFwdInterface
 
 __all__ = ["FusedTopKFwdOp"]
 

@@ -68,8 +68,10 @@ def test_graph_evidence_rejects_invalid_markers(fault):
 def test_wheel_verification_starts_with_fresh_compiler_caches(tmp_path):
     """Repeated verification in one work directory cannot reuse the runner's cached kernels."""
     script = Path(__file__).resolve().parents[1] / "scripts/ci/verify_installed_wheel.sh"
-    wheel = tmp_path / "tileops.whl"
-    wheel.touch()
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    for package in ("tileops", "tileops_nvidia_h200"):
+        (dist / f"{package}-0.0.0-py3-none-any.whl").touch()
     probe = tmp_path / "python-probe"
     probe.write_text('#!/bin/sh\nenv > "$CACHE_PROBE"\nexit 17\n')
     probe.chmod(0o755)
@@ -92,8 +94,8 @@ def test_wheel_verification_starts_with_fresh_compiler_caches(tmp_path):
             [
                 "bash",
                 str(script),
-                "--wheel",
-                str(wheel),
+                "--dist-dir",
+                str(dist),
                 "--deps",
                 "image",
                 "--python",

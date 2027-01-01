@@ -3,10 +3,6 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention.call_spec import (
-    AttentionCall,
-    GQADenseFwdInterface,
-)
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.attention.gqa.parameters import (
@@ -16,6 +12,10 @@ from tileops._ops.attention.gqa.parameters import (
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.attention import (
+    AttentionCall,
+    GQADenseFwdInterface,
+)
 
 __all__ = ["GQADenseFwdOp", "GQADenseWithLSEFwdOp"]
 

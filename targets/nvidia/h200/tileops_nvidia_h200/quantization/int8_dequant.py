@@ -1,0 +1,500 @@
+"""INT8 dequantize kernels."""
+
+from abc import abstractmethod
+from typing import ClassVar
+
+import tilelang
+import tilelang.language as T
+import torch
+
+from tileops._kernels.build_target import target_cache
+from tileops._kernels.constants import (
+    QUANT_SCALE_BLOCK,
+    SM_RESIDENT_BLOCKS,
+    VECTOR_ACCESS_BYTES,
+)
+from tileops._kernels.kernel_base import Entry, Kernel
+from tileops.contracts.quantization import (
+    DequantizeCall,
+    INT8DequantPerBlockFwdInterface,
+    INT8DequantPerChannelFwdInterface,
+    INT8DequantPerTensorFwdInterface,
+)
+from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.tiling import int32_index_refusal
+
+__all__ = [
+    "INT8DequantPerBlockFwdKernel",
+    "INT8DequantPerBlockSmallFwdKernel",
+    "INT8DequantPerChannelFwdKernel",
+    "INT8DequantPerTensorFwdKernel",
+    "INT8DequantPerTensorSmallFwdKernel",
+]
+
+
+def _code_to_float(code):
+    """The float32 value of an int8 *code*, by an integer add and an FADD instead of the
+    slower I2F."""
+    # 0x4B000080 is the float32 bit pattern of 2^23 + 128. Adding c to it gives the pattern
+    # of 2^23 + 128 + c exactly, and subtracting 2^23 + 128 leaves float(c).
+    return T.reinterpret(T.Cast(T.int32, code) + 0x4B000080, T.float32) - 8388736.0
+
+
+class _INT8DequantKernel(Kernel):
+    """The launch policy the INT8 dequantize kernels share: a block of ``threads`` threads
+    converts ``steps`` 16-byte vectors of ``x`` a thread."""
+
+    supported_archs: list[int] = [80, 86, 89, 90]
+
+    general: bool = True
+
+    # ``q`` is data: random codes run the same instructions as real ones.
+    autotune_accepts_random_int_inputs: bool = True
+
+    # The default launch, then the candidates autotuning searches.
+    _THREADS: ClassVar[int] = 64
+    _STEPS: ClassVar[int] = 4
+    _TUNE_THREADS: ClassVar[tuple[int, ...]] = (32, 64, 128)
+    _TUNE_STEPS: ClassVar[tuple[int, ...]] = (2, 4, 8)
+    # Set on a kernel that serves only matrices of fewer codes.
+    _MAX_CODES: ClassVar[int | None] = None
+
+    @classmethod
+    def refusal(cls, call: DequantizeCall) -> str | None:
+        codes = call.m * call.k
+        if cls._MAX_CODES is not None and codes >= cls._MAX_CODES:
+            return f"serves fewer than {cls._MAX_CODES} elements, got {codes}"
+        reason = super().refusal(call)
+        # The last block's indices run up to one block past M * K; the widest block holds
+        # 16-bit codes, VECTOR_ACCESS_BYTES // 2 per thread per step.
+        largest_block = max(cls._TUNE_THREADS) * max(cls._TUNE_STEPS) * VECTOR_ACCESS_BYTES // 2
+        return reason or int32_index_refusal("M * K", codes, largest_block)
+
+    @classmethod
+    def entry_for(cls, call: DequantizeCall) -> Entry:
+        return (call.m, call.k, call.out_dtype, call.device_index), lambda: cls(call)
+
+    def __init__(self, call: DequantizeCall, config: dict | None = None):
+        super().__init__(device_index=call.device_index)
+        self.call = call
+        self.dtype = call.out_dtype
+        self.kernel = self._builder(call)
+        self.init_config(config)
+
+    @abstractmethod
+    def _builder(self, call: DequantizeCall):
+        """The jit builder of *call*'s program, taking ``threads`` and ``steps``."""
+
+    def _resident_facts(self) -> tuple[int, int, int]:
+        """Codes a thread converts a step, one 16-byte vector of ``x``, and the threads and
+        blocks an SM holds."""
+        return (
+            VECTOR_ACCESS_BYTES // self.dtype.itemsize,
+            self.build_target.threads_per_sm,
+            SM_RESIDENT_BLOCKS[self.build_target.arch],
+        )
+
+    @property
+    def default_config(self) -> dict:
+        return {"threads": self._THREADS, "steps": self._STEPS}
+
+    @property
+    def autotune_configs(self) -> list[dict]:
+        return [{"threads": t, "steps": s} for t in self._TUNE_THREADS for s in self._TUNE_STEPS]
+
+    def forward(self, q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+        self._require_devices(q=q, scale=scale)
+        x = self.program(self._compile)(q.view(-1), scale.view(-1))
+        return x.view(q.shape)
+
+
+@target_cache(maxsize=32)
+def _int8_dequant_per_channel_kernel(m: int, k: int, out_dtype: str, npt: int):
+    n = m * k
+
+    @tilelang.jit(out_idx=[2])
+    def _int8_dequant_per_channel_func(threads, steps):
+        chunk = threads * npt
+        block = chunk * steps
+        # Blocks that take the vector path: every whole block, when a thread's npt codes
+        # span at most two rows.
+        vector_blocks = n // block if k >= npt else 0
+
+        @T.prim_func
+        def _int8_dequant_per_channel_main(
+            q: T.Tensor((n,), T.int8),
+            scale: T.Tensor((m,), T.float32),
+            x: T.Tensor((n,), out_dtype),
+        ):
+            with T.Kernel(T.ceildiv(n, block), threads=threads) as bx:
+                tx = T.get_thread_binding()
+                q_local = T.alloc_local((steps * npt,), T.int8)
+                x_local = T.alloc_local((steps * npt,), out_dtype)
+                if bx < vector_blocks:
+                    # Every load of the block issues before the first scale is used.
+                    for r in T.unroll(steps):
+                        for j in T.vectorized(npt):
+                            q_local[r * npt + j] = q[bx * block + r * chunk + tx * npt + j]
+                    for r in T.unroll(steps):
+                        base = bx * block + r * chunk + tx * npt
+                        row = base // k
+                        # This thread's codes before the next row starts.
+                        split = (row + 1) * k - base
+                        lo = scale[row]
+                        hi = scale[T.min(row + 1, m - 1)]
+                        for j in T.unroll(npt):
+                            x_local[r * npt + j] = T.Cast(
+                                out_dtype,
+                                T.Cast(T.float32, q_local[r * npt + j])
+                                * T.if_then_else(j < split, lo, hi),
+                            )
+                    for r in T.unroll(steps):
+                        for j in T.vectorized(npt):
+                            x[bx * block + r * chunk + tx * npt + j] = x_local[r * npt + j]
+                else:
+                    for r in T.unroll(steps):
+                        for j in T.unroll(npt):
+                            idx = bx * block + r * chunk + tx * npt + j
+                            if idx < n:
+                                x[idx] = T.Cast(
+                                    out_dtype, T.Cast(T.float32, q[idx]) * scale[idx // k]
+                                )
+
+        return _int8_dequant_per_channel_main
+
+    return _int8_dequant_per_channel_func
+
+
+class INT8DequantPerChannelFwdKernel(_INT8DequantKernel, INT8DequantPerChannelFwdInterface):
+    """``x = (q.float() * scale[:, None]).to(out_dtype)`` for one scale per row of ``q``."""
+
+    _TUNE_THREADS: ClassVar[tuple[int, ...]] = (128, 256, 512)
+    _TUNE_STEPS: ClassVar[tuple[int, ...]] = (1, 2, 4)
+
+    def _builder(self, call: DequantizeCall):
+        # Codes per thread per step: one 16-byte vector of ``x``.
+        npt = VECTOR_ACCESS_BYTES // self.dtype.itemsize
+        return _int8_dequant_per_channel_kernel(call.m, call.k, self.dtype_str, npt)
+
+    @property
+    def default_config(self) -> dict:
+        # Launch configs by output element width; two steps overlap two loads per thread.
+        configs = {2: {"threads": 128, "steps": 2}, 4: {"threads": 512, "steps": 2}}
+        # Below this many codes, blocks of 1024 codes spread the matrix over more SMs.
+        if self.call.m * self.call.k < 1 << 17:
+            configs = {2: {"threads": 128, "steps": 1}, 4: {"threads": 128, "steps": 2}}
+        return dict(configs[self.dtype.itemsize])
+
+
+@target_cache(maxsize=32)
+def _int8_dequant_per_tensor_kernel(
+    n: int, out_dtype: str, vec: int, staged: bool, resident_threads: int, resident_blocks: int
+):
+    @tilelang.jit(out_idx=[2], compile_flags=csrc_include("streaming_load.h"))
+    def _int8_dequant_per_tensor_func(threads, steps):
+        chunk = threads * vec
+        block = chunk * steps
+        full_blocks = n // block
+        # Keep bulk stores aligned to 16 bytes; handle the remainder separately.
+        whole = n // vec * vec
+        tail_whole = whole - full_blocks * block
+        rest = n - whole
+
+        @T.prim_func
+        def _int8_dequant_per_tensor_main(
+            q: T.Tensor((n,), T.int8),
+            scale: T.Tensor((1,), T.float32),
+            x: T.Tensor((n,), out_dtype),
+        ):
+            with T.Kernel(T.ceildiv(n, block), threads=threads) as bx:
+                # Registers for a full SM of blocks: the last block's path must not cost
+                # every other block its occupancy.
+                T.annotate_min_blocks_per_sm(min(resident_blocks, resident_threads // threads))
+                tx = T.get_thread_binding()
+                q_local = T.alloc_local((steps * vec,), T.int8)
+                x_local = T.alloc_local((steps * vec,), out_dtype)
+                x_shared = T.alloc_shared((block,), out_dtype)
+                s = T.alloc_var(T.float32)
+                # Every block reads the one scale: kept in L1, later blocks on an SM hit it.
+                s = T.call_extern(T.float32, "tileops::load_f32_evict_last", T.address_of(scale[0]))
+                # Clamp excess loads to the last vector; only valid lanes are stored below.
+                if whole > 0:
+                    for r in T.unroll(steps):
+                        for j in T.vectorized(vec):
+                            q_local[r * vec + j] = q[
+                                T.min(bx * block + r * chunk + tx * vec, whole - vec) + j
+                            ]
+                    for r in T.unroll(steps):
+                        for j in T.unroll(vec):
+                            if staged:
+                                x_shared[r * chunk + tx * vec + j] = T.Cast(
+                                    out_dtype, _code_to_float(q_local[r * vec + j]) * s
+                                )
+                            else:
+                                x_local[r * vec + j] = T.Cast(
+                                    out_dtype, _code_to_float(q_local[r * vec + j]) * s
+                                )
+                if bx < full_blocks:
+                    if staged:
+                        # One bulk store of the block's output.
+                        T.copy(x_shared, x[bx * block : (bx + 1) * block])
+                    else:
+                        for r in T.unroll(steps):
+                            for j in T.vectorized(vec):
+                                x[bx * block + r * chunk + tx * vec + j] = x_local[r * vec + j]
+                else:
+                    if tail_whole > 0:
+                        if staged:
+                            T.copy(
+                                x_shared[0:tail_whole],
+                                x[full_blocks * block : full_blocks * block + tail_whole],
+                            )
+                        else:
+                            for r in T.unroll(steps):
+                                base = full_blocks * block + r * chunk + tx * vec
+                                if base < whole:
+                                    for j in T.vectorized(vec):
+                                        x[base + j] = x_local[r * vec + j]
+                    if rest > 0 and tx < rest:
+                        x[whole + tx] = T.Cast(out_dtype, _code_to_float(q[whole + tx]) * s)
+
+        return _int8_dequant_per_tensor_main
+
+    return _int8_dequant_per_tensor_func
+
+
+class INT8DequantPerTensorFwdKernel(_INT8DequantKernel, INT8DequantPerTensorFwdInterface):
+    """``x = (q.float() * scale).to(out_dtype)`` for one scale over a whole INT8 matrix,
+    each block's output staged in shared memory and written with one bulk copy.
+    """
+
+    _STAGED: ClassVar[bool] = True
+
+    @classmethod
+    def entry_for(cls, call: DequantizeCall) -> Entry:
+        # The program reads only the code count, so every shape of it shares one entry.
+        return (call.m * call.k, call.out_dtype, call.device_index), lambda: cls(call)
+
+    def _builder(self, call: DequantizeCall):
+        vec, resident_threads, resident_blocks = self._resident_facts()
+        return _int8_dequant_per_tensor_kernel(
+            call.m * call.k, self.dtype_str, vec, self._STAGED, resident_threads, resident_blocks
+        )
+
+
+class _RegisterStored:
+    """The same conversion for a matrix of fewer than ``_MAX_CODES`` codes, stored from registers.
+
+    A matrix that fills few blocks is bound by latency, and staging its output in shared
+    memory adds a barrier and a copy to every block's path.
+    """
+
+    general: bool = False
+
+    _STAGED: ClassVar[bool] = False
+
+    _STEPS: ClassVar[int] = 1
+    _TUNE_THREADS: ClassVar[tuple[int, ...]] = (128, 256, 512)
+    _TUNE_STEPS: ClassVar[tuple[int, ...]] = (1, 2)
+    _MAX_CODES: ClassVar[int | None] = 1 << 19
+
+
+class INT8DequantPerTensorSmallFwdKernel(_RegisterStored, INT8DequantPerTensorFwdKernel):
+    """Per-tensor conversion of a small matrix, stored from registers."""
+
+    _THREADS: ClassVar[int] = 512
+
+
+@target_cache(maxsize=32)
+def _int8_dequant_per_block_kernel(
+    m: int,
+    k: int,
+    out_dtype: str,
+    vec: int,
+    staged: bool,
+    resident_threads: int,
+    resident_blocks: int,
+):
+    n = m * k
+
+    @tilelang.jit(out_idx=[2])
+    def _int8_dequant_per_block_func(threads, steps):
+        chunk = threads * vec
+        block = chunk * steps
+        full_blocks = n // block
+        # One scale per block of a row, the last one covering the codes left over; the
+        # scales of all rows form one flat run in the order of the codes they cover.
+        per_row = -(-k // QUANT_SCALE_BLOCK)
+        scales = m * per_row
+        # A vector crosses a scale boundary only when k is not a multiple of vec, and two
+        # only when the short last group of a row fits inside it with a code on either side.
+        straddles = k % vec != 0
+        three_scales = straddles and 0 < k % QUANT_SCALE_BLOCK <= vec - 2
+        # Scales one vector may need.
+        spans = 3 if three_scales else 2 if straddles else 1
+        # Scales one block's codes may need: a group starts at every block boundary of a row
+        # and at every row start.
+        block_scales = block // QUANT_SCALE_BLOCK + block // k + 3
+
+        def scaled(q_local, s_local, cross, r, j):
+            # The scale of code j of step r's vector: the lanes before each boundary take
+            # the earlier scale.
+            s = s_local[r * spans]
+            if three_scales:
+                s = T.if_then_else(
+                    j < cross[r * 2],
+                    s,
+                    T.if_then_else(
+                        j < cross[r * 2 + 1], s_local[r * spans + 1], s_local[r * spans + 2]
+                    ),
+                )
+            elif straddles:
+                s = T.if_then_else(j < cross[r * 2], s, s_local[r * spans + 1])
+            return T.Cast(out_dtype, _code_to_float(q_local[r * vec + j]) * s)
+
+        @T.macro
+        def load_scales(src, first, last, s_local, cross, r, base):
+            # Step r's scales from src, which holds scale[first:] up to index last.
+            row = base // k
+            col = base - row * k
+            g = row * per_row + col // QUANT_SCALE_BLOCK - first
+            for i in T.unroll(spans):
+                # Past the scales a vector needs, the index is clamped and the value unused.
+                s_local[r * spans + i] = src[T.min(g + i, last)]
+            if straddles:
+                # The first scale boundary after base.
+                cross[r * 2] = (
+                    row * k + T.min(k, (col // QUANT_SCALE_BLOCK + 1) * QUANT_SCALE_BLOCK) - base
+                )
+            if three_scales:
+                # The group starting there is the next row's first, or this row's short last.
+                cross[r * 2 + 1] = cross[r * 2] + T.min(
+                    QUANT_SCALE_BLOCK, k - (base + cross[r * 2]) % k
+                )
+
+        @T.macro
+        def load_block_scales(scale, s_shared, s_local, cross, bx, tx):
+            if staged:
+                # The block's scales go to shared memory once; each vector then reads its
+                # one to three scales there.
+                row = bx * block // k
+                first = row * per_row + (bx * block - row * k) // QUANT_SCALE_BLOCK
+                for i in T.unroll(T.ceildiv(block_scales, threads)):
+                    if i * threads + tx < block_scales:
+                        s_shared[i * threads + tx] = scale[
+                            T.min(first + i * threads + tx, scales - 1)
+                        ]
+                T.sync_threads()
+                for r in T.unroll(steps):
+                    load_scales(
+                        s_shared,
+                        first,
+                        block_scales - 1,
+                        s_local,
+                        cross,
+                        r,
+                        bx * block + r * chunk + tx * vec,
+                    )
+            else:
+                for r in T.unroll(steps):
+                    load_scales(
+                        scale, 0, scales - 1, s_local, cross, r, bx * block + r * chunk + tx * vec
+                    )
+
+        @T.prim_func
+        def _int8_dequant_per_block_main(
+            q: T.Tensor((n,), T.int8),
+            scale: T.Tensor((scales,), T.float32),
+            x: T.Tensor((n,), out_dtype),
+        ):
+            with T.Kernel(T.ceildiv(n, block), threads=threads) as bx:
+                # Registers for a full SM of blocks: the last block's path must not cost
+                # every other block its occupancy.
+                T.annotate_min_blocks_per_sm(min(resident_blocks, resident_threads // threads))
+                tx = T.get_thread_binding()
+                q_local = T.alloc_local((steps * vec,), T.int8)
+                x_local = T.alloc_local((steps * vec,), out_dtype)
+                x_shared = T.alloc_shared((block,), out_dtype)
+                s_shared = T.alloc_shared((block_scales,), T.float32)
+                s_local = T.alloc_local((steps * spans,), T.float32)
+                cross = T.alloc_local((steps * 2,), T.int32)
+                if k < vec:
+                    # A vector spans more rows than its scales cover: code by code.
+                    for r in T.unroll(steps):
+                        for j in T.unroll(vec):
+                            idx = bx * block + r * chunk + tx * vec + j
+                            if idx < n:
+                                x[idx] = T.Cast(
+                                    out_dtype,
+                                    _code_to_float(q[idx])
+                                    * scale[idx // k * per_row + idx % k // QUANT_SCALE_BLOCK],
+                                )
+                elif bx < full_blocks:
+                    # Every load of the block issues before the first conversion.
+                    for r in T.unroll(steps):
+                        for j in T.vectorized(vec):
+                            q_local[r * vec + j] = q[bx * block + r * chunk + tx * vec + j]
+                    load_block_scales(scale, s_shared, s_local, cross, bx, tx)
+                    if staged:
+                        for r in T.unroll(steps):
+                            for j in T.unroll(vec):
+                                x_shared[r * chunk + tx * vec + j] = scaled(
+                                    q_local, s_local, cross, r, j
+                                )
+                        # One bulk store of the block's output.
+                        T.copy(x_shared, x[bx * block : (bx + 1) * block])
+                    else:
+                        for r in T.unroll(steps):
+                            for j in T.unroll(vec):
+                                x_local[r * vec + j] = scaled(q_local, s_local, cross, r, j)
+                        for r in T.unroll(steps):
+                            for j in T.vectorized(vec):
+                                x[bx * block + r * chunk + tx * vec + j] = x_local[r * vec + j]
+                else:
+                    # The last block moves whole vectors where they fit, and code by code,
+                    # with loads clamped to the last code, where the run ends.
+                    for r in T.unroll(steps):
+                        base = bx * block + r * chunk + tx * vec
+                        if base + vec <= n:
+                            for j in T.vectorized(vec):
+                                q_local[r * vec + j] = q[base + j]
+                        else:
+                            for j in T.unroll(vec):
+                                q_local[r * vec + j] = q[T.min(base + j, n - 1)]
+                    load_block_scales(scale, s_shared, s_local, cross, bx, tx)
+                    for r in T.unroll(steps):
+                        for j in T.unroll(vec):
+                            x_local[r * vec + j] = scaled(q_local, s_local, cross, r, j)
+                    for r in T.unroll(steps):
+                        base = bx * block + r * chunk + tx * vec
+                        if base + vec <= n:
+                            for j in T.vectorized(vec):
+                                x[base + j] = x_local[r * vec + j]
+                        else:
+                            for j in T.unroll(vec):
+                                if base + j < n:
+                                    x[base + j] = x_local[r * vec + j]
+
+        return _int8_dequant_per_block_main
+
+    return _int8_dequant_per_block_func
+
+
+class INT8DequantPerBlockFwdKernel(_INT8DequantKernel, INT8DequantPerBlockFwdInterface):
+    """``x[m, k] = (q[m, k].float() * scale[m, k // 128]).to(out_dtype)``, with the
+    per-tensor kernel's schedule.
+    """
+
+    _STAGED: ClassVar[bool] = True
+
+    def _builder(self, call: DequantizeCall):
+        vec, resident_threads, resident_blocks = self._resident_facts()
+        return _int8_dequant_per_block_kernel(
+            call.m, call.k, self.dtype_str, vec, self._STAGED, resident_threads, resident_blocks
+        )
+
+
+class INT8DequantPerBlockSmallFwdKernel(_RegisterStored, INT8DequantPerBlockFwdKernel):
+    """Per-block conversion of a small matrix, stored from registers."""
+
+    _THREADS: ClassVar[int] = 128

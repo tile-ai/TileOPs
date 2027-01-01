@@ -1,0 +1,309 @@
+"""Propagate Mamba-2 SSD states across chunks.
+
+Each state element scans chunks serially as ``exp(decay) * prior + state``.
+The output stores the state entering every chunk and the final state. The
+``items`` and ``vectorize`` configurations choose the per-thread load shape.
+"""
+
+from collections.abc import Callable
+
+import tilelang
+import tilelang.language as T
+import torch
+
+from tileops._kernels.build_target import target_cache
+from tileops._kernels.kernel_base import Kernel
+from tileops.contracts.mamba import SSDStatePassingCall, SSDStatePassingFwdInterface
+
+__all__ = ["SSDStatePassingFwdKernel"]
+
+
+@target_cache(maxsize=32)
+def _ssd_state_passing_fwd_kernel(
+    batch: int,
+    num_chunks: int,
+    n_heads: int,
+    d_state: int,
+    has_initial_states: bool = True,
+) -> Callable:
+    accum_dtype = "float"
+
+    B = batch
+    C = num_chunks
+    H = n_heads
+    D = d_state
+
+    @tilelang.jit(out_idx=[-2, -1])
+    def kernel_func(
+        block_d: int,
+        threads: int,
+        vectorize: bool,
+        items: int = 0,
+        prefetch: int = 1,
+    ):
+        # ``items`` > 0: each thread owns ``items`` contiguous d-state elements, moved as one
+        # vector, and loads ``prefetch`` chunks of them before scanning any, so a thread's
+        # loads overlap instead of each chunk waiting on the last.
+        if items:
+            assert threads * items == block_d and D % block_d == 0 and C % prefetch == 0, (
+                f"items needs threads * items == block_d dividing D and prefetch dividing C "
+                f"(got threads={threads}, items={items}, block_d={block_d}, D={D}, "
+                f"prefetch={prefetch}, C={C})"
+            )
+        elif vectorize:
+            assert threads == block_d // 2, (
+                f"threads must equal block_d // 2 (got threads={threads}, block_d={block_d})"
+            )
+
+        scale_tile = min(C, max(1, 256 // prefetch) * prefetch)
+
+        @T.macro
+        def stage_scales(dA_chunk_cumsum, scale_shared, bb, bh, tile):
+            """Restage *scale_shared* with exp(dA) of the chunks of group *tile*, between barriers."""
+            T.sync_threads()
+            for c in T.Parallel(scale_tile):
+                if tile * scale_tile + c < C:
+                    scale_shared[c] = T.exp(dA_chunk_cumsum[bb, bh, tile * scale_tile + c])
+            T.sync_threads()
+
+        @T.prim_func
+        def main(
+            states: T.Tensor((B, C, H, D), accum_dtype),
+            dA_chunk_cumsum: T.Tensor((B, H, C), accum_dtype),
+            initial_states: T.Tensor((B, H, D), accum_dtype),
+            out: T.Tensor((B, C, H, D), accum_dtype),
+            final_states: T.Tensor((B, H, D), accum_dtype),
+        ):
+            with T.Kernel(
+                T.ceildiv(D, block_d),  # tile over d_state
+                B,  # batch
+                H,  # head
+                threads=threads,
+            ) as (bd, bb, bh):
+                d0 = bd * block_d
+
+                # exp(dA) of a group of chunks, staged so the serial scan reads it from shared.
+                scale_shared = T.alloc_shared((scale_tile,), accum_dtype)
+                for c in T.Parallel(scale_tile):
+                    scale_shared[c] = T.exp(dA_chunk_cumsum[bb, bh, c])
+                T.sync_threads()
+
+                if items:
+                    s_run = T.alloc_local((items,), accum_dtype)
+                    u_run = T.alloc_local((prefetch, items), accum_dtype)
+                    base = d0 + T.get_thread_binding() * items
+                    for v in T.vectorized(items):
+                        if has_initial_states:
+                            s_run[v] = initial_states[bb, bh, base + v]
+                        else:
+                            s_run[v] = T.float32(0.0)
+                    for tile in T.serial(T.ceildiv(C, scale_tile)):
+                        if tile > 0:
+                            stage_scales(dA_chunk_cumsum, scale_shared, bb, bh, tile)
+                        for local in T.serial(T.min(scale_tile, C - tile * scale_tile) // prefetch):
+                            group = tile * (scale_tile // prefetch) + local
+                            for p in T.unroll(prefetch):
+                                for v in T.vectorized(items):
+                                    u_run[p, v] = states[bb, group * prefetch + p, bh, base + v]
+                            for p in T.unroll(prefetch):
+                                for v in T.vectorized(items):
+                                    out[bb, group * prefetch + p, bh, base + v] = s_run[v]
+                                for v in T.unroll(items):
+                                    s_run[v] = (
+                                        scale_shared[local * prefetch + p] * s_run[v] + u_run[p, v]
+                                    )
+                    for v in T.vectorized(items):
+                        final_states[bb, bh, base + v] = s_run[v]
+
+                elif vectorize:
+                    # threads = block_d // 2;
+                    #   lo covers [d0 .. d0+threads-1]
+                    #   hi covers [d0+threads .. d0+block_d-1]
+                    s_lo = T.alloc_fragment((threads,), accum_dtype)
+                    s_hi = T.alloc_fragment((threads,), accum_dtype)
+                    u_lo = T.alloc_fragment((threads,), accum_dtype)
+                    u_hi = T.alloc_fragment((threads,), accum_dtype)
+
+                    for i in T.Parallel(threads):
+                        di_lo = d0 + i
+                        di_hi = d0 + i + threads
+                        if has_initial_states:
+                            s_lo[i] = T.if_then_else(
+                                di_lo < D, initial_states[bb, bh, di_lo], T.float32(0.0)
+                            )
+                            s_hi[i] = T.if_then_else(
+                                di_hi < D, initial_states[bb, bh, di_hi], T.float32(0.0)
+                            )
+                        else:
+                            s_lo[i] = T.float32(0.0)
+                            s_hi[i] = T.float32(0.0)
+
+                    # Each step writes out[bb, c, bh, di] = s_{c-1} first, so the write is
+                    # unconditional.
+                    for tile in T.serial(T.ceildiv(C, scale_tile)):
+                        if tile > 0:
+                            stage_scales(dA_chunk_cumsum, scale_shared, bb, bh, tile)
+                        for local in T.serial(T.min(scale_tile, C - tile * scale_tile)):
+                            c = tile * scale_tile + local
+                            scale = scale_shared[local]
+
+                            for i in T.Parallel(threads):
+                                di_lo = d0 + i
+                                di_hi = d0 + i + threads
+                                if di_lo < D:
+                                    out[bb, c, bh, di_lo] = s_lo[i]
+                                if di_hi < D:
+                                    out[bb, c, bh, di_hi] = s_hi[i]
+                                u_lo[i] = T.if_then_else(
+                                    di_lo < D, states[bb, c, bh, di_lo], T.float32(0.0)
+                                )
+                                u_hi[i] = T.if_then_else(
+                                    di_hi < D, states[bb, c, bh, di_hi], T.float32(0.0)
+                                )
+
+                            for i in T.Parallel(threads):
+                                s_lo[i] = scale * s_lo[i] + u_lo[i]
+                                s_hi[i] = scale * s_hi[i] + u_hi[i]
+
+                    for i in T.Parallel(threads):
+                        di_lo = d0 + i
+                        di_hi = d0 + i + threads
+                        if di_lo < D:
+                            final_states[bb, bh, di_lo] = s_lo[i]
+                        if di_hi < D:
+                            final_states[bb, bh, di_hi] = s_hi[i]
+
+                else:
+                    # One d-state element per thread; threads >= block_d.
+                    s_frag = T.alloc_fragment((block_d,), accum_dtype)
+                    u_frag = T.alloc_fragment((block_d,), accum_dtype)
+
+                    for i in T.Parallel(block_d):
+                        di = d0 + i
+                        if has_initial_states:
+                            s_frag[i] = T.if_then_else(
+                                di < D, initial_states[bb, bh, di], T.float32(0.0)
+                            )
+                        else:
+                            s_frag[i] = T.float32(0.0)
+
+                    # Each step writes out[bb, c, bh, di] = s_{c-1} first, so the write is
+                    # unconditional.
+                    for tile in T.serial(T.ceildiv(C, scale_tile)):
+                        if tile > 0:
+                            stage_scales(dA_chunk_cumsum, scale_shared, bb, bh, tile)
+                        for local in T.serial(T.min(scale_tile, C - tile * scale_tile)):
+                            c = tile * scale_tile + local
+                            scale = scale_shared[local]
+
+                            for i in T.Parallel(block_d):
+                                di = d0 + i
+                                if di < D:
+                                    out[bb, c, bh, di] = s_frag[i]
+                                u_frag[i] = T.if_then_else(
+                                    di < D, states[bb, c, bh, di], T.float32(0.0)
+                                )
+
+                            for i in T.Parallel(block_d):
+                                s_frag[i] = scale * s_frag[i] + u_frag[i]
+
+                    for i in T.Parallel(block_d):
+                        di = d0 + i
+                        if di < D:
+                            final_states[bb, bh, di] = s_frag[i]
+
+        return main
+
+    return kernel_func
+
+
+class SSDStatePassingFwdKernel(Kernel, SSDStatePassingFwdInterface):
+    """Mamba-2 SSD state passing forward kernel.
+
+    Performs the inter-chunk recurrent scan:
+
+      s_c[m] = exp(dA_chunk_cumsum[b, h, c]) * s_{c-1}[m] + states[b, c, h, m]
+
+    with s_{-1} = initial_states (or 0 if has_initial_states=False).
+
+    The config's ``block_d`` is the d-state elements of a CTA. With ``items`` 0, a thread
+    holds one element, or two under ``vectorize`` with ``threads = block_d // 2``. With
+    ``items`` above 0, a thread holds that many contiguous elements, ``threads * items =
+    block_d``, and loads ``prefetch`` chunks, a divisor of num_chunks, before scanning them.
+    """
+
+    supported_archs: list[int] = [80, 86, 89, 90]
+
+    def __init__(self, call: SSDStatePassingCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.num_chunks = call.num_chunks
+        self.d_state = call.d_state
+        self.kernel = _ssd_state_passing_fwd_kernel(
+            call.batch,
+            call.num_chunks,
+            call.n_heads,
+            call.d_state,
+            call.has_initial_states,
+        )
+        self.init_config()
+
+    @property
+    def default_config(self) -> dict:
+        if self.d_state == 8192 and self.num_chunks <= 8:
+            return {
+                "block_d": 256,
+                "threads": 128,
+                "vectorize": True,
+                "items": 0,
+                "prefetch": 1,
+            }
+        if self.d_state >= 4096 and self.d_state % 512 == 0 and self.num_chunks % 8 == 0:
+            return {
+                "block_d": 512,
+                "threads": 128,
+                "vectorize": False,
+                "items": 4,
+                "prefetch": 8,
+            }
+        return {
+            "block_d": 64,
+            "threads": 128,
+            "vectorize": False,
+            "items": 0,
+            "prefetch": 1,
+        }
+
+    @property
+    def autotune_configs(self) -> list[dict]:
+        non_vec = [
+            {"block_d": 32, "threads": 128, "vectorize": False, "items": 0, "prefetch": 1},
+            {"block_d": 32, "threads": 256, "vectorize": False, "items": 0, "prefetch": 1},
+            {"block_d": 64, "threads": 128, "vectorize": False, "items": 0, "prefetch": 1},
+            {"block_d": 64, "threads": 256, "vectorize": False, "items": 0, "prefetch": 1},
+            {"block_d": 128, "threads": 128, "vectorize": False, "items": 0, "prefetch": 1},
+            {"block_d": 128, "threads": 256, "vectorize": False, "items": 0, "prefetch": 1},
+        ]
+        # Vectorized: threads = block_d // 2.
+        vec = [
+            {"block_d": 64, "threads": 32, "vectorize": True, "items": 0, "prefetch": 1},
+            {"block_d": 128, "threads": 64, "vectorize": True, "items": 0, "prefetch": 1},
+            {"block_d": 256, "threads": 128, "vectorize": True, "items": 0, "prefetch": 1},
+        ]
+        prefetched = [
+            {"block_d": 512, "threads": 128, "vectorize": False, "items": 4, "prefetch": 8}
+        ]
+        if not (self.d_state % 512 == 0 and self.num_chunks % 8 == 0):
+            prefetched = []
+        return non_vec + vec + prefetched
+
+    def forward(
+        self,
+        states: torch.Tensor,
+        dA_chunk_cumsum: torch.Tensor,
+        initial_states: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if initial_states is None:
+            # Fills the slot of a program that starts from zero; never read.
+            batch, _, n_heads, d_state = states.shape
+            initial_states = states.new_empty(batch, n_heads, d_state, dtype=torch.float32)
+        return self.program(self._compile)(states, dA_chunk_cumsum, initial_states)

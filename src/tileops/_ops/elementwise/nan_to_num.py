@@ -3,10 +3,10 @@
 from collections.abc import Mapping
 from typing import ClassVar
 
-from tileops._kernels.elementwise.call_spec import NanToNumCall, NanToNumFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.elementwise._base import ELEMENTWISE, UnaryOp
 from tileops.backend import Target
+from tileops.contracts.elementwise import NanToNumCall, NanToNumFwdInterface
 
 
 class NanToNumFwdOp(UnaryOp):

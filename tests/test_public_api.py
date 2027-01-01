@@ -55,6 +55,11 @@ def test_families_match_the_tree_and_are_listed():
     assert set(FAMILIES) <= set(dir(tileops))
 
 
+def test_every_family_has_a_contract_module():
+    contracts = {p.stem for p in (SRC / "contracts").glob("*.py")} - {"__init__"}
+    assert contracts == set(FAMILIES)
+
+
 @pytest.mark.parametrize("family", FAMILIES)
 def test_family_all_covers_every_import(family: str):
     mod = _family_module(family)

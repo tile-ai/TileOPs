@@ -8,8 +8,8 @@ from tests.state_pool_guard import check_padded_slots_skipped
 from tests.workload_test_base import check, misaligned
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.mamba.call_spec import CausalConv1dCall, CausalConv1dUpdateCall
 from tileops.backend import OpNotAvailableError
+from tileops.contracts.mamba import CausalConv1dCall, CausalConv1dUpdateCall
 from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
 from workloads.device import run_device
 from workloads.mamba import (

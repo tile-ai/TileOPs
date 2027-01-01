@@ -16,15 +16,15 @@ import torch
 
 from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.reduction.call_spec import (
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.reduction import (
     ProdFwdInterface,
     ReduceCall,
     ReduceFwdInterface,
     VarianceFwdInterface,
     VarMeanFwdInterface,
 )
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 from tileops.manifest.primitives import normalize_axis, reduced
 
 __all__ = [

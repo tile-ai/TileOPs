@@ -422,8 +422,8 @@ def test_check_refuses_a_kernel_in_place_of_the_op_path():
     import types
 
     from tests.workload_test_base import check
-    from tileops._kernels.elementwise.activations import ReLUFwdKernel
     from tileops._ops.elementwise import ReLUFwdOp
+    from tileops_nvidia_h200.elementwise.activations import ReLUFwdKernel
 
     def reference(x):
         raise AssertionError("the reference ran")

@@ -272,9 +272,12 @@ def test_every_native_source_forces_gpu_smoke() -> None:
     # Read off the tree, not `git ls-files`: a test that needs a repository
     # cannot run from an installed package or an exported source archive, and
     # the question is which files exist, which the directory answers.
-    root = REPO_ROOT / "src" / "tileops" / "csrc"
-    sources = sorted(str(p.relative_to(REPO_ROOT)) for p in root.rglob("*") if p.is_file())
-    assert sources, "expected native sources under src/tileops/csrc"
+    sources = []
+    for root in (REPO_ROOT / "src/tileops/csrc", *REPO_ROOT.glob("targets/*/*/*/csrc")):
+        found = sorted(str(p.relative_to(REPO_ROOT)) for p in root.rglob("*") if p.is_file())
+        assert found, f"expected native sources under {root}"
+        sources += found
+    assert any(f.startswith("targets/") for f in sources)
 
     ungated = [f for f in sources if not _case_matches(arms[0], f)]
     assert not ungated, f"case arm '{arms[0]}' misses these native sources: {ungated}"

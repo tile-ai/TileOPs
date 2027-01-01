@@ -4,14 +4,14 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.pool.call_spec import (
+from tileops._ops.pool._window_pool import _WindowPoolFwdOpBase
+from tileops.backend import Target
+from tileops.contracts.pool import (
     AvgPool1dFwdInterface,
     AvgPool2dFwdInterface,
     AvgPool3dFwdInterface,
     AvgPoolCall,
 )
-from tileops._ops.pool._window_pool import _WindowPoolFwdOpBase
-from tileops.backend import Target
 
 __all__ = ["AvgPool1dFwdOp", "AvgPool2dFwdOp", "AvgPool3dFwdOp"]
 

@@ -59,11 +59,13 @@ def make_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def make_wheel(dist_dir: Path, entries: list[str], license: bool = True) -> Path:
+def make_wheel(
+    dist_dir: Path, entries: list[str], license: bool = True, name: str = "tileops"
+) -> Path:
     dist_dir.mkdir(parents=True, exist_ok=True)
-    wheel = dist_dir / "tileops-0.0.1.dev1+gabc1234-py3-none-any.whl"
+    wheel = dist_dir / f"{name}-0.0.1.dev1+gabc1234-py3-none-any.whl"
     if license:
-        info = "tileops-0.0.1.dev1+gabc1234.dist-info/licenses"
+        info = f"{name}-0.0.1.dev1+gabc1234.dist-info/licenses"
         entries = [*entries, f"{info}/LICENSE", f"{info}/THIRD_PARTY_NOTICES"]
     with zipfile.ZipFile(wheel, "w") as zf:
         for entry in entries:
@@ -71,13 +73,13 @@ def make_wheel(dist_dir: Path, entries: list[str], license: bool = True) -> Path
     return wheel
 
 
-def make_sdist(dist_dir: Path, entries: list[str]) -> Path:
+def make_sdist(dist_dir: Path, entries: list[str], name: str = "tileops") -> Path:
     dist_dir.mkdir(parents=True, exist_ok=True)
-    sdist = dist_dir / "tileops-0.0.1.dev1+gabc1234.tar.gz"
+    sdist = dist_dir / f"{name}-0.0.1.dev1+gabc1234.tar.gz"
     with tarfile.open(sdist, "w:gz") as tf:
         for entry in entries:
             data = b"content\n"
-            info = tarfile.TarInfo(f"tileops-0.0.1.dev1+gabc1234/{entry}")
+            info = tarfile.TarInfo(f"{name}-0.0.1.dev1+gabc1234/{entry}")
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
     return sdist
@@ -185,6 +187,51 @@ def test_wheel_with_extra_top_level_fails(tmp_path, leaked, named):
     result = run_check(repo, dist)
     assert result.returncode == 1
     assert f"unexpected top-level {named}" in result.stdout
+
+
+KERNELS = "tileops_acme_one"
+KERNEL_FILES = [f"{KERNELS}/__init__.py", f"{KERNELS}/csrc/gemm.h"]
+KERNEL_SDIST = [
+    *KERNEL_FILES,
+    "LICENSE",
+    "THIRD_PARTY_NOTICES",
+    "README.md",
+    "pyproject.toml",
+    "setup.py",
+]
+
+
+@pytest.mark.parametrize(
+    ("wheel", "sdist", "named"),
+    [
+        (KERNEL_FILES, KERNEL_SDIST, None),
+        (KERNEL_FILES[:1], KERNEL_SDIST, "csrc/gemm.h"),
+        (KERNEL_FILES, KERNEL_SDIST[1:], f"{KERNELS}/__init__.py"),
+        (KERNEL_FILES, [*KERNEL_SDIST, "src/tileops/x.py"], "unexpected top-level src"),
+        (None, KERNEL_SDIST, f"no wheel of {KERNELS}"),
+    ],
+    ids=["complete", "wheel-without-header", "sdist-without-module", "core-in-sdist", "no-wheel"],
+)
+def test_a_kernel_package_is_checked_like_the_core(tmp_path, wheel, sdist, named):
+    repo, dist = build_dist(tmp_path, WHEEL_OK, SDIST_OK)
+    for entry in KERNEL_FILES:
+        path = repo / "targets" / "acme" / "one" / entry
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("content\n")
+    if wheel is not None:
+        make_wheel(dist, wheel, name=KERNELS)
+    make_sdist(dist, sdist, name=KERNELS)
+    result = run_check(repo, dist)
+    assert result.returncode == (0 if named is None else 1), result.stdout + result.stderr
+    assert named is None or named in result.stdout
+
+
+def test_an_archive_of_no_package_fails(tmp_path):
+    repo, dist = build_dist(tmp_path, WHEEL_OK, SDIST_OK)
+    make_wheel(dist, ["other/__init__.py"], name="other")
+    result = run_check(repo, dist)
+    assert result.returncode == 1
+    assert "belongs to no package" in result.stdout
 
 
 def test_missing_archives_fail(tmp_path):

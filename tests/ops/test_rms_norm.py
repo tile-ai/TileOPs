@@ -11,20 +11,20 @@ from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, SM_RESIDENT_BLOCKS
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.norm import rms_norm_staged
-from tileops._kernels.norm.call_spec import RMSNormCall
-from tileops._kernels.norm.rms_norm import (
-    RMSNormPairedKernel,
-    RMSNormTwoPassKernel,
-    _two_pass_shape,
-    paired_width,
-)
-from tileops._kernels.tiling import ALIGNMENT
 from tileops._ops.norm.fused_add_rms_norm import FusedAddRMSNormFwdOp
 from tileops._ops.norm.rms_norm import RMSNormFwdOp
 from tileops._utils import device_facts
 from tileops.backend import OpNotAvailableError
 from tileops.backend._dispatch import device_facts_of
+from tileops.contracts.norm import RMSNormCall
+from tileops_nvidia_h200.norm import rms_norm_staged
+from tileops_nvidia_h200.norm.rms_norm import (
+    RMSNormPairedKernel,
+    RMSNormTwoPassKernel,
+    _two_pass_shape,
+    paired_width,
+)
+from tileops_nvidia_h200.tiling import ALIGNMENT
 from workloads.device import run_device
 from workloads.norm import (
     FusedAddRMSNormRoundingCall,

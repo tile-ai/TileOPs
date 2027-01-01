@@ -15,14 +15,7 @@ from tests.ops.gemm_template_helpers import (
 )
 from tests.run_device import requires_run_device
 from tests.workload_test_base import add_kernel, check, misaligned
-from tileops._kernels.gemm.persistent.heuristics import GEMMType
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.moe.call_spec import (
-    MGroupedGEMMCall,
-    MGroupedGEMMFwdInterface,
-    PostPermuteCall,
-    PrePermuteCall,
-)
 from tileops._ops import moe as public_moe
 from tileops._ops.elementwise import SiLUAndMulFwdOp
 from tileops._ops.moe import (
@@ -35,7 +28,14 @@ from tileops._ops.moe import (
     RoutingEpilogueSpec,
 )
 from tileops.backend import BUILTIN
+from tileops.contracts.moe import (
+    MGroupedGEMMCall,
+    MGroupedGEMMFwdInterface,
+    PostPermuteCall,
+    PrePermuteCall,
+)
 from tileops.gemm import GEMMFwdOp
+from tileops_nvidia_h200.gemm.persistent.heuristics import GEMMType
 from workloads.device import run_device
 from workloads.moe import (
     MoEExpertsWorkload,
@@ -1140,7 +1140,7 @@ def test_grouped_gemm_fp32_output_and_preallocated_out():
 def test_a_published_config_pins_the_spec_of_the_next_launch(monkeypatch):
     """Assigning ``config`` on the grouped GEMM kernel compiles the next launch at the spec it
     pins; a later change to the assigned dict publishes nothing."""
-    import tileops._kernels.gemm.persistent.template as template
+    import tileops_nvidia_h200.gemm.persistent.template as template
 
     compiled = []
     build = template._grouped_gemm_kernel

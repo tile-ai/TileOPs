@@ -11,11 +11,11 @@ from tests.ops.gemm_template_helpers import (
 )
 from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops._kernels.gemm.bmm import BMMKernel, BMMPingPongKernel
-from tileops._kernels.gemm.call_spec import BMMCall, BMMW8A16Call
-from tileops._kernels.gemm.w8a16 import _ring_config, _tile_config
 from tileops.backend import OpNotAvailableError
+from tileops.contracts.gemm import BMMCall, BMMW8A16Call
 from tileops.gemm import BMMFP8FwdOp, BMMFwdOp, BMMW8A16FwdOp
+from tileops_nvidia_h200.gemm.bmm import BMMKernel, BMMPingPongKernel
+from tileops_nvidia_h200.gemm.w8a16 import _ring_config, _tile_config
 from workloads.device import run_device
 from workloads.gemm import (
     BMMBatchStridedWorkload,
@@ -373,7 +373,7 @@ def test_bmm_pingpong_tunes_to_one_staging_buffer(monkeypatch, tune: bool) -> No
     """A tuning whose fastest ping-pong candidate stages the output through one buffer, rather
     than two in turn, publishes it, and the product of that staging meets the reference."""
     skip_off_a_132_sm_h200()
-    import tileops._kernels.gemm.persistent.wrapper as wrapper
+    import tileops_nvidia_h200.gemm.persistent.wrapper as wrapper
 
     trying = []
     try_config = BMMPingPongKernel._trying

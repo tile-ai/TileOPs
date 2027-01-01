@@ -10,11 +10,11 @@
 - ``and`` / ``or`` with a non-bool constant operand in a ``@T.prim_func`` or ``@T.macro``
   body, where TIR yields a bool rather than the operand.
 - A file-level ``# ruff: noqa`` or ``# flake8: noqa``.
-- ``os.environ`` or ``os.getenv`` in ``src/tileops/``, ``workloads/`` or ``benchmarks/``, and
+- ``os.environ`` or ``os.getenv`` in ``src/tileops/``, ``targets/``, ``workloads/`` or ``benchmarks/``, and
   ``monkeypatch.setenv`` in ``tests/`` or ``benchmarks/``; that code takes arguments.
-- TileLang's ``autotune`` reached in ``src/tileops/``, ``workloads/`` or ``benchmarks/``
+- TileLang's ``autotune`` reached in ``src/tileops/``, ``targets/``, ``workloads/`` or ``benchmarks/``
   outside ``tileops._kernels.autotune``; its cache key leaves out the input supplier.
-- A ``functools`` memo cache in ``src/tileops/_kernels/`` outside
+- A ``functools`` memo cache in ``src/tileops/_kernels/`` or ``targets/`` outside
   ``tileops._kernels.build_target`` without a documented device-independent exemption,
   and a JIT object made at module or class scope there
   that ``@target_cache`` does not wrap; a cached build is keyed by the target it was built for.
@@ -23,21 +23,21 @@
   ``T.*`` intrinsic that emits it; a function no intrinsic emits joins ``_EXTERN_TARGETS``
   with its reason.
 - A ``tileops::<name>`` extern target whose name, up to its template arguments, no header
-  under ``src/tileops/csrc`` declares; a name an f-string builds is checked up to its first
+  under a package's ``csrc/`` declares; a name an f-string builds is checked up to its first
   field, as the start of a declared name.
 - Outside ``tileops._kernels.build_target``, a list or tuple holding both
   ``*CUDA_COMPILE_FLAGS`` and ``"-DENABLE_BF16"``; that is ``CUDA_BF16_COMPILE_FLAGS``.
-- ``self.dtype_to_str(self.dtype)`` in a kernel class in ``src/tileops/_kernels/`` outside
+- ``self.dtype_to_str(self.dtype)`` in a kernel class there outside
   ``Kernel`` itself; that is ``self.dtype_str``.
-- In ``src/tileops/_kernels/``, a class whose first base is ``Kernel`` overriding
+- There too, a class whose first base is ``Kernel`` overriding
   ``_compile``, ``entry_for`` or ``default_config`` with the kind (sync or async),
   decorators, parameter names and defaults, and body of ``Kernel``'s own, docstrings and
   annotations aside; the override changes nothing.
 
-A ``src/tileops/csrc`` header among the named files runs the default scan.
+A ``csrc`` header among the named files runs the default scan.
 
 Exempt: an extern call carrying ``lint: extern-target allow: <reason>`` on its first line.
-``T.Buffer`` is ruff's ``TID251``. Default scan: ``src/tileops/``, ``tests/``,
+``T.Buffer`` is ruff's ``TID251``. Default scan: ``src/tileops/``, ``targets/``, ``tests/``,
 ``benchmarks/``, ``workloads/``.
 """
 
@@ -51,10 +51,11 @@ import tokenize
 from collections.abc import Iterator
 from pathlib import Path
 
+import csrc_names_lint
 from common import REPO_ROOT, allowed_lines, is_kernel_class, lint_files
 from csrc_names_lint import code_text
 
-SCANNED = ("src/tileops", "tests", "benchmarks", "workloads")
+SCANNED = ("src/tileops", "targets", "tests", "benchmarks", "workloads")
 
 # A literal cast to one of these rounds where it is written.
 _NARROW_FLOAT = re.compile(r"^(float16|bfloat16|float8[a-z0-9_]*)$")
@@ -64,7 +65,7 @@ _NARROW_FLOAT = re.compile(r"^(float16|bfloat16|float8[a-z0-9_]*)$")
 _DTYPE_POS = {"reinterpret": 1, "cast": 1, "Cast": 0}
 
 # Trees configured by their arguments, and the trees whose tests set arguments.
-_NO_ENV_READ_TREES = (("src", "tileops"), ("workloads",), ("benchmarks",))
+_NO_ENV_READ_TREES = (("src", "tileops"), ("targets",), ("workloads",), ("benchmarks",))
 _NO_SETENV_TREES = (("tests",), ("benchmarks",))
 _ENV_READ = (
     "reads the environment — code here is configured by its arguments; "
@@ -80,11 +81,11 @@ _TILELANG_AUTOTUNE = (
     "tune through tileops._kernels.autotune.autotune"
 )
 
-_TARGET_KEYED_TREES = (("src", "tileops", "_kernels"),)
+_TARGET_KEYED_TREES = (("src", "tileops", "_kernels"), ("targets",))
 _TARGET_CACHE_MODULE = ("src", "tileops", "_kernels", "build_target.py")
 _FUNCTOOLS_CACHES = frozenset({"lru_cache", "cache"})
 _UNKEYED_CACHE = (
-    "functools memo cache in _kernels — its key leaves out the target the build is for; "
+    "functools memo cache in kernel code — its key leaves out the target the build is for; "
     "use target_cache, or document device independence with lint: target-cache allow: <reason>"
 )
 _UNKEYED_JIT = (
@@ -120,7 +121,7 @@ _EXTERN_CALLS = ("call_extern", "call_pure_extern")
 
 # The headers a tileops:: target names into. A target names a device function or a constant
 # declared where every enclosing brace is a namespace's; ``namespace <name> {`` opens one.
-_CSRC = REPO_ROOT / "src" / "tileops" / "csrc"
+_CSRC = tuple(REPO_ROOT / tree for tree in csrc_names_lint.SCANNED)
 _CSRC_HEADERS = (".h", ".cuh", ".hpp")
 _CSRC_DECLARATION = re.compile(
     r"__device__\b[^;{}()]*?\b(\w+)\s*\(|\bconstexpr\b[^;{}()=]*?\b(\w+)\s*="
@@ -655,10 +656,10 @@ def _string_bindings(tree: ast.Module) -> dict[str, list[str] | None]:
 
 @functools.cache
 def _csrc_names() -> frozenset[str]:
-    """The functions and constants the headers under ``src/tileops/csrc`` declare at namespace
+    """The functions and constants the headers under each ``csrc`` declare at namespace
     scope, each qualified by its namespaces below ``tileops`` (``ns::name``, or ``name``)."""
     names = set()
-    for header in sorted(_CSRC.rglob("*")):
+    for header in sorted(path for tree in _CSRC for path in tree.rglob("*")):
         if header.suffix not in _CSRC_HEADERS:
             continue
         code = code_text(header.read_text(encoding="utf-8"))
@@ -722,7 +723,7 @@ def _extern_targets(path: Path, text: str, tree: ast.Module) -> list[str]:
                 if not _declared(function):
                     out.append(
                         f"{path}:{node.lineno}: {member}({function!r}) — no header under "
-                        f"src/tileops/csrc declares it, {allow}"
+                        f"a package's csrc/ declares it, {allow}"
                     )
             elif function not in _EXTERN_TARGETS:
                 out.append(

@@ -27,6 +27,7 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 
 - [`tests/ops/`](../../tests/ops/): every test of an op's behavior. It reaches the kernel through the op's dispatch, the only path a caller has.
 - [`tests/kernels/`](../../tests/kernels/): only a shared mechanism no single kernel owns that a promise depends on, such as an autotune sweep helper.
+- [`tests/nvidia/h200/`](../../tests/nvidia/h200/): the internals of that kernel package, where no op call reaches what the test states.
 
 **Reachability:**
 

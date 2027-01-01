@@ -14,6 +14,7 @@ import torch
 from tilelang.jit import JITImpl
 
 import tileops._kernels
+import tileops_nvidia_h200
 from tests.build_target_facts import arch, compiles, described, other_arch, sm
 from tileops._kernels.autotune import autotune
 from tileops._kernels.build_target import BuildTarget, building_on, target_cache, target_of
@@ -67,10 +68,11 @@ def _contents(cell: types.CellType) -> object:
 
 
 @pytest.mark.smoke
-def test_no_kernel_cache_leaves_the_target_out():
-    """No module or class in ``tileops._kernels`` holds a cache of builds without the target."""
+@pytest.mark.parametrize("package", [tileops._kernels, tileops_nvidia_h200], ids=["core", "h200"])
+def test_no_kernel_cache_leaves_the_target_out(package):
+    """No module or class kernels are built from holds a cache of builds without the target."""
     unkeyed = []
-    for info in pkgutil.walk_packages(tileops._kernels.__path__, "tileops._kernels."):
+    for info in pkgutil.walk_packages(package.__path__, f"{package.__name__}."):
         module = importlib.import_module(info.name)
         owners = [module, *(c for _, c in inspect.getmembers(module, inspect.isclass))]
         for owner in owners:

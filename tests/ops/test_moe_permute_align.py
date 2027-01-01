@@ -80,8 +80,8 @@ def test_permute_align_op(total_tokens: int, top_k: int, num_experts: int, block
 )
 def test_sparse_routes_across_expert_blocks(num_experts) -> None:
     from tileops._kernels.build_target import building_on
-    from tileops._kernels.moe.permute_align import _make_sparse_routes_kernel
     from tileops.backend import BUILTIN
+    from tileops_nvidia_h200.moe.permute_align import _make_sparse_routes_kernel
 
     # The first expert spans two blocks. Other active experts belong to different CTAs.
     ids = torch.tensor(

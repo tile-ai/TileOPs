@@ -4,8 +4,8 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.mamba.call_spec import SSDDecodeCall, SSDDecodeFwdInterface
 from tileops._ops.op_base import Op
+from tileops.contracts.mamba import SSDDecodeCall, SSDDecodeFwdInterface
 
 __all__ = ["SSDRecurrentFwdOp"]
 

@@ -4,7 +4,7 @@
 A location is a file name followed by ``:<n>``, ``:L<n>``, ``#L<n>`` or ``line <n>``, or
 ``line(s) <n> of|in <file>``. A line number with no file passes.
 
-Exempt: ``lint: code-ref allow: <reason>`` on the line. Default scan: ``src/tileops/``,
+Exempt: ``lint: code-ref allow: <reason>`` on the line. Default scan: ``src/tileops/``, ``targets/``,
 ``tests/``, ``benchmarks/``, ``workloads/``, ``scripts/``, ``integrations/``.
 """
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 from common import allowed_lines, lint_files, prose_lines, relative
 
-SCANNED = ("src/tileops", "tests", "benchmarks", "workloads", "scripts", "integrations")
+SCANNED = ("src/tileops", "targets", "tests", "benchmarks", "workloads", "scripts", "integrations")
 
 _FILE = r"[\w./-]*\w\.(?:py|pyi|cu|cuh|cc|cpp|cxx|c|h|hpp|inl|yaml|yml|toml|md|json|sh)"
 _LOCATIONS = (

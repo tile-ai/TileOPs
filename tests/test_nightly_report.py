@@ -441,8 +441,8 @@ def _line_entries(covered: int, total: int) -> str:
 # roofline and helper lines never run.
 _COVERAGE_XML = (
     "<coverage><packages><package><classes>"
-    f'<class filename="src/tileops/_kernels/dead.py"><lines>{_line_entries(0, 20)}</lines></class>'
-    f'<class filename="src/tileops/_kernels/thin.py"><lines>{_line_entries(2, 24)}</lines></class>'
+    f'<class filename="targets/nvidia/h200/tileops_nvidia_h200/dead.py"><lines>{_line_entries(0, 20)}</lines></class>'
+    f'<class filename="targets/nvidia/h200/tileops_nvidia_h200/thin.py"><lines>{_line_entries(2, 24)}</lines></class>'
     '<class filename="src/tileops/_ops/foo.py"><lines>'
     '<line number="1" hits="1" branch="true" condition-coverage="50% (1/2)"/>'
     '<line number="2" hits="0"/></lines></class>'
@@ -1064,11 +1064,11 @@ def _coverage(tmp_path, xml=_COVERAGE_XML):
 
 
 def test_coverage_signals_classify_private_package_directories(tmp_path):
-    """Coverage signals bucket ``_kernels/``, ``_ops/``, and ``_perf/`` separately."""
+    """Coverage signals bucket the kernels, ``_ops/``, and ``_perf/`` separately."""
     sig = _coverage_signals(_coverage(tmp_path))
     assert [f["path"] for f in sig["never_built"]] == [
-        "_kernels/dead.py",
-        "_kernels/thin.py",
+        "targets/nvidia/h200/tileops_nvidia_h200/dead.py",
+        "targets/nvidia/h200/tileops_nvidia_h200/thin.py",
     ]
     assert sig["roofline_untested"] == 5
     assert sig["roofline_worst"]["path"] == "_perf/cost.py"
@@ -1076,23 +1076,26 @@ def test_coverage_signals_classify_private_package_directories(tmp_path):
     assert sig["op_branches_hit"] == 1
     assert sig["op_branches"] == 2
     assert sig["untested_lines"] == 8
-    assert all(not f["path"].startswith("_kernels/") for f in sig["untested"])
+    assert all(
+        not f["path"].startswith("targets/nvidia/h200/tileops_nvidia_h200/")
+        for f in sig["untested"]
+    )
 
 
 def test_coverage_report_renders_private_directory_signals(tmp_path):
     """Rendered nightly reports surface never-built kernels, roofline, and op branch gaps."""
     md = _report(coverage=_coverage(tmp_path))
     assert "| **Never-built kernels** | ⚠️ 2 files" in md
-    assert "`_kernels/dead.py` at 0.0%" in md
+    assert "`targets/nvidia/h200/tileops_nvidia_h200/dead.py` at 0.0%" in md
     assert "| **Untested roofline math** | 5 lines in `_perf/`" in md
     assert "| **Untested op logic** | 1 lines in `_ops/`" in md
     assert "50.0% of branches taken" in md
     coverage_section = md[md.index("## Coverage") :]
     assert "| Untested roofline math | 5 lines in `_perf/` |" in coverage_section
     assert "| Untested op logic | 1 lines in `_ops/`, 50.0% of branches |" in coverage_section
-    assert "Everything outside `_kernels/` accounts for 8 untested lines" in coverage_section
+    assert "Everything outside the kernels accounts for 8 untested lines" in coverage_section
     untested_section = md[md.index("Untested pure Python") :]
-    assert "`_kernels/dead.py`" not in untested_section
+    assert "`targets/nvidia/h200/tileops_nvidia_h200/dead.py`" not in untested_section
 
     # Every `_perf/` file under the 20 lines judged: the row names no worst file.
     short = _COVERAGE_XML.replace(_line_entries(15, 20), _line_entries(0, 2))

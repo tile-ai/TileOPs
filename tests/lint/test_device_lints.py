@@ -114,14 +114,14 @@ def test_a_forwarded_or_callless_constructor_passes(source: str) -> None:
 
 def test_the_dropped_device_rule_reads_kernels_only(tmp_path, monkeypatch) -> None:
     source = DROPPED_DEVICE[0].values[0]
-    for rel in ("src/tileops/_kernels/k.py", "src/tileops/_ops/o.py"):
+    for rel in ("targets/nvidia/h200/k.py", "src/tileops/_ops/o.py"):
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(source)
     monkeypatch.setattr(device_api_lint, "relative", lambda p: p.relative_to(tmp_path).as_posix())
 
-    (found,) = device_api_lint.findings(tmp_path / "src/tileops/_kernels/k.py")
-    assert found.startswith("src/tileops/_kernels/k.py:3: ")
+    (found,) = device_api_lint.findings(tmp_path / "targets/nvidia/h200/k.py")
+    assert found.startswith("targets/nvidia/h200/k.py:3: ")
     assert device_api_lint.findings(tmp_path / "src/tileops/_ops/o.py") == []
 
 
@@ -174,7 +174,7 @@ def test_the_hook_runs_on_every_scanned_file() -> None:
         if hook["id"] == "device-api-lint"
     ]
     pattern = re.compile(hook["files"])
-    trees = (*device_api_lint.SCANNED, device_api_lint.KERNELS)
+    trees = (*device_api_lint.SCANNED, *device_api_lint.KERNELS)
     scanned = [p for path in trees for p in _files(REPO_ROOT / path)]
     assert scanned and [p for p in scanned if not pattern.search(p)] == []
 

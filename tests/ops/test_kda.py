@@ -17,15 +17,15 @@ from tests.state_pool_guard import (
 from tests.workload_test_base import check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.linear_attention import chunk_prefill, chunk_programs, prepare_split
-from tileops._kernels.linear_attention.call_spec import KDACall
-from tileops._kernels.linear_attention.chunk_prefill import run_chunk_prefill
-from tileops._kernels.linear_attention.kda import prefill as kda_prefill
-from tileops._kernels.linear_attention.prepare_fast import fast_prepare_serves
-from tileops._kernels.linear_attention.prepare_split import split_prepare_program
 from tileops._utils.utils import device_facts
 from tileops.backend import OpNotAvailableError
+from tileops.contracts.linear_attention import KDACall
 from tileops.linear_attention import KDAFwdOp
+from tileops_nvidia_h200.linear_attention import chunk_prefill, chunk_programs, prepare_split
+from tileops_nvidia_h200.linear_attention.chunk_prefill import run_chunk_prefill
+from tileops_nvidia_h200.linear_attention.kda import prefill as kda_prefill
+from tileops_nvidia_h200.linear_attention.prepare_fast import fast_prepare_serves
+from tileops_nvidia_h200.linear_attention.prepare_split import split_prepare_program
 from workloads.linear_attention.kda import KDAFwdCall, KDAFwdWorkload
 from workloads.workload_base import manifest_call
 

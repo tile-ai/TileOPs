@@ -7,20 +7,20 @@ from tests.tuning_stubs import sweep_tests
 from tests.workload_test_base import FixtureBase, check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.linear_attention.call_spec import DeltaNetChunkCall
-from tileops._kernels.linear_attention.deltanet import chunk_fwd as deltanet_chunk_fwd
-from tileops._kernels.linear_attention.deltanet.recurrent import (
-    DeltaNetDecodeFP32Kernel,
-    DeltaNetDecodeKernel,
-    DeltaNetDecodeWarpKernel,
-)
 from tileops.backend import BUILTIN, OpNotAvailableError, TensorSpec
 from tileops.backend import _registry as registry
+from tileops.contracts.linear_attention import DeltaNetChunkCall
 from tileops.linear_attention import (
     DeltaNetChunkBwdOp,
     DeltaNetChunkFwdOp,
     DeltaNetFwdOp,
     DeltaNetRecurrentFwdOp,
+)
+from tileops_nvidia_h200.linear_attention.deltanet import chunk_fwd as deltanet_chunk_fwd
+from tileops_nvidia_h200.linear_attention.deltanet.recurrent import (
+    DeltaNetDecodeFP32Kernel,
+    DeltaNetDecodeKernel,
+    DeltaNetDecodeWarpKernel,
 )
 from workloads.device import run_device
 from workloads.linear_attention.deltanet import (

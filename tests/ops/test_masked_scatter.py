@@ -5,7 +5,7 @@ import torch
 
 from tests.workload_test_base import check
 from tileops._kernels.constants import MAX_GRID_YZ_BLOCKS
-from tileops._kernels.indexing.call_spec import MaskedScatterCall, mask_runs
+from tileops.contracts.indexing import MaskedScatterCall, mask_runs
 from tileops.indexing import MaskedScatterFwdOp
 from workloads.device import run_device
 from workloads.indexing import MaskedScatterWorkload

@@ -261,7 +261,7 @@ def test_cluster_split_follows_the_sm_count() -> None:
     """The cluster is the largest power of two keeping one CTA of one L2 line per SM, and
     the one launch stands down where the portable cap leaves half the SMs idle, where rows
     are not whole 16-byte vectors, and before thread-block clusters."""
-    from tileops._kernels.reduction._primitives import down_rows_cluster
+    from tileops_nvidia_h200.reduction._primitives import down_rows_cluster
 
     # 4096 bf16 columns are 64 lines: 2 CTAs each fill 128 of 132 SMs.
     assert down_rows_cluster(2048, 4096, "bfloat16", 90, 132) == 2
@@ -345,7 +345,7 @@ def test_edge_columns_pass_in_one_cluster_launch() -> None:
 def _vector_tiles_kept(dtype: torch.dtype) -> int:
     """The fewest kept columns the one-launch vector down-rows pass takes."""
     from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-    from tileops._kernels.reduction._primitives import _LEADING_POLICY
+    from tileops_nvidia_h200.reduction._primitives import _LEADING_POLICY
 
     vec = VECTOR_ACCESS_BYTES // dtype.itemsize
     return _LEADING_POLICY.min_vector_blocks * _LEADING_POLICY.vector_threads * vec
@@ -369,12 +369,12 @@ def test_vector_tiles_take_whole_tiles_from_the_minimum() -> None:
     """The vector pass takes the minimum of whole tiles, not one tile fewer or a ragged width;
     the logical and vector-norm callers' dtypes and epilogue reduce exactly on it, and the
     logical callers' dtypes on split rows, which an SM90 board folds across a cluster."""
-    from tileops._kernels.reduction._primitives import (
+    from tileops._utils import device_facts
+    from tileops_nvidia_h200.reduction._primitives import (
         _LEADING_POLICY,
         _vector_tiles,
         down_rows_launcher,
     )
-    from tileops._utils import device_facts
 
     kept = _vector_tiles_kept(torch.float16)
     tile = kept // _LEADING_POLICY.min_vector_blocks

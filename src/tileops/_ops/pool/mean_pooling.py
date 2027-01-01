@@ -4,9 +4,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.pool.call_spec import MeanPoolingCall, MeanPoolingFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.pool import MeanPoolingCall, MeanPoolingFwdInterface
 
 __all__ = ["MeanPoolingFwdOp"]
 

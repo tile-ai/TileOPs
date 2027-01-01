@@ -56,7 +56,7 @@ repos:
         name: shipped-source reference lint
         entry: python scripts/lint/shipped_refs_lint.py
         language: python
-        files: ^(src/tileops|tests|benchmarks|scripts|workloads|integrations)/
+        files: ^(src/tileops|targets|tests|benchmarks|scripts|workloads|integrations)/
         types: [text]
       - id: workload-names-lint
         name: benchmark case name and workload class lint
@@ -80,13 +80,13 @@ repos:
         name: TileLang idiom lint
         entry: python scripts/lint/tilelang_idioms_lint.py
         language: python
-        files: ^((src/tileops|tests|benchmarks|workloads)/.*\.py|src/tileops/csrc/.*\.(h|cuh|hpp))$
+        files: ^((src/tileops|targets|tests|benchmarks|workloads)/.*\.py|(src/tileops|targets/[^/]+/[^/]+/[^/]+)/csrc/.*\.(h|cuh|hpp))$
 
       - id: import-boundary-lint
         name: layer and package import boundary lint
         entry: python scripts/lint/import_boundary_lint.py
         language: python
-        files: ^(src/tileops|benchmarks|workloads|scripts|tests|integrations)/.*\.py$
+        files: ^(src/tileops|targets|benchmarks|workloads|scripts|tests|integrations)/.*\.py$
 
       - id: device-literal-lint
         name: test and workload device lint
@@ -98,7 +98,7 @@ repos:
         name: device API lint for the shared op and benchmark path
         entry: python scripts/lint/device_api_lint.py
         language: python
-        files: ^(src/tileops/(backend/.*|_kernels/.*|_ops/_signature_codegen|_ops/compile_boundary|_ops/op_base|_utils/device)|benchmarks/(api|baselines|conftest|report|timing))\.py$
+        files: ^(src/tileops/(backend/.*|_kernels/.*|_ops/_signature_codegen|_ops/compile_boundary|_ops/op_base|_utils/device)|targets/.*|benchmarks/(api|baselines|conftest|report|timing))\.py$
 
       - id: baseline-import-lint
         name: benchmark baseline import lint
@@ -110,25 +110,25 @@ repos:
         name: kernel interface name lint
         entry: python scripts/lint/interface_names_lint.py
         language: python
-        files: ^src/tileops/_kernels/.*\.py$
+        files: ^(src/tileops/contracts|targets)/.*\.py$
 
       - id: module-constant-lint
         name: module constant name lint
         entry: python scripts/lint/module_constant_lint.py
         language: python
-        files: ^src/tileops/.*\.py$
+        files: ^(src/tileops|targets)/.*\.py$
 
       - id: comment-narration-lint
         name: comment and docstring narration lint
         entry: python scripts/lint/comment_narration_lint.py
         language: python
-        files: ^(src/tileops|tests|benchmarks|workloads|integrations)/.*\.py$
+        files: ^(src/tileops|targets|tests|benchmarks|workloads|integrations)/.*\.py$
 
       - id: comment-code-ref-lint
         name: comment and docstring code-location lint
         entry: python scripts/lint/comment_code_ref_lint.py
         language: python
-        files: ^(src/tileops|tests|benchmarks|workloads|scripts|integrations)/.*\.py$
+        files: ^(src/tileops|targets|tests|benchmarks|workloads|scripts|integrations)/.*\.py$
 
       - id: manifest-label-lint
         name: manifest workload label lint
@@ -155,7 +155,7 @@ repos:
         language: python
         additional_dependencies: [pyyaml]
         pass_filenames: false
-        files: ^(src/tileops/manifest/spec/.*\.yaml|src/tileops/.*\.py|workloads/.*\.py)$
+        files: ^(src/tileops/manifest/spec/.*\.yaml|(src/tileops|targets|workloads)/.*\.py)$
 
       - id: manifest-spec-layout
         name: manifest spec layout
@@ -164,29 +164,29 @@ repos:
         files: ^src/tileops/manifest/(?!spec/[^/]+\.yaml$)(?:.*\.ya?ml|spec/.*)$
 
       - id: native-sources-in-csrc
-        name: C++/CUDA sources belong in src/tileops/csrc
-        entry: C++/CUDA sources belong in src/tileops/csrc/; reference them through tileops._csrc.csrc_path or csrc_include.
+        name: C++/CUDA sources belong in their package's csrc
+        entry: C++/CUDA sources belong in the package's csrc/; reference them through its _csrc.csrc_path or csrc_include.
         language: fail
-        files: ^src/tileops/(?!csrc/).*\.(c|cc|cpp|cxx|cu|cuh|h|hpp|inl)$
+        files: ^(src/tileops|targets/[^/]+/[^/]+/[^/]+)/(?!csrc/).*\.(c|cc|cpp|cxx|cu|cuh|h|hpp|inl)$
 
       - id: csrc-include-with-content-hash
-        name: Pre-include csrc headers through tileops._csrc.csrc_include so TileLang's caches see header edits
+        name: Pre-include csrc headers through the package's _csrc.csrc_include so TileLang's caches see header edits
         entry: "[\"'](-include|--pre-include)\\b"
         language: pygrep
         files: \.py$
-        exclude: ^src/tileops/_csrc\.py$
+        exclude: ^targets/[^/]+/[^/]+/[^/]+/_csrc\.py$
 
       - id: csrc-names-lint
         name: csrc header names live in namespace tileops
         entry: python scripts/lint/csrc_names_lint.py
         language: python
-        files: ^src/tileops/csrc/.*\.(h|cuh|hpp)$
+        files: ^(src/tileops|targets/[^/]+/[^/]+/[^/]+)/csrc/.*\.(h|cuh|hpp)$
 
       - id: native-source-strings-in-csrc
-        name: C++/CUDA source strings belong in src/tileops/csrc
+        name: C++/CUDA source strings belong in the package's csrc
         entry: '\b(import_source\s*\(|prelude\s*=|(__)?asm(__)?(\s+(__)?volatile(__)?)?\s*\()|__(device|global)__'
         language: pygrep
-        files: ^(src/tileops|workloads|benchmarks|tests)/.*\.py$
+        files: ^(src/tileops|targets|workloads|benchmarks|tests)/.*\.py$
 
       - id: no-formatter-suppression
         name: Code is formatted by ruff; no fmt skip/off/on markers
@@ -198,7 +198,7 @@ repos:
     rev: v23.1.1
     hooks:
       - id: clang-format
-        files: ^src/tileops/csrc/.*\.(c|cc|cpp|cxx|cu|cuh|h|hpp|inl)$
+        files: ^(src/tileops|targets/[^/]+/[^/]+/[^/]+)/csrc/.*\.(c|cc|cpp|cxx|cu|cuh|h|hpp|inl)$
 
   - repo: https://github.com/executablebooks/mdformat
     rev: 0.7.22

@@ -5,7 +5,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise.call_spec import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._ops.elementwise._base import ELEMENTWISE, BinaryOp
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.elementwise import (
     AlphaScaledBinaryFwdInterface,
     AlphaScaledCall,
     DivCall,
@@ -14,10 +18,6 @@ from tileops._kernels.elementwise.call_spec import (
     LerpFwdInterface,
     LerpTensorFwdInterface,
 )
-from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops.elementwise._base import ELEMENTWISE, BinaryOp
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 
 # The interface of each form of lerp's weight.
 _NUMBER_WEIGHT, _TENSOR_WEIGHT = "number_weight", "tensor_weight"

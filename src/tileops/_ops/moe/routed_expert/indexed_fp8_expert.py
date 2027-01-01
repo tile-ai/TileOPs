@@ -9,16 +9,16 @@ import torch
 from torch import Tensor
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.moe.call_spec import (
+from tileops._ops.moe.routed_expert.indexed_routed_expert import IndexedExpertMLPFwdOp
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.moe import (
     IndexedExpertCall,
     IndexedExpertDownFP8FwdInterface,
     IndexedExpertFP8Call,
     IndexedExpertGateUpFP8FwdInterface,
     IndexedWeightedReduceFwdInterface,
 )
-from tileops._ops.moe.routed_expert.indexed_routed_expert import IndexedExpertMLPFwdOp
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 
 __all__ = ["IndexedExpertDownFP8FwdOp", "IndexedExpertGateUpFP8FwdOp"]
 

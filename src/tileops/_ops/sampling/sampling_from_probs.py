@@ -6,8 +6,8 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.sampling.call_spec import SamplingFromProbsFwdInterface
 from tileops._ops.sampling._base import _RowSamplingOp
+from tileops.contracts.sampling import SamplingFromProbsFwdInterface
 
 __all__ = ["SamplingFromProbsFwdOp"]
 

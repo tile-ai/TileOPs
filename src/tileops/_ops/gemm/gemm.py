@@ -3,8 +3,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise.call_spec import SiLUAndMulCall, SiLUAndMulFwdInterface
-from tileops._kernels.gemm.call_spec import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.elementwise import SiLUAndMulCall, SiLUAndMulFwdInterface
+from tileops.contracts.gemm import (
     W4A8_GROUP_SIZE,
     GEMMCall,
     GEMMFP8Call,
@@ -21,9 +24,6 @@ from tileops._kernels.gemm.call_spec import (
     W4A16RepackCall,
     W4A16RepackFwdInterface,
 )
-from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 
 __all__ = ["GEMMFP8FwdOp", "GEMMFwdOp", "GEMMINT8W8A8FwdOp", "GEMMW4A8FwdOp", "GEMMW4A16FwdOp"]
 

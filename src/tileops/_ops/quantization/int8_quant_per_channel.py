@@ -6,8 +6,8 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.quantization.call_spec import INT8QuantPerChannelFwdInterface
 from tileops._ops.quantization._base import _QuantizeOp
+from tileops.contracts.quantization import INT8QuantPerChannelFwdInterface
 
 __all__ = ["INT8QuantPerChannelFwdOp"]
 

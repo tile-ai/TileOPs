@@ -6,21 +6,21 @@ import torch
 from tests.cuda_graph_contract import CapturedGraph, check_pdl_replay, check_replay
 from tests.workload_test_base import accepts, check, smoke_first
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.sequence_modeling.hyper_connection.call_spec import (
-    HyperConnectionPreCall as PreCallSpec,
-)
-from tileops._kernels.sequence_modeling.hyper_connection.pre import (
-    HyperConnectionPostPreKernel,
-    HyperConnectionPreKernel,
-)
 from tileops.backend import OpNotAvailableError
 from tileops.backend._dispatch import device_facts_of
+from tileops.contracts.sequence_modeling import (
+    HyperConnectionPreCall as PreCallSpec,
+)
 from tileops.norm import RMSNormFwdOp
 from tileops.sequence_modeling import (
     HyperConnectionHeadFwdOp,
     HyperConnectionPostFwdOp,
     HyperConnectionPostPreFwdOp,
     HyperConnectionPreFwdOp,
+)
+from tileops_nvidia_h200.sequence_modeling.hyper_connection.pre import (
+    HyperConnectionPostPreKernel,
+    HyperConnectionPreKernel,
 )
 from workloads.device import run_device
 from workloads.sequence_modeling import (

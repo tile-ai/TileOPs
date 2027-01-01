@@ -6,8 +6,8 @@ import pytest
 import torch
 
 from tests.workload_test_base import FixtureBase, check
-from tileops._kernels.elementwise.call_spec import DropoutFwdInterface
 from tileops._ops.elementwise.dropout import DropoutFwdOp
+from tileops.contracts.elementwise import DropoutFwdInterface
 from workloads.device import run_device
 from workloads.elementwise import ElementwiseWorkload
 

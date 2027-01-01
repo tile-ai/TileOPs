@@ -7,20 +7,7 @@ and its reason, before anything is built.
 import pytest
 import torch
 
-from tileops._kernels.attention.call_spec import AttentionCall
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops._kernels.gemm.call_spec import GEMMCall
-from tileops._kernels.linear_attention.call_spec import (
-    DeltaNetCall,
-    DeltaNetChunkCall,
-    DeltaNetDecodeCall,
-    GDNCall,
-    GLAChunkCall,
-    GLADecodeCall,
-)
-from tileops._kernels.linear_attention.gla.call_spec import GLACall
-from tileops._kernels.norm.call_spec import FusedQKNormRoPECall
-from tileops._kernels.sampling.call_spec import SamplingCall
 from tileops._ops.attention.gqa.dense import GQADenseFwdOp
 from tileops._ops.gemm.gemm import GEMMFwdOp
 from tileops._ops.linear_attention.deltanet.chunk import DeltaNetChunkBwdOp, DeltaNetChunkFwdOp
@@ -33,6 +20,19 @@ from tileops._ops.linear_attention.gla.recurrent import GLARecurrentFwdOp
 from tileops._ops.norm.fused_qk_norm_rope import FusedQKNormRoPEFwdOp
 from tileops._ops.sampling.chain_speculative_sampling import ChainSpeculativeSamplingFwdOp
 from tileops.backend import OpNotAvailableError
+from tileops.contracts.attention import AttentionCall
+from tileops.contracts.gemm import GEMMCall
+from tileops.contracts.linear_attention import (
+    DeltaNetCall,
+    DeltaNetChunkCall,
+    DeltaNetDecodeCall,
+    GDNCall,
+    GLACall,
+    GLAChunkCall,
+    GLADecodeCall,
+)
+from tileops.contracts.norm import FusedQKNormRoPECall
+from tileops.contracts.sampling import SamplingCall
 from workloads.device import run_device_available
 
 pytestmark = [

@@ -6,13 +6,13 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.reduction.call_spec import (
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.reduction import (
     CumprodFwdInterface,
     CumsumFwdInterface,
     CumulativeCall,
 )
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 from tileops.manifest.primitives import normalize_axis
 
 __all__ = ["CumprodFwdOp", "CumsumFwdOp", "CumulativeOp"]

@@ -3,10 +3,10 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention.call_spec import AttentionCall, MHAPagedDecodeFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.attention import AttentionCall, MHAPagedDecodeFwdInterface
 
 __all__ = [
     "MHAPagedFwdOp",

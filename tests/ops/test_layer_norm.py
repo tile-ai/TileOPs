@@ -16,14 +16,17 @@ from tests.ops.layer_norm_helpers import (
 )
 from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring, smoke_first
 from tileops._kernels.constants import SM90_REGISTERS, WARP_LANES
-from tileops._kernels.norm import layer_norm as layer_norm_kernel_module
-from tileops._kernels.norm.fused_add_norm import FusedAddLayerNormKernel
-from tileops._kernels.norm.layer_norm import LayerNormKernel
-from tileops._kernels.norm.layer_norm_held import FusedAddLayerNormHeldKernel, LayerNormHeldKernel
-from tileops._kernels.norm.layer_norm_warp_row import LayerNormWarpRowKernel
 from tileops._ops.norm.fused_add_layer_norm import FusedAddLayerNormFwdOp
 from tileops._ops.norm.layer_norm import LayerNormFwdOp
 from tileops._utils import device_facts
+from tileops_nvidia_h200.norm import layer_norm as layer_norm_kernel_module
+from tileops_nvidia_h200.norm.fused_add_norm import FusedAddLayerNormKernel
+from tileops_nvidia_h200.norm.layer_norm import LayerNormKernel
+from tileops_nvidia_h200.norm.layer_norm_held import (
+    FusedAddLayerNormHeldKernel,
+    LayerNormHeldKernel,
+)
+from tileops_nvidia_h200.norm.layer_norm_warp_row import LayerNormWarpRowKernel
 from workloads.device import run_device
 from workloads.norm import (
     FusedAddLayerNormFarRowWorkload,

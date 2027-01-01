@@ -21,6 +21,9 @@ FLAGGED = [
 
 ACCEPTED = [
     pytest.param("src/tileops/csrc/gemm.cu", id="cuda-in-csrc"),
+    pytest.param(
+        "targets/nvidia/h200/tileops_nvidia_h200/csrc/gemm.cu", id="cuda-in-kernel-package-csrc"
+    ),
     pytest.param("docs/design/testing.md", id="design-doc"),
     pytest.param("tests/ops/test_gemm.py", id="test"),
     pytest.param(next(iter(lint.ALLOWED)), id="allowlisted"),

@@ -135,12 +135,13 @@ def _try_float(v: str) -> float | str:
 
 
 def parse_coverage_xml(path: str) -> list[dict] | None:
-    """Read a coverage.py XML report into one record per ``src/tileops`` file.
+    """Read a coverage.py XML report into one record per file of ``tileops`` and the
+    kernel packages.
 
-    Each record carries the path relative to ``src/tileops/`` plus covered and
+    Each record carries the path, relative to ``src/tileops/`` in the core, plus covered and
     total counts for statements and branches. Interpretation is left to
     ``_coverage_section`` — the raw per-file numbers mean different things
-    inside and outside ``_kernels/``.
+    in the kernels and outside them.
     """
     try:
         root = ET.parse(path).getroot()
@@ -150,8 +151,8 @@ def parse_coverage_xml(path: str) -> list[dict] | None:
     files: list[dict] = []
     for cls in root.iter("class"):
         filename = cls.get("filename") or ""
-        marker = "src/tileops/"
-        if marker not in filename:
+        found = re.search(r"(?:^|/)(?:src/tileops/(?P<core>.*)|(?P<package>targets/.*))", filename)
+        if not found:
             continue
 
         stmts = covered = branches = branches_hit = 0
@@ -166,7 +167,7 @@ def parse_coverage_xml(path: str) -> list[dict] | None:
         if stmts:
             files.append(
                 {
-                    "path": filename.split(marker, 1)[1],
+                    "path": found["core"] or found["package"],
                     "stmts": stmts,
                     "covered": covered,
                     "branches": branches,
@@ -274,13 +275,15 @@ def collect_bench_failures(results: list[dict]) -> list[dict]:
 def _coverage_signals(files: list[dict]) -> dict:
     """Reduce per-file coverage to the three numbers worth acting on.
 
-    A ``_kernels/`` line counts as covered once the kernel is traced into IR, so
+    A kernel's line counts as covered once the kernel is traced into IR, so
     its percentage says the kernel was built, not that its generated code ran.
     Only the never-built case carries information there, and it is returned as
     a file list rather than a rate. Elsewhere the ordinary reading holds.
     """
-    kernels = [f for f in files if f["path"].startswith("_kernels/")]
-    pure = [f for f in files if not f["path"].startswith("_kernels/")]
+    # A snapshot older than the kernel packages has the kernels under ``_kernels/``.
+    kernel_trees = ("targets/", "_kernels/")
+    kernels = [f for f in files if f["path"].startswith(kernel_trees)]
+    pure = [f for f in files if not f["path"].startswith(kernel_trees)]
     # A kernel file below this share of executed lines was never constructed by any test.
     kernel_built_pct = 25
     # Below this, one statement swings the percentage too far to read.

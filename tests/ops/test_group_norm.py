@@ -5,9 +5,9 @@ import pytest
 import torch
 
 from tests.workload_test_base import FixtureBase, check, misaligned, smoke_first
-from tileops._kernels.norm.group_norm_split import GroupNormSplitKernel
 from tileops._ops._signature_codegen import CheckError
 from tileops._ops.norm.group_norm import GroupNormFwdOp
+from tileops_nvidia_h200.norm.group_norm_split import GroupNormSplitKernel
 from workloads.device import run_device
 from workloads.norm import (
     GroupNormFarFromZeroWorkload,

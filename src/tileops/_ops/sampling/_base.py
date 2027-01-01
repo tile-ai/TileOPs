@@ -2,8 +2,8 @@
 
 import torch
 
-from tileops._kernels.sampling.call_spec import SamplingCall
 from tileops._ops.op_base import Op
+from tileops.contracts.sampling import SamplingCall
 
 
 class _RowSamplingOp(Op):

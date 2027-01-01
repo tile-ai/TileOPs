@@ -7,8 +7,8 @@ from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
 from tileops import sequence_modeling
-from tileops._kernels.sequence_modeling.call_spec import IndexedAttentionDecodeCall
 from tileops.backend import OpNotAvailableError
+from tileops.contracts.sequence_modeling import IndexedAttentionDecodeCall
 from tileops.manifest import load_manifest
 from tileops.moe import SharedExpertMLPFwdOp
 from tileops.reduction import MeanFwdOp

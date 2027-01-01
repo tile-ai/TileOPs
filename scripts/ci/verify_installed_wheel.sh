@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Install one tileops wheel into a new venv and test it there, outside the checkout.
+# Install the built wheels, tileops and its kernel packages, into a new venv and test them there,
+# outside the checkout.
 #
-#   scripts/ci/verify_installed_wheel.sh --wheel <wheel> --deps image|pypi \
+#   scripts/ci/verify_installed_wheel.sh --dist-dir <dir> --deps image|pypi \
 #       [--python <interpreter>] [--work-dir <dir>]
 #
-# --deps image  the venv sees the system site-packages and the wheel goes in with --no-deps,
+# --deps image  the venv sees the system site-packages and the wheels go in with --no-deps,
 #               so torch and tilelang are the ones the runner image bakes. No `pip check`: the
 #               image overrides vllm's tilelang and transformers pins and installs flag_gems
 #               --no-deps.
-# --deps pypi   the venv sees nothing else and `pip check` must pass, so the wheel's declared
-#               dependencies are what a user would resolve.
+# --deps pypi   the venv sees nothing else, tileops alone is named, and `pip check` must pass, so
+#               the wheels' declared dependencies are what a user would resolve.
 #
 # A skipped packaging case fails the run: its family would go untested while the run reads
 # green. The work dir holds freeze.txt, env.json and packaging.xml.
@@ -22,14 +23,14 @@ PYPI_INDEX="https://pypi.org/simple"
 REQUIRED_CAPABILITY="9.0"
 REQUIRED_CUDA_TOOLKIT="13.2"
 
-WHEEL=""
+DIST_DIR=""
 DEPS=""
 PYTHON="python3"
 WORK_DIR=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --wheel) WHEEL="$2"; shift 2 ;;
+    --dist-dir) DIST_DIR="$2"; shift 2 ;;
     --deps) DEPS="$2"; shift 2 ;;
     --python) PYTHON="$2"; shift 2 ;;
     --work-dir) WORK_DIR="$2"; shift 2 ;;
@@ -37,15 +38,19 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ -z "${WHEEL}" ] || [ ! -f "${WHEEL}" ]; then
-  echo "--wheel must name an existing wheel file" >&2
+shopt -s nullglob
+WHEELS=("${DIST_DIR:-.}"/tileops-*.whl)
+KERNEL_WHEELS=("${DIST_DIR:-.}"/tileops_*.whl)
+if [ -z "${DIST_DIR}" ] || [ "${#WHEELS[@]}" -ne 1 ] || [ "${#KERNEL_WHEELS[@]}" -eq 0 ]; then
+  echo "--dist-dir must hold one tileops wheel and the wheels of its kernel packages" >&2
   exit 2
 fi
 case "${DEPS}" in
   image|pypi) ;;
   *) echo "--deps must be image or pypi" >&2; exit 2 ;;
 esac
-WHEEL="$(cd "$(dirname "${WHEEL}")" && pwd)/$(basename "${WHEEL}")"
+DIST_DIR="$(cd "${DIST_DIR}" && pwd)"
+WHEEL="${DIST_DIR}/$(basename "${WHEELS[0]}")"
 if [ -z "${WORK_DIR}" ]; then
   WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/verify-wheel.XXXXXX")"
 fi
@@ -81,9 +86,9 @@ echo "=== Install test tools ==="
 
 echo "=== Install $(basename "${WHEEL}") ==="
 if [ "${DEPS}" = "image" ]; then
-  "${pip_install[@]}" --no-deps "${WHEEL}"
+  "${pip_install[@]}" --no-deps "${DIST_DIR}"/*.whl
 else
-  "${pip_install[@]}" "${WHEEL}"
+  "${pip_install[@]}" --find-links "${DIST_DIR}" "${WHEEL}"
 fi
 
 if [ "${DEPS}" = "pypi" ]; then
@@ -157,18 +162,26 @@ site = Path(sysconfig.get_paths()["purelib"]).resolve()
 assert site.is_relative_to(venv), f"purelib {site} is not inside {venv}"
 
 import tileops
-from tileops._csrc import csrc_path
+import tileops_nvidia_h200
+from tileops_nvidia_h200._csrc import csrc_path
 from tileops.manifest import load_manifest
 
 package = Path(tileops.__file__).resolve().parent
 spec = Path(str(resources.files("tileops.manifest") / "spec")).resolve()
-headers = sorted((package / "csrc").glob("*.h"))
-assert headers, f"no csrc headers under {package / 'csrc'}"
+kernels = Path(tileops_nvidia_h200.__file__).resolve().parent
+headers = sorted((kernels / "csrc").glob("*.h"))
+assert headers, f"no csrc headers under {kernels / 'csrc'}"
 header = Path(csrc_path(headers[0].name)).resolve()
-for what, path in (("package", package), ("manifest spec", spec), ("csrc header", header)):
+for what, path in (
+    ("package", package),
+    ("kernel package", kernels),
+    ("manifest spec", spec),
+    ("csrc header", header),
+):
     assert path.exists(), f"{what} {path} does not exist"
     assert path.is_relative_to(site), f"{what} {path} is outside the venv's {site}"
 assert load_manifest(), "the manifest spec directory holds no ops"
+assert importlib.metadata.version("tileops-nvidia-h200") == tileops.__version__
 
 for family in tileops._FAMILIES:
     importlib.import_module(f"tileops.{family}")

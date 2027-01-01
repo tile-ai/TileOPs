@@ -2,8 +2,8 @@
 
 import torch
 
-from tileops._kernels.quantization.call_spec import QuantizeCall
 from tileops._ops.op_base import Op
+from tileops.contracts.quantization import QuantizeCall
 
 
 class _QuantizeOp(Op):

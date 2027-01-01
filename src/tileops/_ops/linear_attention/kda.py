@@ -6,9 +6,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.linear_attention.call_spec import KDACall, KDAFwdInterface
 from tileops._ops.linear_attention._delta_rule import _GatedDeltaRuleFwdOp
 from tileops.backend import Target
+from tileops.contracts.linear_attention import KDACall, KDAFwdInterface
 
 __all__ = ["KDAFwdOp"]
 

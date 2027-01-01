@@ -9,13 +9,13 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.indexing.call_spec import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._ops.op_base import Op
+from tileops.contracts.indexing import (
     MaskedScatterCall,
     MaskedScatterFwdInterface,
     mask_runs,
 )
-from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops.op_base import Op
 
 __all__ = ["MaskedScatterFwdOp"]
 

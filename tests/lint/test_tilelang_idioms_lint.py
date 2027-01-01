@@ -156,7 +156,7 @@ def test_nested_namespace_names(tmp_path, monkeypatch):
     (tmp_path / "nested.h").write_text(
         "namespace tileops {\nnamespace inner {\nconstexpr int kRows = 4;\n}\n}\n"
     )
-    monkeypatch.setattr(tilelang_idioms_lint, "_CSRC", tmp_path)
+    monkeypatch.setattr(tilelang_idioms_lint, "_CSRC", (tmp_path,))
     tilelang_idioms_lint._csrc_names.cache_clear()
     try:
         assert tilelang_idioms_lint._declared("tileops::inner::kRows")

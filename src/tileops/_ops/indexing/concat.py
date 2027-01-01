@@ -11,10 +11,10 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.indexing.call_spec import ConcatCall, ConcatFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.indexing import ConcatCall, ConcatFwdInterface
 from tileops.manifest.primitives import normalize_axis
 
 __all__ = ["ConcatFwdOp"]

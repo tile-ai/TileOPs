@@ -1,16 +1,10 @@
 [project]
 name = "tileops"
-dynamic = ["version"]
+# setup.py states the dependencies: the kernel package is pinned to this version.
+dynamic = ["version", "dependencies"]
 description = "TileOPs kernels for efficient LLM inference."
 readme = "README.md"
 authors = [{ name="Tile-AI"}]
-dependencies = [
-    # What .github/workflows/release.yml verifies on an SM90 device, from official PyPI, on
-    # Python 3.12 and 3.13. Widening a pin means verifying it there first.
-    "torch>=2.14.0,<2.16.0",
-    "tilelang==0.1.16",
-    "pyyaml>=6.0.1,<7",
-]
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
@@ -176,7 +170,7 @@ ignore = [
 convention = "google"
 
 [tool.ruff.lint.isort]
-known-first-party = ["tileops", "tileops_sglang", "tileops_vllm"]
+known-first-party = ["tileops", "tileops_nvidia_h200", "tileops_sglang", "tileops_vllm"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 # Module level only: TID251 cannot be scoped to tests/ without lifting its bans elsewhere.
@@ -191,7 +185,8 @@ ban-relative-imports = "all"
 [tool.ruff.lint.per-file-ignores]
 "!tests/**" = ["TID253"]
 # Docstring rules hold for the public packages only.
-"!src/tileops/{backend,authoring,manifest}/**" = ["D"]
+"!src/tileops/{backend,authoring,contracts,manifest}/**" = ["D"]
+"src/tileops/contracts/**" = ["D205"]
 "__init__.py" = ["F401"]
 
 [tool.pytest.ini_options]

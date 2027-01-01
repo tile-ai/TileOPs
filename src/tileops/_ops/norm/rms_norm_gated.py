@@ -11,9 +11,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.norm.call_spec import RMSNormGatedCall, RMSNormGatedFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.norm import RMSNormGatedCall, RMSNormGatedFwdInterface
 
 __all__ = ["RMSNormGatedFwdOp"]
 

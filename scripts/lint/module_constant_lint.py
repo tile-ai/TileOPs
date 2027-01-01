@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Flag a module-level constant in ``src/tileops/`` not spelled ``UPPER_SNAKE``.
+"""Flag a module-level constant of a shipped package not spelled ``UPPER_SNAKE``.
 
 A constant is a name bound once at module scope to a value written out in the source: a
 literal (signed, or a string joined from literals), a dotted name, or a tuple, list, set or
@@ -9,7 +9,7 @@ annotation marks ``TypeAlias``. Whether a constant belongs at module scope is le
 (``docs/code-style.md``).
 
 Exempt: ``lint: module-constant allow: <reason>`` on the binding line. Default scan:
-``src/tileops/``.
+``src/tileops/``, ``targets/``.
 """
 
 import ast
@@ -18,7 +18,7 @@ from pathlib import Path
 
 from common import allowed_lines, lint_files, relative
 
-SCANNED = ("src/tileops",)
+SCANNED = ("src/tileops", "targets")
 
 
 def _is_written_out(node: ast.expr) -> bool:

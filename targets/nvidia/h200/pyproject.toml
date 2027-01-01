@@ -1,0 +1,39 @@
+[project]
+name = "tileops-nvidia-h200"
+# setup.py states both: tileops is pinned to this version.
+dynamic = ["version", "dependencies"]
+description = "The NVIDIA H200 kernels of TileOPs."
+readme = "README.md"
+authors = [{ name="Tile-AI"}]
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
+keywords = ["llm", "inference", "gpu", "kernel", "tiling"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: GPU :: NVIDIA CUDA :: 13",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/tile-ai/TileOPs"
+Repository = "https://github.com/tile-ai/TileOPs"
+Issues = "https://github.com/tile-ai/TileOPs/issues"
+
+[build-system]
+requires = ["setuptools>=77", "setuptools-scm>=8", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["tileops_nvidia_h200*"]
+
+[tool.setuptools.package-data]
+# Kernels compile the headers in at run time.
+tileops_nvidia_h200 = ["**/*.h"]

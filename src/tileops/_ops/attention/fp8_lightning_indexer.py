@@ -3,15 +3,15 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention.call_spec import (
-    FP8LightningIndexerCall,
-    FP8LightningIndexerFwdInterface,
-)
 from tileops._kernels.constants import FP8_E4M3_MAX
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops._perf.profile import tensor_core_roof
 from tileops.backend import Target
+from tileops.contracts.attention import (
+    FP8LightningIndexerCall,
+    FP8LightningIndexerFwdInterface,
+)
 
 __all__ = ["FP8LightningIndexerFwdOp"]
 

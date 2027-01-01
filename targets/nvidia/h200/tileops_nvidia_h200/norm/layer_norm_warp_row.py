@@ -1,0 +1,187 @@
+"""LayerNorm with one warp per row, for narrow rows the 256-element alignment would pad.
+
+Each lane reads its share of the row in 16-byte vectors, and the mean and the centered
+variance are summed across the warp by shuffles, so the row is never padded and no thread
+waits on shared memory. The weight and bias are read with the row, before the reductions.
+"""
+
+import operator
+
+import tilelang
+import tilelang.language as T
+import torch
+
+from tileops._kernels.build_target import target_cache
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES, WARP_SHUFFLE_STAGES
+from tileops.contracts.norm import LayerNormCall, LayerNormFwdInterface
+from tileops_nvidia_h200.norm._config import fold_chains, make_raw_sums_hold
+from tileops_nvidia_h200.norm.layer_norm import _LayerNormRowsKernel
+from tileops_nvidia_h200.tiling import ALIGNMENT
+from tileops_nvidia_h200.warp_reduce import warp_reduce
+
+__all__ = ["LayerNormWarpRowKernel"]
+
+
+@target_cache(maxsize=32)
+def _layer_norm_warp_row_kernel(M, N, eps, dtype, has_weight, has_bias):
+    vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
+    vectors = N // vec
+    per_lane = -(-vectors // WARP_LANES)  # vectors a lane reads; the last may be past the row
+    # A chain's adds, two to fold the four chains pairwise, and the warp's shuffle rounds.
+    raw_adds = -(-per_lane * vec // 4) + 2 + WARP_SHUFFLE_STAGES
+
+    @tilelang.jit(out_idx=[3])
+    def _func(warps):
+        def affine(normed, scale, shift, j):
+            """*normed* scaled by the weight and shifted by the bias the call passed."""
+            if has_weight:
+                normed = normed * T.cast(scale[j], "float32")
+            if has_bias:
+                normed = normed + T.cast(shift[j], "float32")
+            return normed
+
+        @T.prim_func
+        def main(
+            x: T.Tensor((M, N), dtype),
+            weight: T.Tensor((N if has_weight else 1,), dtype),
+            bias: T.Tensor((N if has_bias else 1,), dtype),
+            y: T.Tensor((M, N), dtype),
+        ):
+            with T.Kernel(T.ceildiv(M, warps), threads=warps * WARP_LANES) as pid:
+                tx = T.get_thread_binding()
+                lane = tx % WARP_LANES
+                row = pid * warps + tx // WARP_LANES
+                held = T.alloc_local([per_lane * vec], dtype)
+                values = T.alloc_local([per_lane * vec], "float32")
+                scale = T.alloc_local([per_lane * vec if has_weight else 1], dtype)
+                shift = T.alloc_local([per_lane * vec if has_bias else 1], dtype)
+                total = T.alloc_local([2], "float32")
+                # Four chains a lane for each sum.
+                partial = T.alloc_local([8], "float32")
+                # (rstd, the mean's share of the output).
+                scaled = T.alloc_local([2], "float32")
+
+                for k in T.unroll(per_lane):
+                    if lane + k * WARP_LANES < vectors and row < M:
+                        for i in T.vectorized(vec):
+                            held[k * vec + i] = x[row, (lane + k * WARP_LANES) * vec + i]
+                for k in T.unroll(per_lane):
+                    if lane + k * WARP_LANES < vectors:
+                        if has_weight:
+                            for i in T.vectorized(vec):
+                                scale[k * vec + i] = weight[(lane + k * WARP_LANES) * vec + i]
+                        if has_bias:
+                            for i in T.vectorized(vec):
+                                shift[k * vec + i] = bias[(lane + k * WARP_LANES) * vec + i]
+
+                # Raw sums, kept where `make_raw_sums_hold` holds; the warp shares one verdict.
+                for j in T.unroll(8):
+                    partial[j] = T.cast(0, "float32")
+                for k in T.unroll(per_lane):
+                    for i in T.unroll(vec):
+                        values[k * vec + i] = T.if_then_else(
+                            lane + k * WARP_LANES < vectors,
+                            T.cast(held[k * vec + i], "float32"),
+                            T.cast(0, "float32"),
+                        )
+                        partial[i % 4] += values[k * vec + i]
+                        partial[4 + i % 4] += values[k * vec + i] * values[k * vec + i]
+                total[0] = fold_chains(partial)
+                total[1] = fold_chains(partial, 4)
+                warp_reduce(total, operator.add, 2)
+                raw_mean = total[0] * (1.0 / N)
+                raw_square = total[1] * (1.0 / N)
+                raw_var = raw_square - raw_mean * raw_mean
+                if make_raw_sums_hold(dtype, raw_adds)(raw_square, raw_var):
+                    scaled[0] = T.rsqrt(raw_var + eps)
+                    scaled[1] = -raw_mean * scaled[0]
+                else:
+                    lead = T.shfl_sync(values[0], 0)
+                    for j in T.unroll(4):
+                        partial[j] = T.cast(0, "float32")
+                    for k in T.unroll(per_lane):
+                        for i in T.unroll(vec):
+                            partial[i % 4] += T.if_then_else(
+                                lane + k * WARP_LANES < vectors,
+                                values[k * vec + i] - lead,
+                                T.cast(0, "float32"),
+                            )
+                    total[0] = fold_chains(partial)
+                    warp_reduce(total, operator.add)
+                    centre = lead + total[0] * (1.0 / N)
+
+                    for j in T.unroll(8):
+                        partial[j] = T.cast(0, "float32")
+                    for k in T.unroll(per_lane):
+                        for i in T.unroll(vec):
+                            values[k * vec + i] = T.if_then_else(
+                                lane + k * WARP_LANES < vectors,
+                                values[k * vec + i] - centre,
+                                T.cast(0, "float32"),
+                            )
+                            partial[i % 4] += values[k * vec + i]
+                            partial[4 + i % 4] += values[k * vec + i] * (
+                                values[k * vec + i] * (1.0 / N)
+                            )
+                    total[0] = fold_chains(partial)
+                    total[1] = fold_chains(partial, 4)
+                    warp_reduce(total, operator.add, 2)
+                    mean = total[0] * (1.0 / N)
+                    scaled[0] = T.rsqrt(total[1] - mean * mean + eps)
+                    scaled[1] = -mean * scaled[0]
+
+                for k in T.unroll(per_lane):
+                    if lane + k * WARP_LANES < vectors and row < M:
+                        for i in T.unroll(vec):
+                            held[k * vec + i] = T.cast(
+                                affine(
+                                    values[k * vec + i] * scaled[0] + scaled[1],
+                                    scale,
+                                    shift,
+                                    k * vec + i,
+                                ),
+                                dtype,
+                            )
+                        for i in T.vectorized(vec):
+                            y[row, (lane + k * WARP_LANES) * vec + i] = held[k * vec + i]
+
+        return main
+
+    return _func
+
+
+class LayerNormWarpRowKernel(_LayerNormRowsKernel, LayerNormFwdInterface):
+    """LayerNorm with one warp per row, for rows that split into 16-byte vectors, at most
+    twelve fp32 or fifteen 16-bit vectors to a lane, but not into 256-element blocks."""
+
+    preferred_over = frozenset({"layer_norm", "layer_norm_held"})
+
+    @classmethod
+    def refusal(cls, call: LayerNormCall) -> str | None:
+        vec = VECTOR_ACCESS_BYTES // call.dtype.itemsize
+        if call.n % ALIGNMENT == 0:
+            return f"serves rows that do not split into {ALIGNMENT}-element blocks"
+        if call.n % vec:
+            return f"reads the row in 16-byte vectors of {vec} elements"
+        # Vectors one lane holds at most: past twelve fp32 or fifteen 16-bit vectors the
+        # padded block is faster.
+        widest = WARP_LANES * (12 if call.dtype.itemsize == 4 else 15) * vec
+        if call.n > widest:
+            return f"holds a row of at most {widest} elements in one warp's registers"
+        return super().refusal(call)
+
+    @property
+    def default_config(self) -> dict:
+        # Warps, and so rows, in one CTA.
+        return {"warps": 4}
+
+    @property
+    def autotune_configs(self) -> list[dict]:
+        return [{"warps": warps} for warps in (1, 2, 4, 8)]
+
+    def _compile(self, cfg: dict, m: int, has_weight: bool, has_bias: bool):
+        """The program for *m* rows, with or without a weight and a bias."""
+        self.kernel = kernel = _layer_norm_warp_row_kernel(
+            m, self.N, self.eps, self.dtype_str, has_weight, has_bias
+        )
+        return kernel(cfg["warps"])

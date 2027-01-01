@@ -6,13 +6,13 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.reduction.call_spec import (
+from tileops._ops.reduction.reduce import _ReduceOpBase
+from tileops.backend import Target
+from tileops.contracts.reduction import (
     CountNonzeroFwdInterface,
     LogicalReduceCall,
     LogicalReduceFwdInterface,
 )
-from tileops._ops.reduction.reduce import _ReduceOpBase
-from tileops.backend import Target
 
 __all__ = ["AllFwdOp", "AnyFwdOp", "CountNonzeroFwdOp"]
 

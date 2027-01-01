@@ -5,8 +5,8 @@ from collections.abc import Sequence
 
 import torch
 
-from tileops._kernels.norm.call_spec import LayerNormCall
 from tileops._ops.op_base import Op
+from tileops.contracts.norm import LayerNormCall
 
 __all__ = ["affine_or_constant"]
 

@@ -5,14 +5,14 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise.call_spec import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._ops.op_base import Op
+from tileops.contracts.elementwise import (
     ElementwiseCall,
     MaskedFillCall,
     MaskedFillFwdInterface,
     MaskedFillTensorValueFwdInterface,
 )
-from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops.op_base import Op
 
 # The interface of each form of the fill value.
 _NUMBER_VALUE, _TENSOR_VALUE = "number_value", "tensor_value"

@@ -202,7 +202,7 @@ jobs:
           # Build, install and workflow files: a fork PR changing one runs GPU smoke.
           is_high_risk() {
             case "$1" in
-              .github/workflows/*|pyproject.toml|requirements*.txt|requirements*.in|setup.py|setup.cfg|Dockerfile*|scripts/bootstrap*|scripts/install*)
+              .github/workflows/*|pyproject.toml|requirements*.txt|requirements*.in|setup.py|setup.cfg|targets/*/pyproject.toml|targets/*/setup.py|Dockerfile*|scripts/bootstrap*|scripts/install*)
                 return 0
                 ;;
             esac
@@ -297,7 +297,7 @@ jobs:
                   has_contract="true"
                   ;;
                 # Kernels compile these in at build time.
-                src/tileops/csrc/*)
+                src/tileops/csrc/*|targets/*/csrc/*)
                   has_native="true"
                   ;;
               esac

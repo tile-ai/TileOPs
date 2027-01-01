@@ -15,7 +15,6 @@ import torch
 import tileops.backend._registry as registry
 from tests.workload_test_base import add_kernel
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.norm.call_spec import RMSNormCall, RMSNormFwdInterface
 from tileops._ops.moe import FusedMoEExpertsFwdOp
 from tileops._ops.norm.rms_norm import RMSNormFwdOp
 from tileops._ops.op_base import Op
@@ -30,6 +29,7 @@ from tileops.backend import (
     register_kernels,
     set_default_target,
 )
+from tileops.contracts.norm import RMSNormCall, RMSNormFwdInterface
 from tileops.manifest import load_manifest
 
 pytestmark = [
@@ -47,7 +47,7 @@ from tileops.backend import register_kernels
 
 def load():
     from tileops.authoring import Kernel
-    from tileops._kernels.norm.call_spec import RMSNormFwdInterface
+    from tileops.contracts.norm import RMSNormFwdInterface
 
     class Fill(Kernel, RMSNormFwdInterface):
         devices = frozenset({"cpu"})
@@ -337,7 +337,7 @@ def test_every_family_loads_in_the_mode_a_model_is_built_in(mode) -> None:
         "families = sorted({entry['family'] for entry in load_manifest().values()})\n"
         f"with {mode}:\n"
         "    for family in families:\n"
-        "        importlib.import_module(f'tileops._kernels.{family}.registry')"
+        "        importlib.import_module(f'tileops_nvidia_h200.{family}.registry')"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
 
@@ -416,7 +416,7 @@ def test_the_default_package_lists_kernels_for_every_op_with_an_interface() -> N
     """And for no other name, which would never be asked for."""
     manifest = load_manifest()
     for family in sorted({entry["family"] for entry in manifest.values()}):
-        kernels = importlib.import_module(f"tileops._kernels.{family}.registry").KERNELS
+        kernels = importlib.import_module(f"tileops_nvidia_h200.{family}.registry").KERNELS
         module = importlib.import_module(f"tileops.{family}")
         ours = {op: getattr(module, op) for op, e in manifest.items() if e["family"] == family}
         assert set(kernels) == {op for op, op_cls in ours.items() if op_cls.interfaces}, family
