@@ -117,10 +117,13 @@ class DeepseekV4FlashForCausalLM(CausalLM):
 
         ``ids[b]`` (``[B]``) is the token at ``positions[b]`` of the request in slot ``slots[b]`` of
         ``cache``, which holds the state of the tokens before it. The state of every other request,
-        ``forward``'s included, stays as it is. Raises ``ValueError``, before any state changes, on
-        a slot given twice or holding no request, a position outside ``cache``, and a cache of
-        another config, longer than the model or whose ``max_seq_len`` is not a multiple of every
-        compression ratio. A step that raises while it runs can be run again."""
+        ``forward``'s included, stays as it is. The layers run the requests in the order of their
+        slots, as the indexer scores four rows at a time over all entries from the first of their
+        slots to the last. Raises ``ValueError``, before any state changes, on no request, ``ids``,
+        ``positions`` and ``slots`` of different lengths, a slot given twice or holding no request,
+        a position outside ``cache``, and a cache of another config, longer than the model or whose
+        ``max_seq_len`` is not a multiple of every compression ratio. A step that raises while it
+        runs can be run again."""
         size, limit = len(positions), cache.max_seq_len
         if not size or ids.shape != (size,) or len(slots) != size:
             raise ValueError(
@@ -137,11 +140,14 @@ class DeepseekV4FlashForCausalLM(CausalLM):
             )
         if not all(0 <= p < limit for p in positions):
             raise ValueError(f"positions must be in [0, {limit}), got {list(positions)}")
-        starts, held = torch.tensor([positions, slots], dtype=torch.int32, device=self.device)
+        by_slot = sorted(range(size), key=slots.__getitem__)
+        rows = [[positions[b] for b in by_slot], [slots[b] for b in by_slot], by_slot]
+        starts, held, order = torch.tensor(rows, dtype=torch.int32, device=self.device)
         with torch.accelerator.device_index(self.device.index):
             step = BatchStep(self.config, cache.layers, starts, held, self._ropes)
-            row = ids.to(self.device, torch.int64).view(1, -1)
-            return self._logits(self._decode(row, step, cache.layers), rows=size)
+            row = ids.to(self.device, torch.int64)[order].view(1, -1)
+            h = self._decode(row, step, cache.layers)
+            return self._logits(h[:, order.argsort()], rows=size)
 
     def _draft(
         self, ids: torch.Tensor, step: Step, rows: torch.Tensor | None = None

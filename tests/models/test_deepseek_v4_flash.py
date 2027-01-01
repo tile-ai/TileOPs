@@ -903,9 +903,9 @@ def test_a_batch_of_one_gives_the_one_request_step_bitwise(checkpoint, monkeypat
 
 
 def test_decode_batch_refuses_what_a_cache_cannot_run():
-    """A slot given twice or holding no request, a position before the first or past the cache,
-    lists of different lengths, and a cache longer than the model, with part of a window or of
-    another config are refused."""
+    """No request, a slot given twice or holding no request, a position before the first or past the
+    cache, lists of different lengths, and a cache longer than the model, with part of a window or
+    of another config are refused."""
     config = DeepseekV4FlashConfig.from_hf(_SMALL)
     model = DeepseekV4FlashForCausalLM(config, device=run_device(), max_seq_len=256)
     cache, part, long = (RequestCache(config, 3, n, model.device) for n in (256, 192, 384))
@@ -914,6 +914,8 @@ def test_decode_batch_refuses_what_a_cache_cannot_run():
     for c in (cache, part, long, other):
         assert [c.allocate(), c.allocate()] == [0, 1]
     ids = torch.zeros(2, dtype=torch.long, device=run_device())
+    with pytest.raises(ValueError, match=r"ids of shape \(0,\), 0 positions"):
+        model.decode_batch(ids[:0], (), (), cache)
     for positions, slots, c, match in [
         ((5, 5), (1, 1), cache, "given twice"),
         ((5, 5), (0, 2), cache, "slot 2 holds no request"),
