@@ -14,13 +14,9 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.linear_attention import (
-    GLACall,
-    GLAFwdInterface,
-    StateInput,
-    extents_refusal,
-)
+from tileops.contracts.linear_attention import GLACall, GLAFwdInterface
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
+from tileops_nvidia_h200.linear_attention._common import StateInput, gla_refusal
 from tileops_nvidia_h200.linear_attention.chunk_plan import packed_offsets
 from tileops_nvidia_h200.linear_attention.gla.pass_configs import PASS_CONFIGS
 from tileops_nvidia_h200.linear_attention.prefill_common import locate_chunk
@@ -602,7 +598,7 @@ class GLAVarlenPrefillFwdKernel(_GLAVarlenPrefillKernel):
 
         The two are the same work once the rows are read as one packed sequence each.
         """
-        reason = extents_refusal(call)
+        reason = gla_refusal(call)
         if reason is not None:
             return reason
         if not (call.varlen or (call.seq_len > 1 and call.seq_len % CHUNK_TOKENS != 0)):

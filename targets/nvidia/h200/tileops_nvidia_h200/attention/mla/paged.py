@@ -15,11 +15,8 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    MLAPagedCall,
-    MLAPagedFwdInterface,
-)
+from tileops.contracts.attention import MLAPagedCall, MLAPagedFwdInterface
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.attention.mla.seesaw import (
     _mla_seesaw_combine_kernel,
     _mla_seesaw_paged_kernel,

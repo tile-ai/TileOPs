@@ -10,12 +10,8 @@ import torch
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.attention import (
-    AttentionCall,
-    GQABwdInterface,
-    GQAPreprocessBwdInterface,
-    check_head_groups,
-)
+from tileops.contracts.attention import AttentionCall, GQABwdInterface, GQAPreprocessBwdInterface
+from tileops_nvidia_h200.attention._common import check_head_groups
 
 __all__ = ["GQABwdMMAKernel", "GQABwdPreprocessKernel", "GQABwdWGMMAPipelinedKernel"]
 

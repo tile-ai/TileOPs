@@ -8,12 +8,13 @@ from tilelang.layout import make_swizzled_layout
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    AttentionCall,
-    GQAPagedFwdInterface,
-)
+from tileops.contracts.attention import AttentionCall, GQAPagedFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.attention._common import (
+    ATTENTION_DTYPES,
+    nonpositive_scale_refusal,
+    paged_args,
+)
 from tileops_nvidia_h200.attention.gqa.fp8_widen import widen_fp8_tile
 from tileops_nvidia_h200.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
 from tileops_nvidia_h200.attention.gqa.paged_ws import GQAPagedFwdWSKernel
@@ -1209,8 +1210,8 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
             return f"requires head dimension in {cls._DIMS}"
         if not call.whole_head_groups or call.heads // call.heads_kv not in cls._GROUPS:
             return f"requires a query group of {cls._GROUPS} heads"
-        if call.nonpositive_scale_refusal is not None:
-            return call.nonpositive_scale_refusal
+        if (reason := nonpositive_scale_refusal(call)) is not None:
+            return reason
         if call.page_size <= 0 or GQAPagedFwdWSKernel.block_n_for(call.page_size, call.dim) is None:
             return "requires a page size that is a multiple of 16 rows"
         if call.uses_sliding_window or call.has_sinks or call.fuse_rope:
@@ -1227,7 +1228,7 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
         these call facts; the device index is in the identity, as the SM count is."""
         index = call.device_index
         args = dict(
-            **call.paged_args,
+            **paged_args(call),
             tiling=cls.tiling_for(call),
         )
         return (*args.values(), index), lambda: cls(**args, device_index=index)

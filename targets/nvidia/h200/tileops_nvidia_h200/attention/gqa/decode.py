@@ -7,10 +7,13 @@ import torch
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel, dynamic_extent_supply
-from tileops.contracts.attention import (
-    AttentionCall,
-    GQADenseFwdInterface,
+from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
+from tileops_nvidia_h200.attention._common import (
+    batch1_decode,
     check_head_groups,
+    contiguous_args,
+    dense_decode_region,
+    rope_args,
 )
 from tileops_nvidia_h200.attention.gqa.decode_common import (
     allocate_partials,
@@ -442,7 +445,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         """The contiguous decode region and the limits the program builds within."""
         if call.return_lse:
             return "does not return the log-sum-exp"
-        if not call.dense_decode_region:
+        if not dense_decode_region(call):
             return "does not serve this call"
         if call.has_sinks and call.arch not in cls._SINK_ARCHS:
             return "attention sinks require SM89 or SM90"
@@ -472,7 +475,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
     @classmethod
     def entry_for(cls, call: AttentionCall) -> Entry:
         """The cache length is taken at runtime: what it compiles for is its split tier."""
-        args = dict(**call.contiguous_args, seq_len_kv=call.seqlen_kv, **call.rope_args)
+        args = dict(**contiguous_args(call), seq_len_kv=call.seqlen_kv, **rope_args(call))
         identity = (*(v for k, v in args.items() if k != "seq_len_kv"), *cls.split_tier(call))
         return identity, lambda: cls(**args)
 
@@ -789,7 +792,7 @@ def dense_decode_program(call: AttentionCall) -> str | None:
     if call.max_seqlen_q > 1:
         return "ws" if call.max_seqlen_q <= 64 and not call.fuse_rope else None
     if call.fuse_rope:
-        if call.batch1_decode((torch.float16,), (128,)):
+        if batch1_decode(call, (torch.float16,), (128,)):
             return "batch1"
         return "split" if call.dim == 128 else None
     head_block = GQADecodeSplitKernel.HEAD_BLOCK

@@ -23,8 +23,6 @@ from tileops.contracts.reduction import (
     VarianceFwdInterface,
     VarMeanFwdInterface,
     VectorNormFwdInterface,
-    edge_axis_split,
-    edge_extents,
 )
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.reduction._primitives import (
@@ -35,6 +33,8 @@ from tileops_nvidia_h200.reduction._primitives import (
     block_fold,
     down_rows_launcher,
     down_rows_splits,
+    edge_axis_split,
+    edge_extents,
     extrema_combine,
     fold_rows_kernel,
     identity_for,

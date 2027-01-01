@@ -13,14 +13,10 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import MAX_PORTABLE_CLUSTER_BLOCKS, VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.norm import (
-    LayerNormCall,
-    RMSNormCall,
-    RMSNormFwdInterface,
-    whole_row_scale_refusal,
-)
+from tileops.contracts.norm import LayerNormCall, RMSNormCall, RMSNormFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.norm._config import block_sum
+from tileops_nvidia_h200.norm.rms_norm import whole_row_scale_refusal
 from tileops_nvidia_h200.streaming_load import cp_async16, load16
 
 __all__ = ["RMSNormOnChipKernel"]

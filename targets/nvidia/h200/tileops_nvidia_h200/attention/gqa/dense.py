@@ -9,6 +9,11 @@ from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
+from tileops_nvidia_h200.attention._common import (
+    contiguous_args,
+    rope_args,
+    tensor_core_dim_refusal,
+)
 from tileops_nvidia_h200.attention.gqa.dense_rope import dense_qk_rope_builder
 from tileops_nvidia_h200.attention.online_softmax import (
     make_apply_softcap,
@@ -451,7 +456,7 @@ class GQADenseWSKernel(Kernel, GQADenseFwdInterface):
             return "requires heads to be a multiple of heads_kv"
         if call.return_lse and call.has_sinks:
             return "does not return the log-sum-exp with sinks"
-        reason = call.tensor_core_dim_refusal
+        reason = tensor_core_dim_refusal(call)
         if reason is not None:
             return reason
         if cls.shared_bytes(call.dim) > call.smem_budget:
@@ -469,12 +474,12 @@ class GQADenseWSKernel(Kernel, GQADenseFwdInterface):
     def _entry_args(cls, call: AttentionCall) -> dict:
         """The constructor arguments for ``call``."""
         return dict(
-            **call.contiguous_args,
+            **contiguous_args(call),
             seq_len_q=call.max_seqlen_q,
             seq_len_kv=call.seqlen_kv,
             is_causal=call.is_causal,
             return_lse=call.return_lse,
-            **call.rope_args,
+            **rope_args(call),
         )
 
     def __init__(

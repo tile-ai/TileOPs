@@ -29,8 +29,9 @@ from tileops._kernels.constants import (
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops.contracts.attention import ATTENTION_DTYPES, AttentionCall, check_head_groups
+from tileops.contracts.attention import AttentionCall
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES, check_head_groups
 from tileops_nvidia_h200.attention.fp8_fa3_layouts import (
     fa3_acc_fragment,
     fa3_pack_p,

@@ -8,8 +8,8 @@ from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
-from tileops.contracts.attention import ATTENTION_DTYPES
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES, nonpositive_scale_refusal
 from tileops_nvidia_h200.attention.online_softmax import (
     finite_max_floor,
     make_add_partial_sums,
@@ -2567,8 +2567,8 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
             return f"fuses RoPE only into a head held in one tile, got head dim {call.dim}"
         if call.is_fp8:
             return "does not serve FP8"
-        if call.nonpositive_scale_refusal is not None:
-            return call.nonpositive_scale_refusal
+        if (reason := nonpositive_scale_refusal(call)) is not None:
+            return reason
         if call.empty_kv:
             return "does not serve an empty KV sequence"
         if call.batch > cls._MAX_BATCH:

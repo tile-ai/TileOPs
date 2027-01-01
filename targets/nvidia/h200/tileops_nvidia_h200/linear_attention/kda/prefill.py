@@ -7,6 +7,7 @@ from tileops.contracts.linear_attention import (
     KDACall,
     KDAFwdInterface,
 )
+from tileops_nvidia_h200.linear_attention._common import kda_refusal
 from tileops_nvidia_h200.linear_attention.chunk_prefill import (
     chunk_refusal,
     run_chunk_prefill,
@@ -20,7 +21,7 @@ def prefill_refusal(call: KDACall) -> str | None:
     """Why no in-tree Kimi Delta Attention prefill serves *call*, or ``None``."""
     if call.rollback:
         return "keeps one state a sequence; num_accepted_tokens is not served"
-    chunked = call.chunk_refusal
+    chunked = kda_refusal(call)
     if chunked is not None:
         return chunked
     if call.seq_len < 2:

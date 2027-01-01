@@ -13,10 +13,8 @@ from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    MLAVarlenCall,
-)
+from tileops.contracts.attention import MLAVarlenCall
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.attention.mla.prefill_varlen import _MLAVarlenFwdBase
 from tileops_nvidia_h200.attention.online_softmax import make_ws_online_softmax
 from tileops_nvidia_h200.attention.ws_schedule import claim_work, release_work, stop_consumers

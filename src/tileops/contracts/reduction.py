@@ -34,36 +34,7 @@ __all__ = [
     "VarMeanFwdInterface",
     "VarianceFwdInterface",
     "VectorNormFwdInterface",
-    "edge_axis_split",
-    "edge_extents",
 ]
-
-
-def edge_axis_split(ndim: int, axes: tuple[int, ...]) -> tuple[int, int]:
-    """Split *axes* into ``(leading, trailing)`` counts when they hug both edges.
-
-    Returns ``(0, 0)`` unless *axes* is a non-empty prefix plus a non-empty suffix with at least
-    one kept axis in between.
-    """
-    k = 0
-    while k < len(axes) and axes[k] == k:
-        k += 1
-    j = len(axes) - k
-    if k == 0 or j == 0:
-        return (0, 0)
-    if tuple(axes[k:]) != tuple(range(ndim - j, ndim)):
-        return (0, 0)
-    if k + j >= ndim:
-        return (0, 0)
-    return (k, j)
-
-
-def edge_extents(shape: tuple[int, ...], k: int, j: int) -> tuple[int, int, int]:
-    """The ``(lead, kept, trail)`` extents of *shape* around a *k*-axis prefix and a *j*-axis
-    suffix.
-    """
-    end = len(shape) - j
-    return math.prod(shape[:k]), math.prod(shape[k:end]), math.prod(shape[end:])
 
 
 @dataclasses.dataclass(frozen=True)
@@ -93,12 +64,6 @@ class LogicalReduceCall(_AxesCall):
 
     op_kind: str = ""
     dtype: torch.dtype = torch.float16
-
-    @property
-    def edge_kept(self) -> int:
-        """The kept extent between a reduced prefix and suffix of axes, or 0 for other layouts."""
-        k, j = edge_axis_split(len(self.shape), self.axes)
-        return edge_extents(self.shape, k, j)[1] if k else 0
 
 
 @dataclasses.dataclass(frozen=True)

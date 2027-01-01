@@ -16,10 +16,11 @@ import torch
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.attention import (
-    AttentionCall,
-    MHAPagedDecodeFwdInterface,
+from tileops.contracts.attention import AttentionCall, MHAPagedDecodeFwdInterface
+from tileops_nvidia_h200.attention._common import (
     check_head_groups,
+    paged_decode_refusal,
+    tensor_core_dim_refusal,
 )
 from tileops_nvidia_h200.attention.online_softmax import (
     make_online_softmax,
@@ -545,7 +546,7 @@ class MHADecodePagedKernel(Kernel, MHAPagedDecodeFwdInterface):
     def refusal(cls, call: AttentionCall) -> str | None:
         """Why *call* is outside the decode region, its page size, or a head dim whose
         narrowest tiles overflow the device's shared memory."""
-        reason = call.paged_decode_refusal or call.tensor_core_dim_refusal
+        reason = paged_decode_refusal(call) or tensor_core_dim_refusal(call)
         if reason is not None:
             return reason
         try:

@@ -10,13 +10,15 @@ from tilelang.layout import make_swizzled_layout
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES, WGMMA_ROWS
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    AttentionCall,
-    GQAPagedFwdInterface,
-    check_head_groups,
-)
+from tileops.contracts.attention import AttentionCall, GQAPagedFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.attention._common import (
+    ATTENTION_DTYPES,
+    check_head_groups,
+    nonpositive_scale_refusal,
+    paged_args,
+    rope_args,
+)
 from tileops_nvidia_h200.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
 from tileops_nvidia_h200.attention.gqa.paged_rope_prepare import _gqa_paged_rope_prepare_kernel
 from tileops_nvidia_h200.attention.online_softmax import (
@@ -1105,8 +1107,8 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
             call.fuse_rope or call.uses_sliding_window or call.has_sinks
         ):
             return "serves flat query rows over one KV head without RoPE, windows or sinks"
-        if call.nonpositive_scale_refusal is not None:
-            return call.nonpositive_scale_refusal
+        if (reason := nonpositive_scale_refusal(call)) is not None:
+            return reason
         if call.page_size <= 0 or cls.block_n_for(call.page_size, call.dim) is None:
             return "requires a page size that is a multiple of 16 rows"
         if not call.fuse_rope and call.uses_sliding_window:
@@ -1142,12 +1144,12 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
         these call facts; the device index is in the identity, as the SM count is."""
         index = call.device_index
         args = dict(
-            **call.paged_args,
+            **paged_args(call),
             cache_dtype=call.cache_dtype or call.dtype,
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
             has_sinks=call.has_sinks,
-            **call.rope_args,
+            **rope_args(call),
         )
         return (*args.values(), index), lambda: cls(**args, device_index=index)
 

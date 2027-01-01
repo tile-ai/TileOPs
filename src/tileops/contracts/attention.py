@@ -1,12 +1,8 @@
-"""The attention call specs and kernel interfaces.
-
-``AttentionCall``'s properties are the region predicates more than one kernel class
-reads. See docs/design/ops-design.md § Kernel selection.
-"""
+"""The attention call specs and kernel interfaces."""
 
 import dataclasses
 from abc import abstractmethod
-from typing import Any, ClassVar
+from typing import ClassVar
 
 import torch
 
@@ -14,7 +10,6 @@ from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.kernel_base import KernelInterface
 
 __all__ = [
-    "ATTENTION_DTYPES",
     "AttentionCall",
     "BlockIndexPrepareCall",
     "BlockIndexPrepareFwdInterface",
@@ -59,16 +54,7 @@ __all__ = [
     "SparseMLADecodeFwdInterface",
     "TopKSelectCall",
     "TopKSelectFwdInterface",
-    "check_head_groups",
 ]
-
-ATTENTION_DTYPES = (torch.float16, torch.bfloat16)
-
-
-def check_head_groups(heads: int, heads_kv: int) -> None:
-    """Raise ``ValueError`` unless *heads_kv* is positive and divides *heads*."""
-    if heads_kv <= 0 or heads % heads_kv != 0:
-        raise ValueError(f"heads ({heads}) must be a positive multiple of heads_kv ({heads_kv})")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -107,49 +93,6 @@ class AttentionCall(CallSpec):
     return_lse: bool = False
 
     @property
-    def rope_args(self) -> dict[str, Any]:
-        """The fused-RoPE construction arguments the contiguous kernels take."""
-        return {
-            "fuse_rope": self.fuse_rope,
-            "max_position": self.max_position if self.max_position is not None else 1,
-            "rotary_dim": self.rotary_dim if self.rotary_dim is not None else 0,
-            "rope_layout": self.rope_layout,
-        }
-
-    @property
-    def contiguous_args(self) -> dict[str, Any]:
-        """The construction arguments every contiguous kernel takes, its device included."""
-        return {
-            "batch": self.batch,
-            "heads": self.heads,
-            "heads_kv": self.heads_kv,
-            "dim": self.dim,
-            "dtype": self.dtype,
-            "sm_scale": self.sm_scale,
-            "softcap": self.softcap,
-            "has_sinks": self.has_sinks,
-            "device_index": self.device_index,
-        }
-
-    @property
-    def paged_args(self) -> dict[str, Any]:
-        """The construction arguments every paged GQA kernel takes, its device excluded."""
-        return {
-            "batch": self.batch,
-            "heads": self.heads,
-            "heads_kv": self.heads_kv,
-            "dim": self.dim,
-            "page_size": self.page_size,
-            "max_pages_per_req": self.max_pages_per_req,
-            "is_causal": self.is_causal,
-            "dtype": self.dtype,
-            "query_dtype": self.query_dtype or self.dtype,
-            "per_request_kv_scale": self.per_request_kv_scale,
-            "sm_scale": self.sm_scale,
-            "softcap": self.softcap,
-        }
-
-    @property
     def whole_head_groups(self) -> bool:
         """Whether ``heads_kv`` is positive and divides ``heads``."""
         return self.heads_kv > 0 and self.heads % self.heads_kv == 0
@@ -158,58 +101,6 @@ class AttentionCall(CallSpec):
     def uses_sliding_window(self) -> bool:
         """Whether either window bound is set, which restricts what may serve the call."""
         return self.window_size_left != -1 or self.window_size_right != -1
-
-    @property
-    def dense_decode_region(self) -> bool:
-        """The contiguous decode region: one query position, no window, not FP8."""
-        return not self.is_fp8 and self.max_seqlen_q == 1 and not self.uses_sliding_window
-
-    def batch1_decode(self, dtypes: tuple[torch.dtype, ...], dims: tuple[int, ...]) -> bool:
-        """Whether this is a batch-1 call in one of *dtypes* at one of *dims*, unsoftcapped, with
-        1 to 64 query heads a KV head.
-        """
-        if not (
-            self.batch == 1 and self.dtype in dtypes and self.dim in dims and self.softcap == 0.0
-        ):
-            return False
-        return self.whole_head_groups and 1 <= self.heads // self.heads_kv <= 64
-
-    @property
-    def paged_decode_refusal(self) -> str | None:
-        """Why the paged-decode kernels cannot serve this call, or ``None`` when they can.
-
-        They serve one query length shared by every request against a 16-bit cache of the query's
-        dtype, with no window, sinks, RoPE or FP8.
-        """
-        if self.max_seqlen_q < 1 or not self.is_uniform:
-            return "requires the same query length for every request"
-        if self.dtype not in ATTENTION_DTYPES:
-            return "requires float16 or bfloat16 Q"
-        if self.cache_dtype != self.dtype:
-            return "requires Q and KV to share a dtype"
-        if self.is_fp8:
-            return "does not serve FP8"
-        if self.uses_sliding_window:
-            return "does not serve sliding windows"
-        if self.has_sinks:
-            return "does not serve attention sinks"
-        if self.fuse_rope:
-            return "does not serve RoPE"
-        return None
-
-    @property
-    def tensor_core_dim_refusal(self) -> str | None:
-        """The contiguous prefill and windowed kernels step the head dimension by one MMA
-        k-slice.
-        """
-        return None if self.dim % 16 == 0 else "requires head dimension a multiple of 16"
-
-    @property
-    def nonpositive_scale_refusal(self) -> str | None:
-        """Why a kernel that needs a positive score scale cannot serve this call, or ``None``."""
-        if self.sm_scale is not None and self.sm_scale <= 0.0:
-            return f"requires a positive sm_scale, got {self.sm_scale}"
-        return None
 
 
 @dataclasses.dataclass(frozen=True)

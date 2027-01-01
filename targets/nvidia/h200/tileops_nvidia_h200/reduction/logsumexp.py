@@ -15,12 +15,13 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import CompiledProgram
-from tileops.contracts.reduction import (
-    LogSumExpCall,
-    LogSumExpFwdInterface,
+from tileops.contracts.reduction import LogSumExpCall, LogSumExpFwdInterface
+from tileops_nvidia_h200.reduction._primitives import (
+    DEFAULT_THREADS,
     edge_axis_split,
+    exp_shifted,
+    restore_reduced,
 )
-from tileops_nvidia_h200.reduction._primitives import DEFAULT_THREADS, exp_shifted, restore_reduced
 from tileops_nvidia_h200.reduction._split_softmax import (
     SoftmaxFamilyKernelBase,
     SoftmaxFamilyRowKernel,

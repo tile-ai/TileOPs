@@ -9,11 +9,8 @@ from tileops._kernels.autotune import candidate_busy_ms, tune_launch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.linear_attention import (
-    GLAChunkCall,
-    GLAChunkFwdInterface,
-    head_count_refusal,
-)
+from tileops.contracts.linear_attention import GLAChunkCall, GLAChunkFwdInterface
+from tileops_nvidia_h200.linear_attention._common import head_count_refusal
 from tileops_nvidia_h200.linear_attention.gla.pass_configs import PASS_CONFIGS
 
 

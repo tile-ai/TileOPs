@@ -21,11 +21,8 @@ import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
-from tileops.contracts.linear_attention import (
-    DeltaNetChunkCall,
-    DeltaNetChunkFwdInterface,
-    head_count_refusal,
-)
+from tileops.contracts.linear_attention import DeltaNetChunkCall, DeltaNetChunkFwdInterface
+from tileops_nvidia_h200.linear_attention._common import head_count_refusal
 from tileops_nvidia_h200.linear_attention.deltanet.autotune import (
     chunk_gemm_configs,
     default_h_block_v,

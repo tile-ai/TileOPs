@@ -25,13 +25,7 @@ from tileops._kernels.constants import (
     WARP_LANES,
 )
 from tileops._kernels.kernel_base import Entry, Kernel, dynamic_extent_supply
-from tileops.contracts.norm import (
-    LayerNormCall,
-    RMSNormCall,
-    RMSNormFwdInterface,
-    whole_row_refusal,
-    whole_row_scale_refusal,
-)
+from tileops.contracts.norm import LayerNormCall, RMSNormCall, RMSNormFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.norm._config import rms_scale, select_row_config, select_row_configs
 from tileops_nvidia_h200.streaming_load import load16, load16_evict_first, load16_evict_last
@@ -569,6 +563,24 @@ def _rms_norm_kernel(
         return main
 
     return _func
+
+
+def whole_row_refusal(call: RMSNormCall) -> str | None:
+    """Why a kernel normalizing each whole row does not serve *call*, or ``None`` when it
+    does.
+    """
+    if call.group_size not in (None, call.n):
+        return "the kernel normalizes each whole row; group_size is not served"
+    return None
+
+
+def whole_row_scale_refusal(call: RMSNormCall) -> str | None:
+    """Why a kernel normalizing each whole row and scaling it by ``weight`` does not serve
+    *call*, or ``None`` when it does.
+    """
+    if call.zero_centered:
+        return "the kernel scales by the weight itself; zero_centered is not served"
+    return whole_row_refusal(call)
 
 
 class _RMSNormRowsKernel(Kernel, RMSNormFwdInterface):

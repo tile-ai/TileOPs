@@ -13,11 +13,8 @@ import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.kernel_base import Kernel
-from tileops.contracts.linear_attention import (
-    DeltaNetDecodeCall,
-    DeltaNetDecodeFwdInterface,
-    head_count_refusal,
-)
+from tileops.contracts.linear_attention import DeltaNetDecodeCall, DeltaNetDecodeFwdInterface
+from tileops_nvidia_h200.linear_attention._common import head_count_refusal
 from tileops_nvidia_h200.linear_attention.step_decode import (
     StepDecodeKernel,
     StreamedStateDecodeKernel,

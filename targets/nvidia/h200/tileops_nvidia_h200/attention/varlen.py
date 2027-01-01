@@ -8,11 +8,8 @@ import torch
 
 from tileops._kernels.constants import SHARED_BUFFER_ALIGN_BYTES, WARPGROUP_THREADS, WGMMA_ROWS
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.attention import (
-    AttentionCall,
-    GQAVarlenFwdInterface,
-    check_head_groups,
-)
+from tileops.contracts.attention import AttentionCall, GQAVarlenFwdInterface
+from tileops_nvidia_h200.attention._common import check_head_groups
 from tileops_nvidia_h200.attention.varlen_rope import VarlenKeyRoPE
 from tileops_nvidia_h200.tiling import align_up
 

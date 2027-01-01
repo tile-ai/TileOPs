@@ -9,9 +9,8 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.linear_attention import (
-    DeltaNetCall,
-    DeltaNetFwdInterface,
+from tileops.contracts.linear_attention import DeltaNetCall, DeltaNetFwdInterface
+from tileops_nvidia_h200.linear_attention._common import (
     head_count_refusal,
     square_state_refusal,
     unsupported_refusal,

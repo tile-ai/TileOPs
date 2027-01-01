@@ -12,8 +12,9 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
-from tileops.contracts.linear_attention import GLACall, extents_refusal
+from tileops.contracts.linear_attention import GLACall
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
+from tileops_nvidia_h200.linear_attention._common import gla_refusal
 from tileops_nvidia_h200.linear_attention.gla.pass_configs import PASS_CONFIGS
 from tileops_nvidia_h200.linear_attention.gla.varlen_prefill import (
     CHUNK_TOKENS,
@@ -441,7 +442,7 @@ class GLAVarlenPrefillPartitionedFwdKernel(_GLAVarlenPrefillKernel):
         instead is the blocks a per-sequence walk would launch: past what the device holds
         resident, the state slicing it takes is re-read traffic rather than parallelism.
         """
-        reason = extents_refusal(call)
+        reason = gla_refusal(call)
         if reason is not None:
             return reason
         if not call.varlen:

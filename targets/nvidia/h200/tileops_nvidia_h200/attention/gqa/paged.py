@@ -17,11 +17,13 @@ import torch
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, WARPGROUP_THREADS, WGMMA_ROWS
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.attention import (
+from tileops.contracts.attention import AttentionCall, GQAPagedFwdInterface
+from tileops_nvidia_h200.attention._common import (
     ATTENTION_DTYPES,
-    AttentionCall,
-    GQAPagedFwdInterface,
     check_head_groups,
+    paged_args,
+    rope_args,
+    tensor_core_dim_refusal,
 )
 from tileops_nvidia_h200.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
 from tileops_nvidia_h200.attention.online_softmax import (
@@ -860,8 +862,8 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
             return "requires a query of the output dtype or, over an FP8 cache, FP8"
         if call.page_size <= 0:
             return "requires a positive page size"
-        if call.tensor_core_dim_refusal is not None:
-            return call.tensor_core_dim_refusal
+        if (reason := tensor_core_dim_refusal(call)) is not None:
+            return reason
         return None
 
     @staticmethod
@@ -877,7 +879,7 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
         identity, because the kernel is compiled for its architecture."""
         index = call.device_index
         args = dict(
-            **call.paged_args,
+            **paged_args(call),
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
             cache_dtype=call.cache_dtype or call.dtype,
@@ -891,7 +893,7 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
                 and call.max_seqlen_q * call.heads // call.heads_kv >= 128 * call.batch
             ),
             has_sinks=call.has_sinks,
-            **call.rope_args,
+            **rope_args(call),
         )
         return (*args.values(), index), lambda: cls(**args, device_index=index)
 

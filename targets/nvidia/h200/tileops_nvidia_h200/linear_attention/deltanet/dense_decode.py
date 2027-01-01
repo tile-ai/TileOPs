@@ -3,9 +3,8 @@
 import torch
 
 from tileops._kernels.kernel_base import Kernel
-from tileops.contracts.linear_attention import (
-    DeltaNetCall,
-    DeltaNetFwdInterface,
+from tileops.contracts.linear_attention import DeltaNetCall, DeltaNetFwdInterface
+from tileops_nvidia_h200.linear_attention._common import (
     StateInput,
     head_count_refusal,
     square_state_refusal,

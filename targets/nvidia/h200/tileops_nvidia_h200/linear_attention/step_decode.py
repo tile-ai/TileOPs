@@ -7,11 +7,8 @@ import torch
 
 from tileops._kernels.autotune import TUNING_FATAL, candidate_busy_ms
 from tileops._kernels.kernel_base import Kernel
-from tileops.contracts.linear_attention import (
-    DeltaNetDecodeCall,
-    GLADecodeCall,
-    head_count_refusal,
-)
+from tileops.contracts.linear_attention import DeltaNetDecodeCall, GLADecodeCall
+from tileops_nvidia_h200.linear_attention._common import head_count_refusal
 
 __all__ = ["StepDecodeKernel", "StreamedStateDecodeKernel", "load_state_without_tma"]
 

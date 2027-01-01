@@ -15,7 +15,8 @@ import torch
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, WARP_LANES
 from tileops._kernels.kernel_base import Kernel
-from tileops.contracts.linear_attention import GLACall, GLAFwdInterface, StateInput, dense_refusal
+from tileops.contracts.linear_attention import GLACall, GLAFwdInterface
+from tileops_nvidia_h200.linear_attention._common import StateInput, gla_dense_refusal
 
 __all__ = ["GLADenseDecodeFwdKernel"]
 
@@ -124,7 +125,7 @@ class GLADenseDecodeFwdKernel(StateInput, Kernel, GLAFwdInterface):
 
     @classmethod
     def refusal(cls, call: GLACall) -> str | None:
-        reason = dense_refusal(call)
+        reason = gla_dense_refusal(call)
         if reason is not None:
             return reason
         if call.seq_len != 1:

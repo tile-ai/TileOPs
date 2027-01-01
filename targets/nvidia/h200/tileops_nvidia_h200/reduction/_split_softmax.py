@@ -15,13 +15,13 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.kernel_base import Kernel
-from tileops.contracts.reduction import edge_extents
 from tileops_nvidia_h200.reduction._primitives import (
     AUTOTUNE_THREADS,
     DEFAULT_THREADS,
     FRAGMENT_ELEMS_PER_THREAD,
     BlockConfigPlanner,
     RowTiledAutotuneMixin,
+    edge_extents,
     rows_for_axes,
 )
 from tileops_nvidia_h200.tiling import ALIGNMENT, align_up, ceil_div

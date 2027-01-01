@@ -1243,3 +1243,30 @@ def fold_rows_kernel(
         return main
 
     return _func
+
+
+def edge_axis_split(ndim: int, axes: tuple[int, ...]) -> tuple[int, int]:
+    """Split *axes* into ``(leading, trailing)`` counts when they hug both edges.
+
+    Returns ``(0, 0)`` unless *axes* is a non-empty prefix plus a non-empty suffix with at least
+    one kept axis in between.
+    """
+    k = 0
+    while k < len(axes) and axes[k] == k:
+        k += 1
+    j = len(axes) - k
+    if k == 0 or j == 0:
+        return (0, 0)
+    if tuple(axes[k:]) != tuple(range(ndim - j, ndim)):
+        return (0, 0)
+    if k + j >= ndim:
+        return (0, 0)
+    return (k, j)
+
+
+def edge_extents(shape: tuple[int, ...], k: int, j: int) -> tuple[int, int, int]:
+    """The ``(lead, kept, trail)`` extents of *shape* around a *k*-axis prefix and a *j*-axis
+    suffix.
+    """
+    end = len(shape) - j
+    return prod(shape[:k]), prod(shape[k:end]), prod(shape[end:])

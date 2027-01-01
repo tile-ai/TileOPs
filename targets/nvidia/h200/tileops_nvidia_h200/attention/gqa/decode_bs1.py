@@ -12,11 +12,8 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.attention import (
-    AttentionCall,
-    GQADenseFwdInterface,
-    check_head_groups,
-)
+from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
+from tileops_nvidia_h200.attention._common import check_head_groups, contiguous_args, rope_args
 from tileops_nvidia_h200.attention.gqa.decode import (
     GQADecodeKernel,
     dense_decode_program,
@@ -194,7 +191,7 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
     @classmethod
     def entry_for(cls, call: AttentionCall) -> Entry:
         """This program takes the cache length at runtime and tiers on nothing."""
-        args = dict(**call.contiguous_args, **call.rope_args)
+        args = dict(**contiguous_args(call), **rope_args(call))
         return tuple(args.values()), lambda: cls(**args)
 
     def __init__(

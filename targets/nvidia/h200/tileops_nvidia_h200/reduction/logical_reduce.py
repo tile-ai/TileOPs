@@ -25,13 +25,13 @@ from tileops.contracts.reduction import (
     CountNonzeroFwdInterface,
     LogicalReduceCall,
     LogicalReduceFwdInterface,
-    edge_axis_split,
-    edge_extents,
 )
 from tileops_nvidia_h200.reduction._primitives import (
     FP32_EXACT_INT_LIMIT,
     down_rows_launcher,
     down_rows_splits,
+    edge_axis_split,
+    edge_extents,
     restore_reduced,
     rows_for_axes,
     tune_by_forward,
@@ -411,13 +411,19 @@ class _LogicalReduceKernelBase(Kernel):
         self.keepdim = call.keepdim
 
 
+def _edge_kept(call: LogicalReduceCall) -> int:
+    """The kept extent between a reduced prefix and suffix of axes, or 0 for other layouts."""
+    k, j = edge_axis_split(len(call.shape), call.axes)
+    return edge_extents(call.shape, k, j)[1] if k else 0
+
+
 class _EdgeLogicalReduceKernelBase(_LogicalReduceKernelBase):
     """A logical reduction of a non-empty prefix and a non-empty suffix of the axes, with at
     least one kept axis between them, read in place as ``(lead, kept, trail)``."""
 
     @classmethod
     def refusal(cls, call: LogicalReduceCall) -> str | None:
-        if call.edge_kept <= 0:
+        if _edge_kept(call) <= 0:
             return "serves kept axes between a reduced prefix and suffix"
         return super().refusal(call)
 
@@ -548,7 +554,7 @@ class CountNonzeroEdgeTwoPassKernel(LogicalReduceEdgeTwoPassKernel, CountNonzero
 
     @classmethod
     def refusal(cls, call: LogicalReduceCall) -> str | None:
-        kept = call.edge_kept
+        kept = _edge_kept(call)
         if kept > 0 and prod(call.shape) // kept > FP32_EXACT_INT_LIMIT:
             return f"counts in float32, exact up to {FP32_EXACT_INT_LIMIT}"
         return super().refusal(call)
@@ -569,7 +575,7 @@ class LogicalReduceEdgeFusedKernel(
 
     @classmethod
     def refusal(cls, call: LogicalReduceCall) -> str | None:
-        kept = call.edge_kept
+        kept = _edge_kept(call)
         # The pass runs one block per kept column and has no other parallelism: the fewest
         # kept columns that fill the device, per calibrated board; none elsewhere.
         least = {"h200": 32}.get(call.calibration, math.inf)

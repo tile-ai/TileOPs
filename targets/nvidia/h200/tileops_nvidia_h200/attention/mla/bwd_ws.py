@@ -18,12 +18,8 @@ from tilelang.layout import (
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    MLABwdCall,
-    MLADenseBwdInterface,
-    MLAVarlenBwdInterface,
-)
+from tileops.contracts.attention import MLABwdCall, MLADenseBwdInterface, MLAVarlenBwdInterface
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.attention.mla.bwd import _delta_kernel, _MLABwdBase, packed_dense_call
 from tileops_nvidia_h200.attention.ws_schedule import claim_work, release_work
 from tileops_nvidia_h200.tiling import one_wave_divisor
