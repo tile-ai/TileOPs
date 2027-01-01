@@ -63,8 +63,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Skipped unless every target passed: a failed run leaves the last good snapshot in place.
   publish:
-    if: ${{ always() && github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
     needs: [serve]
     runs-on: ubuntu-latest
     # nightly.yml writes to the same branch.
@@ -80,11 +81,10 @@ jobs:
         with:
           pattern: serving_*
           path: _serving
-        continue-on-error: true
 
       - name: Merge every target's result into one file
         run: |
-          mkdir -p _serving _publish
+          mkdir -p _publish
           python3 -m scripts.serving.snapshot \
             --results-dir _serving --out _publish/serving_results.json
 

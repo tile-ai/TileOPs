@@ -72,9 +72,9 @@ def main() -> int:
     args = parser.parse_args()
     night = collect(args.results_dir)
     for m in night["missing"]:
-        print(f"::warning::serving target {m['target']}: {m['reason']}")
+        print(f"::error::serving target {m['target']}: {m['reason']}")
     args.out.write_text(json.dumps(night, ensure_ascii=False) + "\n")
-    return 0
+    return 1 if night["missing"] else 0
 
 
 if __name__ == "__main__":
