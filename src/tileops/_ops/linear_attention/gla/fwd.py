@@ -5,21 +5,10 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.linear_attention.gla.call_spec import (
     GLACall,
     GLAFwdInterface,
-)
-from tileops._kernels.linear_attention.gla.dense_decode import GLADenseDecodeFwdKernel
-from tileops._kernels.linear_attention.gla.dense_prefill_partitioned import (
-    GLADensePrefillPartitionedKernel,
-)
-from tileops._kernels.linear_attention.gla.dense_prefill_subchunk import (
-    GLADensePrefillSubchunkKernel,
-)
-from tileops._kernels.linear_attention.gla.varlen_prefill import GLAVarlenPrefillFwdKernel
-from tileops._kernels.linear_attention.gla.varlen_prefill_partitioned import (
-    GLAVarlenPrefillPartitionedFwdKernel,
 )
 from tileops._ops.op_base import Op
 from tileops._perf.profile import tensor_core_roof
@@ -36,13 +25,6 @@ class GLAFwdOp(Op):
     ``initial_state`` starts from zero; every call returns ``(o, final_state)``.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gla_dense_decode": GLADenseDecodeFwdKernel,
-        "gla_dense_prefill_partitioned": GLADensePrefillPartitionedKernel,
-        "gla_dense_prefill_subchunk": GLADensePrefillSubchunkKernel,
-        "gla_varlen_prefill": GLAVarlenPrefillFwdKernel,
-        "gla_varlen_prefill_partitioned": GLAVarlenPrefillPartitionedFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"gla": GLAFwdInterface}
 
     def __init__(

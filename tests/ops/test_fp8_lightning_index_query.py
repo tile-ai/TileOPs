@@ -5,7 +5,7 @@ import torch
 
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import FixtureBase, check
-from tileops._kernels.attention import FP8LightningIndexQueryCall
+from tileops._kernels.attention.call_spec import FP8LightningIndexQueryCall
 from tileops._ops._signature_codegen import CheckError
 from tileops._utils import device_facts
 from tileops.attention import FP8LightningIndexQueryFwdOp

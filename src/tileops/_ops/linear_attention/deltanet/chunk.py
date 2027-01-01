@@ -3,13 +3,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.linear_attention import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.linear_attention.call_spec import (
     DeltaNetChunkBwdInterface,
-    DeltaNetChunkBwdKernel,
     DeltaNetChunkCall,
     DeltaNetChunkFwdInterface,
-    DeltaNetChunkFwdKernel,
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -42,9 +40,6 @@ class DeltaNetChunkFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "deltanet_chunk_fwd": DeltaNetChunkFwdKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "deltanet_chunk_fwd": DeltaNetChunkFwdInterface
     }
@@ -96,9 +91,6 @@ class DeltaNetChunkBwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "deltanet_chunk_bwd": DeltaNetChunkBwdKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "deltanet_chunk_bwd": DeltaNetChunkBwdInterface
     }

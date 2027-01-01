@@ -5,8 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.moe import FusedTopKCall, FusedTopKFwdInterface, FusedTopKKernel
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.moe.call_spec import FusedTopKCall, FusedTopKFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -52,7 +52,6 @@ class FusedTopKFwdOp(Op):
         ```
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"fused_topk": FusedTopKKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "fused_topk": FusedTopKFwdInterface
     }

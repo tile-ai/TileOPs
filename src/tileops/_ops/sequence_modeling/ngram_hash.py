@@ -5,9 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.sequence_modeling.call_spec import NGramHashCall, NGramHashFwdInterface
-from tileops._kernels.sequence_modeling.ngram_hash import NGramHashKernel
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -28,7 +27,6 @@ class NGramHashFwdOp(Op):
     last N-1 tokens are committed. Empty sequences leave their rows untouched.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"ngram_hash": NGramHashKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "ngram_hash": NGramHashFwdInterface
     }

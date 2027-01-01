@@ -61,7 +61,7 @@ def check(workload: WorkloadBase, op, *inputs: torch.Tensor, runs=None) -> None:
     if isinstance(getattr(runs, "__self__", runs), Kernel):
         raise AssertionError(
             "runs= takes a compiled or wrapped form of the op; reach a kernel through the "
-            "op's dispatch, registering it with register_kernel_type"
+            "op's dispatch, adding it with add_kernel"
         )
     _check_result.op_name = name
     _check_result.op_module = module
@@ -93,17 +93,17 @@ def accepts(workload: WorkloadBase, inputs: tuple, got: Any) -> bool:
     return True
 
 
-def op_preferring(op_cls, name: str, kernel_cls, *args, **kwargs):
-    """*op_cls* built with *kernel_cls* registered as *name*; the registration does not outlive
-    the construction."""
-    from tileops.backend import _registry as registry
+def add_kernel(patch: pytest.MonkeyPatch, op_cls, key: str, kernel_cls) -> None:
+    """Add *kernel_cls* to the kernels *op_cls* selects among, as *key*, until *patch* undoes it."""
+    patch.setattr(op_cls, "kernel_types", {**op_cls.kernel_types, key: kernel_cls})
 
-    state = registry.snapshot()
-    try:
-        registry.register_kernel_type(op_cls.__name__, name, kernel_cls)
+
+def op_preferring(op_cls, name: str, kernel_cls, *args, **kwargs):
+    """*op_cls* built with *kernel_cls* added as *name*; the addition does not outlive the
+    construction."""
+    with pytest.MonkeyPatch.context() as patch:
+        add_kernel(patch, op_cls, name, kernel_cls)
         return op_cls(*args, **kwargs)
-    finally:
-        registry.restore(state)
 
 
 def smoke_first(cases: list) -> list:

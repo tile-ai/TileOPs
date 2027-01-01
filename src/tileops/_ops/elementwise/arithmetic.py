@@ -5,20 +5,6 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise import (
-    AddFwdKernel,
-    DivFwdKernel,
-    DivTruncFwdKernel,
-    FloorDivideFwdKernel,
-    LerpFwdKernel,
-    LerpTensorFwdKernel,
-    MaximumFwdKernel,
-    MinimumFwdKernel,
-    MulFwdKernel,
-    PowFwdKernel,
-    RemainderFwdKernel,
-    SubFwdKernel,
-)
 from tileops._kernels.elementwise.call_spec import (
     AlphaScaledBinaryFwdInterface,
     AlphaScaledCall,
@@ -28,7 +14,7 @@ from tileops._kernels.elementwise.call_spec import (
     LerpFwdInterface,
     LerpTensorFwdInterface,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.elementwise._base import ELEMENTWISE, BinaryOp
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -66,19 +52,13 @@ class _AlphaScaledBinaryOp(BinaryOp):
 class AddFwdOp(_AlphaScaledBinaryOp):
     """Element-wise addition with broadcast: y = input + alpha * other, as ``torch.add``."""
 
-    kernel_types = {"add": AddFwdKernel}
-
 
 class SubFwdOp(_AlphaScaledBinaryOp):
     """Element-wise subtraction with broadcast: y = input - alpha * other, as ``torch.sub``."""
 
-    kernel_types = {"sub": SubFwdKernel}
-
 
 class MulFwdOp(BinaryOp):
     """Element-wise multiplication with broadcast: y = input * other."""
-
-    kernel_types = {"mul": MulFwdKernel}
 
 
 class DivFwdOp(BinaryOp):
@@ -87,11 +67,6 @@ class DivFwdOp(BinaryOp):
     ``rounding_mode`` is ``None`` (true division), ``"trunc"`` or ``"floor"``.
     """
 
-    kernel_types = {
-        "div": DivFwdKernel,
-        "div_trunc": DivTruncFwdKernel,
-        "floor_divide": FloorDivideFwdKernel,
-    }
     _call_type = DivCall
 
     def __init__(
@@ -114,8 +89,6 @@ class DivFwdOp(BinaryOp):
 class RemainderFwdOp(BinaryOp):
     """Element-wise remainder with broadcast: y = a % b."""
 
-    kernel_types = {"remainder": RemainderFwdKernel}
-
 
 class PowFwdOp(BinaryOp):
     """Element-wise power with broadcast: y = input ** exponent, as ``torch.pow``.
@@ -134,8 +107,6 @@ class PowFwdOp(BinaryOp):
     | 1e-6 to 1e6 | -2 to 2 | 22.5 | 0.6 |
     """
 
-    kernel_types = {"pow": PowFwdKernel}
-
     def forward(self, input: torch.Tensor, exponent: torch.Tensor) -> torch.Tensor:
         """Run the op on ``input`` and ``exponent``.
 
@@ -151,8 +122,6 @@ class PowFwdOp(BinaryOp):
 
 class FloorDivideFwdOp(BinaryOp):
     """Element-wise floor division with broadcast: y = a // b, as ``torch.floor_divide``."""
-
-    kernel_types = {"floor_divide": FloorDivideFwdKernel}
 
     def _call_spec(self, input: torch.Tensor, other: torch.Tensor) -> DivCall:
         # The floor_divide implementation is shared with DivFwdOp and reads rounding_mode.
@@ -172,8 +141,6 @@ class MaximumFwdOp(BinaryOp):
     payload and sign bit; `torch.maximum` returns the operand's bit pattern.
     """
 
-    kernel_types = {"maximum": MaximumFwdKernel}
-
 
 class MinimumFwdOp(BinaryOp):
     """Element-wise minimum with broadcast: y = min(a, b).
@@ -181,8 +148,6 @@ class MinimumFwdOp(BinaryOp):
     A NaN operand gives a NaN result, canonical rather than the operand's own
     payload and sign bit; `torch.minimum` returns the operand's bit pattern.
     """
-
-    kernel_types = {"minimum": MinimumFwdKernel}
 
 
 class LerpFwdOp(Op):
@@ -192,10 +157,6 @@ class LerpFwdOp(Op):
     instance serves both. A Number weight is baked into its kernel.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "lerp": LerpFwdKernel,
-        "lerp_tensor": LerpTensorFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         _NUMBER_WEIGHT: LerpFwdInterface,
         _TENSOR_WEIGHT: LerpTensorFwdInterface,

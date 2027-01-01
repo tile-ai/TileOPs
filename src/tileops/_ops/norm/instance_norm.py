@@ -21,14 +21,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm import (
-    BatchNormFwdInferKernel,
-    InstanceNormFwdTrainKernel,
-    InstanceNormFwdTrainSingleKernel,
-    InstanceNormKernel,
-    InstanceNormNoAffineKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.norm.call_spec import (
     BatchNormCall,
     InstanceNormFwdInterface,
@@ -64,13 +57,6 @@ class InstanceNormFwdOp(Op):
         ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "instance_norm": InstanceNormKernel,
-        "instance_norm_no_affine": InstanceNormNoAffineKernel,
-        "instance_norm_train_single": InstanceNormFwdTrainSingleKernel,
-        "instance_norm_train": InstanceNormFwdTrainKernel,
-        "instance_norm_running_stats": BatchNormFwdInferKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "instance_norm": InstanceNormFwdInterface,
         "instance_norm_train": InstanceNormTrainFwdInterface,

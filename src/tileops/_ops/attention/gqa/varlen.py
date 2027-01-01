@@ -3,19 +3,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention import (
-    GQAPrefillVarlenFwdKernel,
-    GQAPrefillVarlenWSFwdKernel,
-    GQASlidingWindowVarlenFwdWGMMAPipelinedKernel,
-    GQAVarlenFP8FwdKernel,
-    GQAVarlenFP8WSFwdKernel,
-    GQAVarlenPackedWSFwdKernel,
-)
 from tileops._kernels.attention.call_spec import (
     AttentionCall,
     GQAVarlenFwdInterface,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.attention.gqa.parameters import (
     attention_window,
     rope_rotary_dim,
@@ -54,14 +46,6 @@ class GQAVarlenFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gqa_varlen": GQAPrefillVarlenFwdKernel,
-        "gqa_varlen_ws": GQAPrefillVarlenWSFwdKernel,
-        "gqa_varlen_packed_ws": GQAVarlenPackedWSFwdKernel,
-        "gqa_varlen_sliding_window": GQASlidingWindowVarlenFwdWGMMAPipelinedKernel,
-        "gqa_varlen_fp8": GQAVarlenFP8FwdKernel,
-        "gqa_varlen_fp8_ws": GQAVarlenFP8WSFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gqa_varlen": GQAVarlenFwdInterface
     }

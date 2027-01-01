@@ -7,14 +7,10 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.moe import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.moe.call_spec import (
     MGroupedGEMMCall,
     MGroupedGEMMFwdInterface,
-    MoEGroupedGEMMKernel,
-    MoEGroupedGEMMMMAKernel,
-    MoEPrePermuteContiguousKernel,
-    MoEUnpermuteKernel,
     PostPermuteCall,
     PostPermuteFwdInterface,
     PrePermuteCall,
@@ -66,9 +62,6 @@ class MoEPrePermuteWithScalesFwdOp(Op):
     the same input, and ``inverse_indices`` names the row each route's result sits in.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "pre_permute_contiguous": MoEPrePermuteContiguousKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "pre_permute": PrePermuteFwdInterface
     }
@@ -176,10 +169,6 @@ class MoEGroupedGEMMFwdOp(MoELayoutRowsRoofline, Op):
 
     contraction_dtype_from = "D"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "grouped_gemm": MoEGroupedGEMMKernel,
-        "grouped_gemm_mma": MoEGroupedGEMMMMAKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "grouped_gemm": MGroupedGEMMFwdInterface
     }
@@ -265,9 +254,6 @@ class MoEPostPermuteFwdOp(Op):
     reduction before the one cast.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "post_permute_contiguous": MoEUnpermuteKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "post_permute": PostPermuteFwdInterface
     }

@@ -6,8 +6,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.moe import MGroupedGateUpFP8FwdInterface, MoEGroupedGateUpFP8Kernel
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.moe.call_spec import MGroupedGateUpFP8FwdInterface
 from tileops._ops.moe._scaled_grouped_gemm import _ScaledGroupedGEMMOp
 from tileops._ops.moe.contracts import ContiguousLayoutSpec
 from tileops._ops.moe.moe_grouped_gemm_fp8 import MoEGroupedGEMMFP8FwdOp
@@ -36,9 +36,6 @@ class MoEGroupedGateUpFP8FwdOp(_ScaledGroupedGEMMOp):
     its scale within one e4m3 step of the reference's.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "grouped_gate_up_fp8": MoEGroupedGateUpFP8Kernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "grouped_gate_up_fp8": MGroupedGateUpFP8FwdInterface
     }

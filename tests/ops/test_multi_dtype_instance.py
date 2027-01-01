@@ -185,9 +185,9 @@ def _single_tensor_elementwise_ops():
         cls = getattr(ew, name)
         if not (inspect.isclass(cls) and issubclass(cls, UnaryOp)):
             continue
-        if name.startswith("_") or "kernel_types" not in vars(cls):
+        if name not in manifest:
             continue  # a template base, not a concrete op
-        signature = manifest.get(name, {}).get("signature", {})
+        signature = manifest[name]["signature"]
         if len(signature.get("inputs", {})) == 1 and not signature.get("params"):
             found[name] = cls
     return found

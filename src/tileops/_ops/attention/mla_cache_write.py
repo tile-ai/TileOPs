@@ -13,8 +13,7 @@ from tileops._kernels.attention.call_spec import (
     MLAKVCacheWriteCall,
     MLAKVCacheWriteFwdInterface,
 )
-from tileops._kernels.attention.mla_cache_write import MLAKVCacheWriteKernel
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -36,9 +35,6 @@ class MLAKVCacheWriteFwdOp(Op):
     sign.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "mla_cache_write_kernel": MLAKVCacheWriteKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "mla_cache_write": MLAKVCacheWriteFwdInterface
     }

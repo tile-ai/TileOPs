@@ -3,8 +3,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.mamba import SSDDecodeCall, SSDDecodeFwdInterface, SSDDecodeKernel
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.mamba.call_spec import SSDDecodeCall, SSDDecodeFwdInterface
 from tileops._ops.op_base import Op
 
 __all__ = ["SSDRecurrentFwdOp"]
@@ -24,7 +24,6 @@ class SSDRecurrentFwdOp(Op):
     The caller applies the skip connection (D * x) and the output gate (z * silu).
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"ssd_decode": SSDDecodeKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "ssd_decode": SSDDecodeFwdInterface
     }

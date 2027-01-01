@@ -6,25 +6,17 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.gemm import (
+from tileops._kernels.gemm.call_spec import (
     BMMCall,
     BMMFP8Call,
     BMMFP8FwdInterface,
-    BMMFP8Kernel,
-    BMMFP8PersistentKernel,
     BMMFP8TransposeCall,
     BMMFP8TransposeFwdInterface,
-    BMMFP8TransposeKernel,
-    BMMFP8WSKernel,
     BMMFwdInterface,
-    BMMKernel,
-    BMMPersistentKernel,
-    BMMPingPongKernel,
     BMMW8A16Call,
     BMMW8A16FwdInterface,
-    BMMW8A16Kernel,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -44,11 +36,6 @@ class BMMFwdOp(Op):
 
     contraction_dtype_from = "T"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "bmm_pingpong": BMMPingPongKernel,
-        "bmm_persistent": BMMPersistentKernel,
-        "bmm": BMMKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"bmm": BMMFwdInterface}
 
     def forward(
@@ -96,12 +83,6 @@ class BMMFP8FwdOp(Op):
 
     contraction_dtype_from = "T"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "bmm_fp8_ws": BMMFP8WSKernel,
-        "bmm_fp8_persistent": BMMFP8PersistentKernel,
-        "bmm_fp8": BMMFP8Kernel,
-        "bmm_fp8_transpose": BMMFP8TransposeKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "bmm_fp8": BMMFP8FwdInterface,
         "bmm_fp8_transpose": BMMFP8TransposeFwdInterface,
@@ -226,7 +207,6 @@ class BMMW8A16FwdOp(Op):
 
     contraction_dtype_from = "activation"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"bmm_w8a16": BMMW8A16Kernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"bmm_w8a16": BMMW8A16FwdInterface}
 
     def forward(

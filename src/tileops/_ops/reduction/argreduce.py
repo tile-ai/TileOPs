@@ -5,13 +5,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.reduction.argreduce import (
-    ArgreduceClusterKernel,
-    ArgreduceKernel,
-    ArgreduceSplitKernel,
-    ArgreduceStridedKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.reduction.call_spec import ArgreduceCall, ArgreduceFwdInterface
 from tileops._ops.reduction.reduce import _ReduceOpBase
 from tileops.backend import Target
@@ -22,12 +16,6 @@ __all__ = ["ArgmaxFwdOp", "ArgminFwdOp"]
 class _ArgreduceOpBase(_ReduceOpBase):
     """Argmax and argmin: the index of the extremum along one axis, or of the flattened input."""
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "argreduce": ArgreduceKernel,
-        "argreduce_cluster": ArgreduceClusterKernel,
-        "argreduce_split": ArgreduceSplitKernel,
-        "argreduce_strided": ArgreduceStridedKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"reduce": ArgreduceFwdInterface}
 
     def __init__(

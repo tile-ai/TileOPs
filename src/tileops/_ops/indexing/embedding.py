@@ -9,8 +9,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.indexing import EmbeddingCall, EmbeddingFwdInterface, EmbeddingKernel
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.indexing.call_spec import EmbeddingCall, EmbeddingFwdInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -28,7 +28,6 @@ class EmbeddingFwdOp(Op):
     The caller guarantees every index lies in ``[0, V)``, or passes ``validate_inputs=True``.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"embedding": EmbeddingKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"embedding": EmbeddingFwdInterface}
 
     def __init__(

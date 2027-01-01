@@ -15,20 +15,16 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.sequence_modeling.hyper_connection import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.sequence_modeling.hyper_connection.call_spec import (
     HyperConnectionHeadCall,
     HyperConnectionHeadFwdInterface,
-    HyperConnectionHeadKernel,
     HyperConnectionPostCall,
     HyperConnectionPostFwdInterface,
-    HyperConnectionPostKernel,
     HyperConnectionPostPreCall,
     HyperConnectionPostPreFwdInterface,
-    HyperConnectionPostPreKernel,
     HyperConnectionPreCall,
     HyperConnectionPreFwdInterface,
-    HyperConnectionPreKernel,
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -63,9 +59,6 @@ class HyperConnectionPreFwdOp(Op):
     one stream broadcast to all ``n`` as the first block's is, is read as that one stream.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "hyper_connection_pre": HyperConnectionPreKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "hyper_connection_pre": HyperConnectionPreFwdInterface
     }
@@ -153,9 +146,6 @@ class HyperConnectionPostFwdOp(Op):
     differ from it by one ``bfloat16`` rounding.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "hyper_connection_post": HyperConnectionPostKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "hyper_connection_post": HyperConnectionPostFwdInterface
     }
@@ -235,9 +225,6 @@ class HyperConnectionPostPreFwdOp(Op):
     """
 
     launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "hyper_connection_post_pre": HyperConnectionPostPreKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "hyper_connection_post_pre": HyperConnectionPostPreFwdInterface
     }
@@ -363,9 +350,6 @@ class HyperConnectionHeadFwdOp(Op):
     output can differ from it by one ``bfloat16`` rounding.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "hyper_connection_head": HyperConnectionHeadKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "hyper_connection_head": HyperConnectionHeadFwdInterface
     }

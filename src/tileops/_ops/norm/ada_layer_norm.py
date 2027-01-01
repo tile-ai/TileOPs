@@ -3,8 +3,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm import AdaLayerNormHeldKernel, AdaLayerNormKernel
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.norm.call_spec import AdaLayerNormFwdInterface
 from tileops._ops.norm._base import _LayerNormFamilyOp
 from tileops.backend import Target
@@ -36,10 +35,6 @@ class AdaLayerNormFwdOp(_LayerNormFamilyOp):
 
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "ada_layer_norm": AdaLayerNormKernel,
-        "ada_layer_norm_held": AdaLayerNormHeldKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "ada_layer_norm": AdaLayerNormFwdInterface
     }

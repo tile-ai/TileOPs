@@ -5,12 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.sampling import (
-    ChainSpeculativeSamplingFwdInterface,
-    ChainSpeculativeSamplingFwdKernel,
-    SamplingCall,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.sampling.call_spec import ChainSpeculativeSamplingFwdInterface, SamplingCall
 from tileops._ops.op_base import Op
 
 __all__ = ["ChainSpeculativeSamplingFwdOp"]
@@ -39,9 +35,6 @@ class ChainSpeculativeSamplingFwdOp(Op):
     exactly, whatever the batch and whatever grid the call takes.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "chain_speculative_sampling": ChainSpeculativeSamplingFwdKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "chain_speculative_sampling": ChainSpeculativeSamplingFwdInterface
     }

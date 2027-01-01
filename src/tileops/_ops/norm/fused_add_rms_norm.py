@@ -3,8 +3,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm import FusedAddRMSNormKernel
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.norm.call_spec import FusedAddRMSNormFwdInterface, RMSNormCall
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -43,9 +42,6 @@ class FusedAddRMSNormFwdOp(Op):
 
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "fused_add_rms_norm": FusedAddRMSNormKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "fused_add_rms_norm": FusedAddRMSNormFwdInterface
     }

@@ -81,7 +81,9 @@ The generated signature check is the only dtype gate, and every eager call is he
 
 **Build reuse is scoped to compatible targets.** Cache identity includes the device type and build-relevant device facts. Compilation and tuning use the intended device even when another device is current.
 
-**Adding a kernel takes two hooks.** Register the implementation, then state `refusal`, adding `preferred_over` only where it overlaps another non-general implementation. Undeclared, an implementation is available on the CUDA devices of every architecture, serves every call and has no precedence. Why: a single-implementation op only inherits its interface.
+**Adding a kernel takes two hooks.** List the implementation in its family's registry, then state `refusal`, adding `preferred_over` only where it overlaps another non-general implementation. Undeclared, an implementation is available on the CUDA devices of every architecture, serves every call and has no precedence. Why: a single-implementation op only inherits its interface.
+
+**A kernel package provides the kernels of kernel interfaces.** It registers a function per op that returns its kernels by key, and the built-in kernels are the default package. A call asks the package `target=` names first and the default one for what that package does not serve; `preferred_over` and `general` hold within one package. A package nobody names takes no call. Why: a package is written without knowing another's keys, and installing one must not change which kernel runs.
 
 ### Target boundary
 

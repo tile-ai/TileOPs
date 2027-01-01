@@ -5,12 +5,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.sequence_modeling.call_spec import (
     ResidualStreamInjectCall,
     ResidualStreamInjectFwdInterface,
 )
-from tileops._kernels.sequence_modeling.residual_stream_inject import ResidualStreamInjectKernel
 from tileops._ops.op_base import Op
 
 __all__ = ["ResidualStreamInjectFwdOp"]
@@ -22,7 +21,6 @@ class ResidualStreamInjectFwdOp(Op):
     The kernel supports four streams with D divisible by four.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"inject": ResidualStreamInjectKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "inject": ResidualStreamInjectFwdInterface
     }

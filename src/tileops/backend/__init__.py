@@ -50,6 +50,22 @@ The kernel ``build_kernel`` returns may define two members an in-tree ``Kernel``
 - ``config``: a non-empty dict. ``Op.kernel_config()`` reports it where the op holds no
   non-empty config of its own.
 
+A *kernel package* provides kernels for the kernel interfaces of an op instead of serving
+the op whole::
+
+    def layer_norm_kernels():
+        from acme_tileops.layer_norm import AcmeLayerNorm
+
+        return {"acme_layer_norm": AcmeLayerNorm}
+
+    register_kernels(op="LayerNormFwdOp", package="acme-cuda", load=layer_norm_kernels)
+
+Each class inherits ``tileops.authoring.Kernel`` and the kernel interface it implements. Its
+module declares the same entry point. ``target="acme-cuda"`` or
+``set_default_target("acme-cuda")`` asks this package first and the default one,
+``nvidia-h200``, for every call it does not serve. With neither, an op runs the default one
+alone, whatever is installed.
+
 Depends on torch only — importing this does not import tilelang.
 
 ``DeviceFacts`` and ``TensorSpec`` are constructed by keyword only, and a field added to
@@ -76,6 +92,7 @@ from tileops.backend._protocol import (
     BuildKernel,
     DeviceFacts,
     KernelResult,
+    LoadKernels,
     ReadDeviceFacts,
     Target,
     TensorSpec,
@@ -84,6 +101,7 @@ from tileops.backend._registry import (
     register_detector,
     register_device_facts,
     register_kernel_builder,
+    register_kernels,
 )
 
 __all__ = [
@@ -93,6 +111,7 @@ __all__ = [
     "BuildKernel",
     "DeviceFacts",
     "KernelResult",
+    "LoadKernels",
     "OpNotAvailableError",
     "OpNotServedError",
     "ReadDeviceFacts",
@@ -104,6 +123,7 @@ __all__ = [
     "register_detector",
     "register_device_facts",
     "register_kernel_builder",
+    "register_kernels",
     "registered_targets",
     "set_default_target",
 ]

@@ -9,14 +9,7 @@ from tests.cuda_graph_contract import CapturedGraph, check_pdl_replay, check_rep
 from tests.ops.gemm_template_helpers import record_specs
 from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops._kernels.gemm import (
-    GEMMINT8W8A8Call,
-    GEMMW4A8Call,
-    GEMMW4A8PrefillKernel,
-    GEMMW4A16Kernel,
-    W4A16RepackKernel,
-)
-from tileops._kernels.gemm.call_spec import GEMMCall, GEMMW4A16Call
+from tileops._kernels.gemm.call_spec import GEMMCall, GEMMINT8W8A8Call, GEMMW4A8Call, GEMMW4A16Call
 from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
 from tileops._kernels.gemm.fp8 import _GEMMFP8Kernel
 from tileops._kernels.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
@@ -29,14 +22,17 @@ from tileops._kernels.gemm.heuristics import (
     int8_pingpong_grid,
 )
 from tileops._kernels.gemm.w4a8_decode import _select_config as select_w4a8_decode_config
+from tileops._kernels.gemm.w4a8_prefill import GEMMW4A8PrefillKernel
 from tileops._kernels.gemm.w4a8_repack import stored_scale_tables
 from tileops._kernels.gemm.w4a16 import (
+    GEMMW4A16Kernel,
     _cross_tile_wgmma,
     _drained_ring,
     _meta_window,
     _pair_reduced,
     _select_config,
 )
+from tileops._kernels.gemm.w4a16_repack import W4A16RepackKernel
 from tileops._utils import calibration_key, device_facts
 from tileops.backend import BUILTIN, OpNotAvailableError
 from tileops.elementwise import SiLUAndMulFwdOp

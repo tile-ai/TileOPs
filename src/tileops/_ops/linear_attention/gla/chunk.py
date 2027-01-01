@@ -3,13 +3,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.linear_attention import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.linear_attention.call_spec import (
     GLAChunkBwdInterface,
-    GLAChunkBwdKernel,
     GLAChunkCall,
     GLAChunkFwdInterface,
-    GLAChunkFwdKernel,
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -46,7 +44,6 @@ class GLAChunkFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"gla_chunk_fwd": GLAChunkFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gla_chunk_fwd": GLAChunkFwdInterface
     }
@@ -112,7 +109,6 @@ class GLAChunkBwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"gla_chunk_bwd": GLAChunkBwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gla_chunk_bwd": GLAChunkBwdInterface
     }

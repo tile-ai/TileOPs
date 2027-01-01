@@ -3,30 +3,6 @@
 from collections.abc import Mapping
 from typing import ClassVar
 
-from tileops._kernels.elementwise import (
-    AbsFwdKernel,
-    AbsIntFwdKernel,
-    CeilFwdKernel,
-    CosFwdKernel,
-    ErfFwdKernel,
-    ExpFwdKernel,
-    Expm1FwdKernel,
-    FloorFwdKernel,
-    IntIdentityFwdKernel,
-    Log1pFwdKernel,
-    LogFwdKernel,
-    NegFwdKernel,
-    NegIntFwdKernel,
-    ReciprocalFwdKernel,
-    RoundDecimalsFwdKernel,
-    RoundFwdKernel,
-    RsqrtFwdKernel,
-    SignFwdKernel,
-    SignIntFwdKernel,
-    SinFwdKernel,
-    SqrtFwdKernel,
-    TruncFwdKernel,
-)
 from tileops._kernels.elementwise.call_spec import (
     ReciprocalFwdInterface,
     RoundCall,
@@ -40,37 +16,25 @@ from tileops.backend import Target
 class ExpFwdOp(UnaryOp):
     """Element-wise exp(x)."""
 
-    kernel_types = {"exp": ExpFwdKernel}
-
 
 class LogFwdOp(UnaryOp):
     """Element-wise log(x)."""
-
-    kernel_types = {"log": LogFwdKernel}
 
 
 class SqrtFwdOp(UnaryOp):
     """Element-wise sqrt(x)."""
 
-    kernel_types = {"sqrt": SqrtFwdKernel}
-
 
 class RsqrtFwdOp(UnaryOp):
     """Element-wise 1/sqrt(x)."""
-
-    kernel_types = {"rsqrt": RsqrtFwdKernel}
 
 
 class AbsFwdOp(UnaryOp):
     """Element-wise |x|."""
 
-    kernel_types = {"abs": AbsFwdKernel, "abs_int": AbsIntFwdKernel}
-
 
 class NegFwdOp(UnaryOp):
     """Element-wise -x."""
-
-    kernel_types = {"neg": NegFwdKernel, "neg_int": NegIntFwdKernel}
 
 
 class ReciprocalFwdOp(UnaryOp):
@@ -81,7 +45,6 @@ class ReciprocalFwdOp(UnaryOp):
     ``torch.reciprocal``'s bit for bit at every input.
     """
 
-    kernel_types = {"reciprocal": ReciprocalFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: ReciprocalFwdInterface
     }
@@ -90,41 +53,26 @@ class ReciprocalFwdOp(UnaryOp):
 class SignFwdOp(UnaryOp):
     """Element-wise sign(x): -1, 0, or +1."""
 
-    kernel_types = {"sign": SignFwdKernel, "sign_int": SignIntFwdKernel}
-
 
 class SinFwdOp(UnaryOp):
     """Element-wise sin(x)."""
-
-    kernel_types = {"sin": SinFwdKernel}
 
 
 class CosFwdOp(UnaryOp):
     """Element-wise cos(x)."""
 
-    kernel_types = {"cos": CosFwdKernel}
-
 
 class FloorFwdOp(UnaryOp):
     """Element-wise floor(x)."""
-
-    kernel_types = {"floor": FloorFwdKernel, "floor_int": IntIdentityFwdKernel}
 
 
 class CeilFwdOp(UnaryOp):
     """Element-wise ceil(x)."""
 
-    kernel_types = {"ceil": CeilFwdKernel, "ceil_int": IntIdentityFwdKernel}
-
 
 class RoundFwdOp(UnaryOp):
     """Element-wise round(x) half to even, to ``decimals`` decimal places, as ``torch.round``."""
 
-    kernel_types = {
-        "round": RoundFwdKernel,
-        "round_int": IntIdentityFwdKernel,
-        "round_decimals": RoundDecimalsFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: RoundFwdInterface}
     _call_type = RoundCall
 
@@ -149,8 +97,6 @@ class RoundFwdOp(UnaryOp):
 class TruncFwdOp(UnaryOp):
     """Element-wise trunc(x)."""
 
-    kernel_types = {"trunc": TruncFwdKernel, "trunc_int": IntIdentityFwdKernel}
-
 
 class ErfFwdOp(UnaryOp):
     """Element-wise erf(x).
@@ -160,16 +106,10 @@ class ErfFwdOp(UnaryOp):
     order below half a float16 ulp at 1.0. float32 keeps `erff`.
     """
 
-    kernel_types = {"erf": ErfFwdKernel}
-
 
 class Log1pFwdOp(UnaryOp):
     """Element-wise log(1 + x)."""
 
-    kernel_types = {"log1p": Log1pFwdKernel}
-
 
 class Expm1FwdOp(UnaryOp):
     """Element-wise exp(x) - 1."""
-
-    kernel_types = {"expm1": Expm1FwdKernel}

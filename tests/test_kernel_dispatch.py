@@ -15,6 +15,7 @@ import torch
 import torch.nn.functional as F
 
 import tileops._ops
+from tests.workload_test_base import add_kernel
 from tileops._kernels.call_spec import _DEVICE_FACTS, CallSpec
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.norm.call_spec import LayerNormCall, LayerNormFwdInterface
@@ -22,7 +23,6 @@ from tileops._ops import op_base
 from tileops._ops.op_base import Op
 from tileops.backend import BUILTIN, DeviceFacts, OpNotAvailableError
 from tileops.backend import _registry as registry
-from tileops.backend._registry import register_kernel_type
 from tileops.norm import LayerNormFwdOp
 from workloads.device import run_device
 
@@ -120,10 +120,11 @@ def test_selection_takes_the_implementation_no_other_is_preferred_over() -> None
     }
 
 
-def test_availability_filters_before_precedence() -> None:
+def test_availability_filters_before_precedence(monkeypatch) -> None:
     """An implementation that cannot run on the call's device takes nothing it is preferred over."""
-    register_kernel_type(
-        "_ScaleOp",
+    add_kernel(
+        monkeypatch,
+        _ScaleOp,
         "meta_positive",
         _implementation(
             "MetaPositive",
@@ -135,9 +136,9 @@ def test_availability_filters_before_precedence() -> None:
     assert _selected(_ScaleOp(), 5) == {5: "positive"}
 
 
-def test_undeclared_overlap_and_an_uncovered_call_are_errors() -> None:
-    register_kernel_type(
-        "_ScaleOp", "also_positive", _implementation("AlsoPositive", lambda c: c.n > 0)
+def test_undeclared_overlap_and_an_uncovered_call_are_errors(monkeypatch) -> None:
+    add_kernel(
+        monkeypatch, _ScaleOp, "also_positive", _implementation("AlsoPositive", lambda c: c.n > 0)
     )
     assert _selected(_ScaleOp(), 5) == {5: "dispatch is ambiguous"}
     with pytest.raises(RuntimeError, match="dispatch is ambiguous"):
@@ -151,11 +152,14 @@ def test_undeclared_overlap_and_an_uncovered_call_are_errors() -> None:
         _NoGeneralOp().key_for("scale", _Call(device=torch.device("cpu"), n=0))
 
 
-def test_an_added_implementation_its_device_cannot_run_leaves_the_call_to_the_original() -> None:
+def test_an_added_implementation_its_device_cannot_run_leaves_the_call_to_the_original(
+    monkeypatch,
+) -> None:
     """A registered implementation built for another architecture is unavailable, so the
     implementation it is preferred over builds the entry."""
-    register_kernel_type(
-        "_ScaleOp",
+    add_kernel(
+        monkeypatch,
+        _ScaleOp,
         "sm90_positive",
         _implementation(
             "Sm90Positive",
@@ -229,8 +233,10 @@ class _ScalingOnly(_Scaling):
         ),
     ],
 )
-def test_a_registered_implementation_implements_its_interface(kernel_type, match) -> None:
-    register_kernel_type("_ScaleOp", "added", kernel_type)
+def test_a_registered_implementation_implements_its_interface(
+    monkeypatch, kernel_type, match
+) -> None:
+    add_kernel(monkeypatch, _ScaleOp, "added", kernel_type)
     with pytest.raises(TypeError, match=match):
         _ScaleOp()
 
@@ -293,13 +299,12 @@ def test_an_implementation_takes_the_interface_keyword_only_argument_by_name(
             },
             "cycle",
         ),
-        ({"positive": _implementation("Clash")}, "reuse keys it has"),
         ({"loose": _NotScaling}, "implement none of its kernel interfaces"),
     ],
 )
-def test_installation_refuses_a_malformed_registration(added, match) -> None:
+def test_installation_refuses_a_malformed_registration(monkeypatch, added, match) -> None:
     for key, cls in added.items():
-        register_kernel_type("_ScaleOp", key, cls)
+        add_kernel(monkeypatch, _ScaleOp, key, cls)
     with pytest.raises(ValueError, match=match):
         _ScaleOp()
 
@@ -346,15 +351,16 @@ def test_a_record_names_the_fields_off_their_default() -> None:
     )
 
 
-def test_an_installed_implementation_set_cannot_change() -> None:
+def test_an_installed_implementation_set_cannot_change(monkeypatch) -> None:
     """The installed set is read-only. A later registration reaches an instance when it
     installs again, which drops the entries built from the previous set."""
     op = _ScaleOp()
     op.entry(5)
     with pytest.raises(TypeError):
-        op._installed_kernel_types["positive"] = _NEGATIVE
-    register_kernel_type(
-        "_ScaleOp",
+        op._layers[0].kernel_types["positive"] = _NEGATIVE
+    add_kernel(
+        monkeypatch,
+        _ScaleOp,
         "later",
         _implementation("Later", lambda c: c.n > 0, preferred_over=frozenset({"positive"})),
     )
@@ -510,28 +516,19 @@ def _layer_norm(op, n: int):
 
 
 @pytest.mark.in_tree_kernels
-def test_an_added_implementation_needs_only_the_published_contract() -> None:
+def test_an_added_implementation_needs_only_the_published_contract(monkeypatch) -> None:
     class _EveryRowTorchLayerNorm(_TorchLayerNorm):
         preferred_over = frozenset(LayerNormFwdOp.kernel_types)
 
-    register_kernel_type("LayerNormFwdOp", "torch_layer_norm", _EveryRowTorchLayerNorm)
+    add_kernel(monkeypatch, LayerNormFwdOp, "torch_layer_norm", _EveryRowTorchLayerNorm)
     op = LayerNormFwdOp((256,), target=BUILTIN)
     assert _layer_norm(op, 256) == ["_EveryRowTorchLayerNorm"]
 
 
 @pytest.mark.in_tree_kernels
-def test_register_kernel_type_takes_its_parameters_by_name() -> None:
-    register_kernel_type(
-        op="LayerNormFwdOp", key="torch_short_rows", kernel_type=_NarrowTorchLayerNorm
-    )
-    op = LayerNormFwdOp((256,), target=BUILTIN)
-    assert op._installed_kernel_types["torch_short_rows"] is _NarrowTorchLayerNorm
-
-
-@pytest.mark.in_tree_kernels
 @pytest.mark.cuda_only("cuda-kernel")
-def test_an_added_implementation_serves_its_calls_and_the_in_tree_one_the_rest() -> None:
-    register_kernel_type("LayerNormFwdOp", "torch_short_rows", _NarrowTorchLayerNorm)
+def test_an_added_implementation_serves_its_calls_and_the_in_tree_one_the_rest(monkeypatch) -> None:
+    add_kernel(monkeypatch, LayerNormFwdOp, "torch_short_rows", _NarrowTorchLayerNorm)
     assert _layer_norm(LayerNormFwdOp((256,), target=BUILTIN), 256) == ["_NarrowTorchLayerNorm"]
     wide = _layer_norm(LayerNormFwdOp((1024,), target=BUILTIN), 1024)
     assert len(wide) == 1 and wide != ["_NarrowTorchLayerNorm"]

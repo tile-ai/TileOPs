@@ -15,23 +15,13 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.call_spec import CallSpec
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.reduction.call_spec import (
     ProdFwdInterface,
     ReduceCall,
     ReduceFwdInterface,
     VarianceFwdInterface,
     VarMeanFwdInterface,
-)
-from tileops._kernels.reduction.reduce import (
-    ReduceEdgeKernel,
-    ReduceFoldKernel,
-    ReduceKernel,
-    ReduceLeadingKernel,
-    ReduceMiddleMeanKernel,
-    ReduceProdKernel,
-    WelfordEdgeKernel,
-    WelfordReduceKernel,
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -68,7 +58,7 @@ def reduce_axes(dim: Dim, rank: int, empty: str) -> "tuple[int, ...]":
 class _ReduceOpBase(Op):
     """Shared call flow of the reductions (simple, Welford, argreduce, logical, vector norm).
 
-    A subclass declares ``_op_kind``, ``kernel_types``, ``interfaces`` and the empty-``dim``
+    A subclass declares ``_op_kind``, ``interfaces`` and the empty-``dim``
     mode of its manifest output shape, and overrides the hooks below where it differs.
 
     - ``_call(x, axes, n)``: the call spec the ``reduce`` interface takes.
@@ -163,12 +153,6 @@ class _ReduceOpBase(Op):
 class ReduceCallOp(_ReduceOpBase):
     """A reduction over a `ReduceCall`: sum, mean, amax or amin unless a subclass says otherwise."""
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "reduce_fold": ReduceFoldKernel,
-        "reduce": ReduceKernel,
-        "reduce_leading": ReduceLeadingKernel,
-        "reduce_edge": ReduceEdgeKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"reduce": ReduceFwdInterface}
 
     def _call_kwargs(self, n: int) -> tuple:
@@ -223,10 +207,6 @@ class MeanFwdOp(_CastReduceOp):
 
     _op_kind = "mean"
     _identity = math.nan
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        **ReduceCallOp.kernel_types,
-        "reduce_middle_mean": ReduceMiddleMeanKernel,
-    }
 
 
 class AminFwdOp(ReduceCallOp):
@@ -246,11 +226,6 @@ class ProdFwdOp(_CastReduceOp):
 
     _op_kind = "prod"
     _identity = 1
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "reduce_fold": ReduceFoldKernel,
-        "reduce_prod": ReduceProdKernel,
-        "reduce_leading": ReduceLeadingKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"reduce": ProdFwdInterface}
 
     def __init__(
@@ -278,10 +253,6 @@ class _WelfordReduceOp(ReduceCallOp):
     """Base for the variance family: ``op(dim=None, *, correction=1, keepdim=False)``."""
 
     _identity = math.nan
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "reduce_welford": WelfordReduceKernel,
-        "reduce_welford_edge": WelfordEdgeKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"reduce": VarianceFwdInterface}
 
     def __init__(

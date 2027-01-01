@@ -8,16 +8,13 @@ from typing import ClassVar
 import torch
 from torch import Tensor
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.moe import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.moe.call_spec import (
     IndexedExpertCall,
     IndexedExpertDownFP8FwdInterface,
-    IndexedExpertDownFP8Kernel,
     IndexedExpertFP8Call,
     IndexedExpertGateUpFP8FwdInterface,
-    IndexedExpertGateUpFP8Kernel,
     IndexedWeightedReduceFwdInterface,
-    IndexedWeightedReduceKernel,
 )
 from tileops._ops.moe.routed_expert.indexed_routed_expert import IndexedExpertMLPFwdOp
 from tileops._ops.op_base import Op
@@ -44,9 +41,6 @@ class IndexedExpertGateUpFP8FwdOp(Op):
 
     contraction_dtype_from = "w_gate_up"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "expert_gate_up_fp8": IndexedExpertGateUpFP8Kernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "expert_gate_up_fp8": IndexedExpertGateUpFP8FwdInterface
     }
@@ -123,10 +117,6 @@ class IndexedExpertDownFP8FwdOp(Op):
 
     contraction_dtype_from = "w_down"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "expert_down_fp8": IndexedExpertDownFP8Kernel,
-        "weighted_reduce": IndexedWeightedReduceKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "expert_down_fp8": IndexedExpertDownFP8FwdInterface,
         "weighted_reduce": IndexedWeightedReduceFwdInterface,

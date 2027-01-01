@@ -9,13 +9,12 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.indexing import (
+from tileops._kernels.indexing.call_spec import (
     MaskedScatterCall,
     MaskedScatterFwdInterface,
-    MaskedScatterKernel,
     mask_runs,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 
 __all__ = ["MaskedScatterFwdOp"]
@@ -32,7 +31,6 @@ class MaskedScatterFwdOp(Op):
     mask has true positions; the op does not count them.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"masked_scatter": MaskedScatterKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "masked_scatter": MaskedScatterFwdInterface
     }

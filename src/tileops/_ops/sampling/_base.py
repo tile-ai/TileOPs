@@ -2,7 +2,7 @@
 
 import torch
 
-from tileops._kernels.sampling import SamplingCall
+from tileops._kernels.sampling.call_spec import SamplingCall
 from tileops._ops.op_base import Op
 
 

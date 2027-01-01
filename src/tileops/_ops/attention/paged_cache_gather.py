@@ -10,12 +10,7 @@ from tileops._kernels.attention.call_spec import (
     PagedKVCacheGatherCall,
     PagedKVCacheGatherFwdInterface,
 )
-from tileops._kernels.attention.paged_cache_gather import (
-    PagedKVCacheGatherKernel,
-    PagedKVCacheGatherRowsKernel,
-    PagedKVCacheGatherShortKernel,
-)
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -34,11 +29,6 @@ class PagedKVCacheGatherFwdOp(Op):
     call.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "paged_cache_gather_kernel": PagedKVCacheGatherKernel,
-        "paged_cache_gather_rows_kernel": PagedKVCacheGatherRowsKernel,
-        "paged_cache_gather_short_kernel": PagedKVCacheGatherShortKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "paged_cache_gather": PagedKVCacheGatherFwdInterface
     }

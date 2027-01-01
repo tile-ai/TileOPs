@@ -3,19 +3,6 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention import (
-    MLADecodeMMAKernel,
-    MLADecodeSeesawKernel,
-    MLADecodeWSKernel,
-    MLADenseBwdKernel,
-    MLADenseBwdWSKernel,
-    MLAPagedFwdKernel,
-    MLAPagedSeesawKernel,
-    MLAVarlenBwdKernel,
-    MLAVarlenBwdWSKernel,
-    MLAVarlenPrefillFwdKernel,
-    MLAVarlenPrefillWSFwdKernel,
-)
 from tileops._kernels.attention.call_spec import (
     MLABwdCall,
     MLADecodeCall,
@@ -27,7 +14,7 @@ from tileops._kernels.attention.call_spec import (
     MLAVarlenCall,
     MLAVarlenFwdInterface,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -49,11 +36,6 @@ class MLADenseDecodeFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "mla_decode_kernel": MLADecodeWSKernel,
-        "mla_decode_mma_kernel": MLADecodeMMAKernel,
-        "mla_decode_seesaw_kernel": MLADecodeSeesawKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "mla_decode_kernel": MLADecodeFwdInterface
     }
@@ -105,10 +87,6 @@ class MLAPagedFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "mla_paged": MLAPagedFwdKernel,
-        "mla_paged_seesaw": MLAPagedSeesawKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"mla_paged": MLAPagedFwdInterface}
 
     def __init__(
@@ -195,10 +173,6 @@ class MLAVarlenFwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "mla_varlen_fwd": MLAVarlenPrefillFwdKernel,
-        "mla_varlen_fwd_ws": MLAVarlenPrefillWSFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "mla_varlen_fwd": MLAVarlenFwdInterface
     }
@@ -287,10 +261,6 @@ class MLADenseBwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "mla_dense_bwd": MLADenseBwdKernel,
-        "mla_dense_bwd_ws": MLADenseBwdWSKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "mla_dense_bwd": MLADenseBwdInterface
     }
@@ -381,10 +351,6 @@ class MLAVarlenBwdOp(Op):
 
     contraction_dtype_from = "q"
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "mla_varlen_bwd": MLAVarlenBwdKernel,
-        "mla_varlen_bwd_ws": MLAVarlenBwdWSKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "mla_varlen_bwd": MLAVarlenBwdInterface
     }

@@ -11,30 +11,15 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.convolution import (
+from tileops._kernels.convolution.call_spec import (
     Conv1dCall,
-    Conv1dDirectKernel,
     Conv1dFwdInterface,
-    Conv1dKernel,
-    Conv1dPointwiseKernel,
-    Conv1dUnitStrideKernel,
-    Conv2d1x1Kernel,
     Conv2dCall,
     Conv2dFwdInterface,
-    Conv2dKernel,
-    Conv2dSymmetricKernel,
     Conv3dCall,
     Conv3dFwdInterface,
-    Conv3dKernel,
-    Conv3dNdhwcKernel,
-    DepthwiseConv1dKernel,
-    DepthwiseConv2dKernel,
-    DepthwiseConv2dWarpKernel,
-    GroupConv1dKernel,
-    GroupConv2dKernel,
-    GroupConv3dKernel,
 )
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops._spatial import per_axis_values
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -109,14 +94,6 @@ class Conv1dFwdOp(_ConvFwdOp):
     Float32 operands multiply in TF32, as cuDNN does by default.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "conv1d_pointwise": Conv1dPointwiseKernel,
-        "conv1d_direct": Conv1dDirectKernel,
-        "conv1d": Conv1dKernel,
-        "conv1d_unit_stride": Conv1dUnitStrideKernel,
-        "depthwise_conv1d": DepthwiseConv1dKernel,
-        "group_conv1d": GroupConv1dKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"conv1d": Conv1dFwdInterface}
 
     def forward(
@@ -175,14 +152,6 @@ class Conv2dFwdOp(_ConvFwdOp):
     Float32 operands multiply in TF32, as cuDNN does by default.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "conv2d_1x1": Conv2d1x1Kernel,
-        "conv2d_symmetric": Conv2dSymmetricKernel,
-        "conv2d": Conv2dKernel,
-        "depthwise_conv2d": DepthwiseConv2dKernel,
-        "depthwise_conv2d_warp": DepthwiseConv2dWarpKernel,
-        "group_conv2d": GroupConv2dKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"conv2d": Conv2dFwdInterface}
 
     def forward(
@@ -242,11 +211,6 @@ class Conv3dFwdOp(_ConvFwdOp):
     Float32 operands multiply in TF32, as cuDNN does by default.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "conv3d": Conv3dKernel,
-        "conv3d_ndhwc": Conv3dNdhwcKernel,
-        "group_conv3d": GroupConv3dKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"conv3d": Conv3dFwdInterface}
 
     def forward(

@@ -3,6 +3,8 @@ name: Nightly
 permissions: read-all
 
 on:
+  # A run on a branch measures without publishing. It holds the bench runner for hours, so
+  # dispatch one only where it ends before main's run is due.
   workflow_dispatch:
 
 concurrency:
@@ -16,7 +18,9 @@ concurrency:
 # ---------------------------------------------------------------------------
 
 env:
-  TILELANG_CACHE_DIR: /ci-cache/tilelang
+  # A branch reads main's tuning results and writes its own: a result's key does not cover the
+  # helpers a kernel calls.
+  TILELANG_CACHE_DIR: ${{ github.ref == 'refs/heads/main' && '/ci-cache/tilelang' || '/tmp/tilelang:/ci-cache/tilelang' }}
   TRITON_CACHE_DIR: /ci-cache/triton
   TORCHINDUCTOR_CACHE_DIR: /ci-cache/torchinductor
   PIP_CACHE_DIR: /ci-cache/pip
@@ -24,7 +28,7 @@ env:
 
 jobs:
   validate-refs:
-    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' }}
     timeout-minutes: 15
     runs-on: [self-hosted, tile-ops, shared]
     steps:
@@ -45,7 +49,7 @@ jobs:
   # Off-CUDA suite on a PrivateUse1 test backend; needs no GPU. Step env replaces the
   # self-hosted /ci-cache paths.
   off-cuda-suite:
-    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' }}
     timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
@@ -102,7 +106,7 @@ jobs:
   # cache, run scripts/warmup_kernel_cache.py manually.
   # =========================================================================
   benchmark:
-    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' }}
     # Ten-hour safety ceiling, plus time to retain reports and artifacts.
     timeout-minutes: 620
     runs-on: [self-hosted, tile-ops, bench]
@@ -255,7 +259,7 @@ jobs:
   # regression / environment-drift net.
   # =========================================================================
   op-test:
-    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' }}
     timeout-minutes: 180
     runs-on: [self-hosted, tile-ops, shared]
     steps:
@@ -313,7 +317,7 @@ jobs:
         shell: bash
 
   model-test:
-    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' }}
     timeout-minutes: 90
     runs-on: [self-hosted, tile-ops, shared]
     steps:
@@ -361,7 +365,7 @@ jobs:
   # in a job of its own so it can be re-run without the benchmark
   # =========================================================================
   model-throughput:
-    if: ${{ !cancelled() && github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && github.repository == 'tile-ai/TileOPs' }}
     needs: [benchmark]
     continue-on-error: true
     timeout-minutes: 60
@@ -409,7 +413,7 @@ jobs:
   # throughput results
   # =========================================================================
   nightly-report:
-    if: ${{ always() && github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && github.repository == 'tile-ai/TileOPs' }}
     needs: [benchmark, op-test, model-test, model-throughput]
     timeout-minutes: 30
     runs-on: [self-hosted, tile-ops, shared]
@@ -754,7 +758,7 @@ jobs:
   # Phase 3 — Packaging and smoke test
   # =========================================================================
   packaging:
-    if: ${{ always() && github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && github.repository == 'tile-ai/TileOPs' }}
     needs: [op-test]
     runs-on: [self-hosted, tile-ops, shared]
     steps:

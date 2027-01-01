@@ -6,13 +6,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.reduction.call_spec import VectorNormFwdInterface
-from tileops._kernels.reduction.reduce import ReduceFoldKernel
-from tileops._kernels.reduction.vector_norm import (
-    VectorNormEdgeKernel,
-    VectorNormKernel,
-)
 from tileops._ops.reduction.reduce import ReduceCallOp
 from tileops.backend import Target
 
@@ -28,11 +23,6 @@ class VectorNormFwdOp(ReduceCallOp):
     """
 
     _ORD_KINDS = {1: "l1", 2: "l2", inf: "inf"}
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "vector_norm_fold": ReduceFoldKernel,
-        "vector_norm": VectorNormKernel,
-        "vector_norm_edge": VectorNormEdgeKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"reduce": VectorNormFwdInterface}
 
     def __init__(

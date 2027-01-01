@@ -5,8 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.sampling import MinPMaskFwdInterface, MinPMaskFwdKernel
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.sampling.call_spec import MinPMaskFwdInterface
 from tileops._ops.sampling._base import _RowSamplingOp
 
 __all__ = ["MinPMaskFwdOp"]
@@ -26,7 +26,6 @@ class MinPMaskFwdOp(_RowSamplingOp):
     ``torch.amax`` and ``<`` leave it.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"min_p_mask_fwd": MinPMaskFwdKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "min_p_mask_fwd": MinPMaskFwdInterface
     }

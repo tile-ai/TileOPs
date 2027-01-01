@@ -14,6 +14,8 @@ for var in "${required_vars[@]}"; do
     exit 1
   fi
 
+  # TileLang writes to the first of several cache roots.
+  val="${val%%:*}"
   mkdir -p "${val}"
   if [[ ! -w "${val}" ]]; then
     echo "::error::${val} (from ${var}) is not writable by the nightly runner"

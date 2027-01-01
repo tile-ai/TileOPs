@@ -2,7 +2,7 @@
 
 import torch
 
-from tileops._kernels.quantization import QuantizeCall
+from tileops._kernels.quantization.call_spec import QuantizeCall
 from tileops._ops.op_base import Op
 
 

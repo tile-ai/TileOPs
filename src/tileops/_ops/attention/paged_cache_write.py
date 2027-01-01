@@ -13,8 +13,7 @@ from tileops._kernels.attention.call_spec import (
     PagedKVCacheWriteCall,
     PagedKVCacheWriteFwdInterface,
 )
-from tileops._kernels.attention.paged_cache_write import PagedKVCacheWriteKernel
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 
 __all__ = ["PagedKVCacheWriteFwdOp"]
@@ -34,9 +33,6 @@ class PagedKVCacheWriteFwdOp(Op):
     with the same sign.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "paged_cache_write_kernel": PagedKVCacheWriteKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "paged_cache_write": PagedKVCacheWriteFwdInterface
     }

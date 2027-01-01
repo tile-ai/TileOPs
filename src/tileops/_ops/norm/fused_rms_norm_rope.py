@@ -6,8 +6,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm import FusedRMSNormRoPEKernel
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.norm.call_spec import FusedRMSNormRoPECall, FusedRMSNormRoPEFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -34,9 +33,6 @@ class FusedRMSNormRoPEFwdOp(Op):
     quantization, a row holding an infinity or a NaN has no defined result.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "fused_rms_norm_rope": FusedRMSNormRoPEKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "fused_rms_norm_rope": FusedRMSNormRoPEFwdInterface
     }

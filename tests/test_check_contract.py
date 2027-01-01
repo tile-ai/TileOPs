@@ -422,7 +422,7 @@ def test_check_refuses_a_kernel_in_place_of_the_op_path():
     import types
 
     from tests.workload_test_base import check
-    from tileops._kernels.elementwise import ReLUFwdKernel
+    from tileops._kernels.elementwise.activations import ReLUFwdKernel
     from tileops._ops.elementwise import ReLUFwdOp
 
     def reference(x):

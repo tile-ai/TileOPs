@@ -8,13 +8,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: serving
+  # By branch: a queued run replaces the one pending in its group.
+  group: serving-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   serve:
     name: serve (${{ matrix.target }})
-    if: ${{ github.repository == 'tile-ai/TileOPs' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.repository == 'tile-ai/TileOPs' }}
     strategy:
       fail-fast: false
       matrix:

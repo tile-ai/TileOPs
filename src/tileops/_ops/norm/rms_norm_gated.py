@@ -10,8 +10,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm import RMSNormGatedKernel
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.norm.call_spec import RMSNormGatedCall, RMSNormGatedFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
@@ -48,7 +47,6 @@ class RMSNormGatedFwdOp(Op):
     """
 
     launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {"rms_norm_gated": RMSNormGatedKernel}
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "rms_norm_gated": RMSNormGatedFwdInterface
     }

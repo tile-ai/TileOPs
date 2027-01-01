@@ -4,16 +4,8 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.linear_attention import (
-    GDNCall,
-    GDNChunkPrefillFwdKernel,
-    GDNColumnDecodeKernel,
-    GDNDenseDecodeFwdKernel,
-    GDNDensePrefillFwdKernel,
-    GDNFwdInterface,
-    GDNSplitPrefillFwdKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.linear_attention.call_spec import GDNCall, GDNFwdInterface
 from tileops._ops.linear_attention._delta_rule import _GatedDeltaRuleFwdOp
 from tileops.backend import Target
 
@@ -44,13 +36,6 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
     undefined. Other calls need an external target implementation.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gdn_dense_decode": GDNDenseDecodeFwdKernel,
-        "gdn_column_decode": GDNColumnDecodeKernel,
-        "gdn_dense_prefill": GDNDensePrefillFwdKernel,
-        "gdn_chunk_prefill": GDNChunkPrefillFwdKernel,
-        "gdn_split_prefill": GDNSplitPrefillFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"gdn": GDNFwdInterface}
 
     def __init__(

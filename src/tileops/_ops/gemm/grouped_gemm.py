@@ -3,13 +3,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.gemm.grouped import (
-    GroupedGEMMCall,
-    GroupedGEMMFwdInterface,
-    GroupedGEMMKernel,
-    GroupedGEMMPersistentKernel,
-)
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.gemm.grouped.call_spec import GroupedGEMMCall, GroupedGEMMFwdInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -37,12 +32,6 @@ class GroupedGEMMFwdOp(Op):
 
     contraction_dtype_from = "T"
 
-    # The SM90 template serves every layout whose extents TMA can address; the
-    # general kernel takes what it refuses.
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "grouped_gemm": GroupedGEMMKernel,
-        "grouped_gemm_persistent": GroupedGEMMPersistentKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "grouped_gemm": GroupedGEMMFwdInterface
     }

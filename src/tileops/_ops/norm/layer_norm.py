@@ -6,8 +6,7 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm import LayerNormHeldKernel, LayerNormKernel, LayerNormWarpRowKernel
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.norm.call_spec import LayerNormFwdInterface
 from tileops._ops.norm._base import _LayerNormFamilyOp
 from tileops.backend import Target
@@ -32,11 +31,6 @@ class LayerNormFwdOp(_LayerNormFamilyOp):
         ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "layer_norm": LayerNormKernel,
-        "layer_norm_held": LayerNormHeldKernel,
-        "layer_norm_warp_row": LayerNormWarpRowKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "layer_norm": LayerNormFwdInterface
     }

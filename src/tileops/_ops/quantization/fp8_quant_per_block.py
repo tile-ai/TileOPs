@@ -5,12 +5,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.quantization import (
-    FP8QuantPerBlockFwdInterface,
-    FP8QuantPerBlockFwdKernel,
-    FP8QuantPerBlockUnalignedFwdKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.quantization.call_spec import FP8QuantPerBlockFwdInterface
 from tileops._ops.quantization._base import _QuantizeOp
 
 __all__ = ["FP8QuantPerBlockFwdOp"]
@@ -29,10 +25,6 @@ class FP8QuantPerBlockFwdOp(_QuantizeOp):
     or a NaN and a tile whose scale is subnormal or rounds to zero included.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "fp8_quant_per_block_fwd": FP8QuantPerBlockFwdKernel,
-        "fp8_quant_per_block_unaligned_fwd": FP8QuantPerBlockUnalignedFwdKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "fp8_quant_per_block_fwd": FP8QuantPerBlockFwdInterface
     }

@@ -145,39 +145,15 @@ def _ops_verified(
 
 
 def _kernel_count() -> int | None:
-    """Concrete ``Kernel`` classes in the ``__all__`` of the subpackages of
-    ``tileops._kernels`` and the modules directly under it, or None when they will not
-    import."""
+    """Kernel classes the ops of the manifest dispatch to, or None when they will not import."""
     try:
-        import importlib
-        import inspect
-        import pkgutil
+        import tileops
 
-        import tileops._kernels as kernels_pkg
-        from tileops._kernels.kernel_base import Kernel
-
-        def exported(module) -> set:
-            names = getattr(module, "__all__", ())
-            return {
-                attribute
-                for attribute in (getattr(module, name, None) for name in names)
-                if inspect.isclass(attribute)
-                and issubclass(attribute, Kernel)
-                and not inspect.isabstract(attribute)
-            }
-
-        # A module inside a subpackage is private; its own ``__all__`` is not an export.
-        found = set()
-        for module in pkgutil.walk_packages(kernels_pkg.__path__, prefix="tileops._kernels."):
-            if not module.ispkg and module.name.count(".") > 2:
-                continue
-            try:
-                found |= exported(importlib.import_module(module.name))
-            except Exception:
-                continue
+        families = [getattr(tileops, family) for family in tileops._FAMILIES]
+        ops = [getattr(family, name) for family in families for name in family.__all__]
+        return len({k for op in ops for k in getattr(op, "kernel_types", {}).values()})
     except Exception:
         return None
-    return len(found)
 
 
 def _load_manifest() -> dict | None:

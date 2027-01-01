@@ -7,29 +7,13 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._kernels.reduction.call_spec import (
     LogSumExpCall,
     LogSumExpFwdInterface,
     SoftmaxCall,
     SoftmaxFwdInterface,
 )
-from tileops._kernels.reduction.logsumexp import (
-    LogSumExpEdgeSplitKernel,
-    LogSumExpKernel,
-    LogSumExpSplitKernel,
-    LogSumExpStreamingKernel,
-)
-from tileops._kernels.reduction.softmax import (
-    SoftmaxKernel,
-    SoftmaxSplitKernel,
-    SoftmaxStreamingKernel,
-)
-from tileops._kernels.reduction.softmax_on_chip import (
-    SoftmaxClusterSplitKernel,
-    SoftmaxOnChipKernel,
-)
-from tileops._kernels.reduction.softmax_warp_rows import SoftmaxWarpRowsKernel
 from tileops._ops.op_base import Op
 from tileops._ops.reduction.reduce import _ReduceOpBase
 from tileops.backend import Target
@@ -45,14 +29,6 @@ class _SoftmaxBaseOp(Op):
     to ``dtype`` first when one is passed, as torch does.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "softmax_split": SoftmaxSplitKernel,
-        "softmax_cluster_split": SoftmaxClusterSplitKernel,
-        "softmax_streaming": SoftmaxStreamingKernel,
-        "softmax_on_chip": SoftmaxOnChipKernel,
-        "softmax_warp_rows": SoftmaxWarpRowsKernel,
-        "softmax_fwd": SoftmaxKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"softmax": SoftmaxFwdInterface}
     _op_kind: ClassVar[str]
 
@@ -148,12 +124,6 @@ class LogSoftmaxFwdOp(_SoftmaxBaseOp):
 class LogSumExpFwdOp(_ReduceOpBase):
     """LogSumExp over ``dim``, following ``torch.logsumexp``; an empty reduction is ``-inf``."""
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "logsumexp_edge_split": LogSumExpEdgeSplitKernel,
-        "logsumexp_streaming": LogSumExpStreamingKernel,
-        "logsumexp_split": LogSumExpSplitKernel,
-        "logsumexp_fwd": LogSumExpKernel,
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"reduce": LogSumExpFwdInterface}
     _op_kind = "logsumexp"
     _empty = "reject"

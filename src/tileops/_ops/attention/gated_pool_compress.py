@@ -7,8 +7,7 @@ from tileops._kernels.attention.call_spec import (
     GatedPoolCompressCall,
     GatedPoolCompressFwdInterface,
 )
-from tileops._kernels.attention.gated_pool_compress import GatedPoolCompressKernel
-from tileops._kernels.kernel_base import Kernel, KernelInterface
+from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -44,9 +43,6 @@ class GatedPoolCompressFwdOp(Op):
     passes ``validate_inputs=True``, which checks both on the CPU on every call.
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "gated_pool_compress": GatedPoolCompressKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "gated_pool_compress": GatedPoolCompressFwdInterface
     }

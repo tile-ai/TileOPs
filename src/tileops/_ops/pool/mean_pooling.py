@@ -3,12 +3,8 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.pool import (
-    MeanPoolingCall,
-    MeanPoolingFwdInterface,
-    MeanPoolingFwdKernel,
-)
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._kernels.pool.call_spec import MeanPoolingCall, MeanPoolingFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 
@@ -47,9 +43,6 @@ class MeanPoolingFwdOp(Op):
         ```
     """
 
-    kernel_types: ClassVar[Mapping[str, type[Kernel]]] = {
-        "mean_pooling_fwd_kernel": MeanPoolingFwdKernel
-    }
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "mean_pooling": MeanPoolingFwdInterface
     }

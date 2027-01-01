@@ -6,7 +6,7 @@ import torch
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import check
-from tileops._kernels.attention import (
+from tileops._kernels.attention.paged_cache_gather import (
     PagedKVCacheGatherKernel,
     PagedKVCacheGatherRowsKernel,
     PagedKVCacheGatherShortKernel,

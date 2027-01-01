@@ -20,7 +20,10 @@ __all__ = [
 
 # torch's ``amax / 127`` multiplies by this float32 reciprocal, since the divisor is a CPU
 # scalar; a kernel's scale is that product so that ``q`` divides by the reference's scale.
-INV_QMAX = float(torch.tensor(1.0, dtype=torch.float32) / torch.tensor(127.0))
+INV_QMAX = float(
+    torch.tensor(1.0, dtype=torch.float32, device="cpu")
+    / torch.tensor(127.0, dtype=torch.float32, device="cpu")
+)
 # ``quantize`` is correctly rounded while its residual stays normal, which holds for a scale
 # of at least 2**-100. A scale below SMALL_SCALE is multiplied, with every element it
 # divides, by SCALE_UP first, which is exact and lifts any nonzero float32 scale to at
