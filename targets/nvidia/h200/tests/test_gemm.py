@@ -1154,7 +1154,9 @@ def test_gemm_fp8_graphs_of_two_ms_replay_one_program(
         pytest.param(
             128, 8, 2048, (1300, 300, 513, 700), 1, marks=pytest.mark.smoke, id="one-wave"
         ),
-        pytest.param(512, 8, 1024, (1200, 700, 1024), 1, marks=pytest.mark.full, id="two-wave"),
+        pytest.param(
+            512, -8, 1024, (1200, 200, 700, 1024), 1, marks=pytest.mark.full, id="two-wave"
+        ),
         pytest.param(128, 8, 1024, (300, 600, 384, 513), 2, marks=pytest.mark.full, id="short-k"),
         pytest.param(0, 2048, 4096, (600, 640, 700), 2, marks=pytest.mark.full, id="one-round"),
     ],
@@ -1168,9 +1170,9 @@ def test_gemm_fp8_wave_kernel_builds_a_program_per_schedule(
     programs: int,
 ) -> None:
     """The Ms of one fitted schedule run one program, in any order, and each M's result is its
-    own, over last groups of two to five row tiles and last rows that end inside a tile. A
+    own, over last groups of one to five row tiles and last rows that end inside a tile. A
     short contraction and a grid of one round build one program per number of row tiles. N is
-    ``per_sm`` columns an SM and ``extra`` more, so the schedules hold on any SM count."""
+    ``per_sm`` columns an SM plus ``extra``, so the schedules hold on any SM count."""
     n = per_sm * device_facts(torch.device(run_device()).index).sm_count + extra
     built = _counting_fp8_programs(monkeypatch, GEMMFP8Block128WaveFwdKernel, "_compile")
     _check_programs(built, n, k, ms, "block128x128", programs)
