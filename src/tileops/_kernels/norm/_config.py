@@ -171,6 +171,10 @@ def group_lanes(group: int, itemsize: int) -> tuple[int, int, int]:
     lanes = min(1 << (-(-accesses // 2) - 1).bit_length(), WARP_LANES)
     while -(-accesses // lanes) > 4 and lanes < 1024:
         lanes *= 2
+    # Where the accesses leave some lanes idle in the last step and accesses of half the width
+    # fill every lane alike, the narrower ones are faster.
+    if vec > 1 and accesses % lanes and 2 * accesses % lanes == 0:
+        vec, accesses = vec // 2, 2 * accesses
     return vec, lanes, -(-accesses // lanes)
 
 

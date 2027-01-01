@@ -62,7 +62,7 @@ _FEATURES = (
 
 # One case per path through RMSNormGatedKernel's mapping of a group onto lanes.
 _PATHS = (
-    # 640 accesses over 256 lanes, the last lanes holding two, summed across eight warps.
+    # 1280 accesses of 4 elements, five on each of 256 lanes, summed across eight warps.
     _case(
         [3],
         5120,
@@ -86,13 +86,13 @@ _PATHS = (
         "rows-past-int32",
         some=(),
     ),
-    # Five groups of 12 accesses on 8 lanes of two: a lane past its group's end would read
+    # Five groups of 13 accesses on 8 lanes of two: a lane past its group's end would read
     # and store the next group's columns of the same row if its slots were not masked.
-    _case([3], 480, _BF16, _FULL, "groups-with-empty-slots", group_size=96),
+    _case([3], 520, _BF16, _FULL, "groups-with-empty-slots", group_size=104),
     # 100 is no multiple of 8: 4-element accesses, 25 on 16 lanes of two, seven slots empty.
     _case([5], 100, _BF16, _FULL, "vec-4"),
-    # 6 elements: 2-element accesses.
-    _case([5], 6, _BF16, _FULL, "vec-2"),
+    # 10 elements: 2-element accesses, five on 4 lanes of two.
+    _case([5], 10, _BF16, _FULL, "vec-2"),
     # 7 elements: 1-element accesses.
     _case([5], 7, {"T": "float16", "W": "float16", "Z": "float16"}, _FULL, "vec-1"),
 )
