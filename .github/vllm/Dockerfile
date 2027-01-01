@@ -38,7 +38,9 @@ ARG TILEOPS_REF=main
 RUN git clone "${TILEOPS_REPO}" /workspace/TileOPs \
     && git -C /workspace/TileOPs checkout "${TILEOPS_REF}"
 WORKDIR /workspace/TileOPs
-RUN uv pip install "vllm==${VLLM_VERSION}" -e . -e ./targets/nvidia/h200 --group pyproject.toml:dev
+# setuptools-scm: CI installs TileOPs without build isolation.
+RUN uv pip install "vllm==${VLLM_VERSION}" setuptools-scm -e . -e ./targets/nvidia/h200 \
+        --group pyproject.toml:dev
 # Autotuning times kernels through CUPTI. --no-deps keeps torch's cuda-bindings pin.
 RUN uv pip install --no-deps cupti-python==13.2.0
 RUN python - <<'EOF'
