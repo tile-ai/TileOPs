@@ -10,7 +10,6 @@ For a row ``x``, its gate row ``z`` and a group of ``G`` columns of the row::
 arithmetic is float32 and ``y`` rounds once to the dtype of ``x``.
 """
 
-import math
 import operator
 
 import tilelang
@@ -19,8 +18,9 @@ import torch
 
 from tileops._csrc import csrc_include
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.constants import LOG2E, WARP_LANES
 from tileops._kernels.kernel_base import Entry, Kernel
+from tileops._kernels.norm._config import group_lanes
 from tileops._kernels.norm.call_spec import RMSNormGatedCall, RMSNormGatedFwdInterface
 from tileops._kernels.tiling import align_up
 from tileops._kernels.warp_reduce import warp_reduce
@@ -41,19 +41,7 @@ def _rms_norm_gated_kernel(
     z_dtype: str | None,
 ):
     groups = n // group
-    # An access moves the widest of 16 bytes of x, or of a halving of it, that divides the
-    # group.
-    itemsize = getattr(torch, dtype).itemsize
-    vec = math.gcd(group, VECTOR_ACCESS_BYTES // itemsize)
-    accesses = group // vec
-    # A lane makes two accesses where the group has two, so it has two loads of each tensor
-    # in flight, and one where the group has one; a group of up to 64 accesses then fits a
-    # warp or part of one. A wider group doubles its lanes until a lane makes at most four
-    # accesses or the lanes reach 1024; past that a lane makes ceil(accesses / 1024).
-    lanes = min(1 << (-(-accesses // 2) - 1).bit_length(), WARP_LANES)
-    while -(-accesses // lanes) > 4 and lanes < 1024:
-        lanes *= 2
-    steps = -(-accesses // lanes)
+    vec, lanes, steps = group_lanes(group, getattr(torch, dtype).itemsize)
     whole = lanes * steps * vec == group
     # Lanes of one warp that hold a group, and the warps a group spans.
     warp_lanes = min(lanes, WARP_LANES)

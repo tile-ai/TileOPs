@@ -17,7 +17,7 @@ from tileops._kernels.elementwise._division import approx_fdiv
 from tileops._kernels.elementwise.activations import SigmoidFwdKernel, SiLUFwdKernel
 from tileops._kernels.kernel_base import Kernel, KernelInterface
 from tileops._kernels.linear_attention.prefill_common import softplus
-from tileops._kernels.norm._config import block_sum
+from tileops._kernels.norm._config import block_sum, group_lanes
 from tileops._kernels.streaming_load import load16_nc_evict_first
 from tileops._kernels.warp_reduce import warp_reduce
 
@@ -176,7 +176,9 @@ def split_input_dot(x, weight, row, lane, part, acc, width: int):
 @target_cache(maxsize=8)
 def _mix_kernel(eps, streams, hidden, rank, grid, ctas_per_sm):
     width = streams * hidden
-    norm_steps = hidden // 512
+    # RMSNormGroupedKernel's split of a stream, so its sum rounds as that kernel's does.
+    norm_vec, norm_lanes, norm_steps = group_lanes(hidden, torch.bfloat16.itemsize)
+    norm_held = norm_steps * norm_vec
     down_steps = width // 2048
     # Each step holds 16 BF16 weights per thread across the grid barrier.
     prefetch = min(down_steps, 4)
@@ -206,7 +208,7 @@ def _mix_kernel(eps, streams, hidden, rank, grid, ctas_per_sm):
                 down_partial = T.alloc_shared((2, 8), "float32")
                 down_a = T.alloc_local((8,), "bfloat16")
                 down_b = T.alloc_local((8,), "bfloat16")
-                held = T.alloc_local((norm_steps * 4,), "bfloat16")
+                held = T.alloc_local((norm_held,), "bfloat16")
                 up_parts = T.alloc_local((8,), "float32")
                 up_a = T.alloc_local((8,), "bfloat16")
                 up_b = T.alloc_local((8,), "bfloat16")
@@ -220,24 +222,25 @@ def _mix_kernel(eps, streams, hidden, rank, grid, ctas_per_sm):
                 if block < streams:
                     acc[0] = 0.0
                     for step in T.unroll(norm_steps):
-                        for j in T.unroll(4):
-                            held[step * 4 + j] = T.cast(0, x.dtype)
-                            if tx < 128:
-                                held[step * 4 + j] = x[
-                                    0, block * hidden + (step * 128 + tx) * 4 + j
-                                ]
-                    for j in T.unroll(norm_steps * 4):
+                        col = (step * norm_lanes + tx) * norm_vec
+                        for j in T.unroll(norm_vec):
+                            held[step * norm_vec + j] = T.cast(0, x.dtype)
+                        if tx < norm_lanes and col < hidden:
+                            for j in T.vectorized(norm_vec):
+                                held[step * norm_vec + j] = x[0, block * hidden + col + j]
+                    for j in T.unroll(norm_held):
                         value = T.cast(held[j], "float32")
                         acc[0] += value * value
                     block_sum(acc, red, partial, tx, 8)
                     inv = T.rsqrt(red[0] / T.float32(hidden) + T.float32(eps))
-                    if tx < 128:
-                        for step in T.unroll(norm_steps):
-                            for j in T.unroll(4):
-                                col = block * hidden + (step * 128 + tx) * 4 + j
-                                normed[0, col] = (T.cast(held[step * 4 + j], "float32") * inv) * (
-                                    T.cast(norm_w[col], "float32") + 1.0
-                                )
+                    for step in T.unroll(norm_steps):
+                        col = (step * norm_lanes + tx) * norm_vec
+                        if tx < norm_lanes and col < hidden:
+                            for j in T.vectorized(norm_vec):
+                                at = block * hidden + col + j
+                                normed[0, at] = (
+                                    T.cast(held[step * norm_vec + j], "float32") * inv
+                                ) * (T.cast(norm_w[at], "float32") + 1.0)
                 elif block < projection_end:
                     for step in T.unroll(prefetch):
                         for group in T.unroll(2):
@@ -401,6 +404,8 @@ def _state_kernel(eps, heads, head_dim, channels):
     qk_width = qk_heads * head_dim
     value_width = heads * head_dim
     projected = channels + value_width + 2 * heads
+    # RMSNormGatedKernel's split of a head, so its sum rounds as that kernel's does.
+    norm_vec, norm_lanes, norm_steps = group_lanes(head_dim, torch.bfloat16.itemsize)
     flags = [*CUDA_BF16_COMPILE_FLAGS, "--use_fast_math", *csrc_include("approx_math.h")]
 
     @tilelang.jit(compile_flags=flags)
@@ -474,16 +479,15 @@ def _state_kernel(eps, heads, head_dim, channels):
                     if k_rank == 0:
                         o[value_col] = T.cast(acc[0], "bfloat16")
                     T.sync_threads()
-                    # Match ordinary decode's RMS fold for bitwise-equal normalization,
-                    # then share its scalar before distributing independent gated outputs.
+                    # One warp sums the squares and shares the scale with every output's thread.
                     if tx < 32:
                         acc[0] = 0.0
-                        for step in T.unroll(2):
-                            for j in T.unroll(8):
-                                col = (step * 8 + tx % 8) * 8 + j
+                        for step in T.unroll(norm_steps):
+                            for j in T.unroll(norm_vec):
+                                col = (step * norm_lanes + tx % norm_lanes) * norm_vec + j
                                 value = T.cast(o[col], "float32")
                                 acc[0] += value * value
-                        warp_reduce(acc, operator.add, lanes=8)
+                        warp_reduce(acc, operator.add, lanes=norm_lanes)
                         if tx == 0:
                             norm_inv[0] = T.rsqrt(acc[0] / T.float32(head_dim) + T.float32(eps))
                     T.sync_threads()

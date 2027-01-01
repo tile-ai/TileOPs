@@ -1,6 +1,5 @@
 """Independent RMS reductions over groups, with an affine weight over the full row."""
 
-import math
 import operator
 
 import tilelang
@@ -8,9 +7,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.constants import WARP_LANES
 from tileops._kernels.kernel_base import Entry, Kernel, dynamic_extent_supply
-from tileops._kernels.norm._config import rms_scale
+from tileops._kernels.norm._config import group_lanes, rms_scale
 from tileops._kernels.norm.call_spec import RMSNormCall, RMSNormFwdInterface
 from tileops._kernels.tiling import align_up
 from tileops._kernels.warp_reduce import warp_reduce
@@ -18,22 +17,11 @@ from tileops._kernels.warp_reduce import warp_reduce
 __all__ = ["RMSNormGroupedKernel"]
 
 
-def _group_lanes(group: int, itemsize: int) -> tuple[int, int, int]:
-    """Return ``(vec, lanes, steps)`` for one group of *group* elements."""
-    vec = math.gcd(group, VECTOR_ACCESS_BYTES // itemsize)
-    accesses = group // vec
-    lanes = min(1 << (-(-accesses // 2) - 1).bit_length(), WARP_LANES)
-    while -(-accesses // lanes) > 4 and lanes < 1024:
-        lanes *= 2
-    steps = -(-accesses // lanes)
-    return vec, lanes, steps
-
-
 @target_cache(maxsize=32)
 def _rms_norm_grouped_kernel(n, group, eps, dtype, zero_centered, has_weight):
     groups = n // group
     itemsize = getattr(torch, dtype).itemsize
-    vec, lanes, steps = _group_lanes(group, itemsize)
+    vec, lanes, steps = group_lanes(group, itemsize)
     whole = lanes * steps * vec == group
     warp_lanes = min(lanes, WARP_LANES)
     group_warps = lanes // warp_lanes
@@ -124,7 +112,7 @@ class RMSNormGroupedKernel(Kernel, RMSNormFwdInterface):
         super().__init__()
         self.n, self.group, self.eps = n, group, eps
         self.dtype, self.zero_centered = dtype, zero_centered
-        self._vec, self._lanes, self._steps = _group_lanes(group, dtype.itemsize)
+        self._vec, self._lanes, self._steps = group_lanes(group, dtype.itemsize)
         self.init_config()
 
     @property
