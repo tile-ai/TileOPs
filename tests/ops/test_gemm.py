@@ -18,6 +18,7 @@ from tileops._kernels.gemm import (
 )
 from tileops._kernels.gemm.call_spec import GEMMCall, GEMMW4A16Call
 from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
+from tileops._kernels.gemm.fp8 import _GEMMFP8Kernel
 from tileops._kernels.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
 from tileops._kernels.gemm.fp8_swap_ab import GEMMFP8SwapABKernel, _stream_config
 from tileops._kernels.gemm.heuristics import (
@@ -1639,6 +1640,130 @@ def test_gemm_fp8_bias_is_added_before_the_single_rounding(scale_mode: str) -> N
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
+    ("m", "n", "k"),
+    [
+        pytest.param(128, 128, 128, marks=pytest.mark.smoke, id="persistent"),
+        pytest.param(17, 2112, 7168, marks=pytest.mark.full, id="split-k"),
+    ],
+)
+def test_gemm_fp8_bias_joins_the_rounded_scaled_sum(m: int, n: int, k: int) -> None:
+    """Every warp-specialized program rounds the scaled sum before the bias joins it: 3 times
+    float32(1 / 3) rounds to 1, and minus 1 leaves 0, where a fused multiply-add leaves 2**-25."""
+    device = run_device()
+    a = torch.zeros((m, k), device=device)
+    b = torch.zeros((n, k), device=device)
+    a[:, 0], b[:, 0] = 1.5, 2.0
+    scale_a = torch.full((1, 1), 1 / 3, device=device)
+    bias = torch.full((n,), -1.0, dtype=torch.bfloat16, device=device)
+    out = GEMMFP8FwdOp(out_dtype=torch.bfloat16, target=BUILTIN)(
+        a.to(torch.float8_e4m3fn),
+        b.to(torch.float8_e4m3fn),
+        scale_a,
+        torch.ones_like(scale_a),
+        bias,
+    )
+    assert torch.equal(out, torch.zeros_like(out))
+
+
+def _counting_fp8_programs(monkeypatch: pytest.MonkeyPatch, kernel: type, build: str) -> list[int]:
+    """Record the entry of every program *kernel*'s method *build* builds from now on."""
+    built: list[int] = []
+    compile_program = getattr(kernel, build)
+
+    def counted(self, *args):
+        built.append(id(self))
+        return compile_program(self, *args)
+
+    monkeypatch.setattr(kernel, build, counted)
+    return built
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    ("n", "k", "ms", "scales", "programs"),
+    [
+        pytest.param(
+            1003, 3072, (65, 127, 17, 64), "block128x128", 1, marks=pytest.mark.smoke, id="split-k"
+        ),
+        pytest.param(
+            1024,
+            2048,
+            (127, 17, 64, 65, 40),
+            "block128x128",
+            2,
+            marks=pytest.mark.full,
+            id="one-and-two-row-tiles",
+        ),
+        pytest.param(
+            256,
+            6144,
+            (257, 129, 300, 256),
+            "block128",
+            1,
+            marks=pytest.mark.full,
+            id="split-k-any-m",
+        ),
+        pytest.param(
+            None, 512, (385, 200, 256, 257, 1100), "block128", 2, marks=pytest.mark.full, id="waves"
+        ),
+        pytest.param(
+            17408, 512, (60, 17, 64, 100), "block128", 2, marks=pytest.mark.full, id="short-waves"
+        ),
+        pytest.param(
+            2112, 1024, (2049, 1920, 2048), "per_tensor", 1, marks=pytest.mark.full, id="per-tensor"
+        ),
+        pytest.param(
+            67600, 512, (64, 17), "per_tensor", 1, marks=pytest.mark.full, id="one-consumer-native"
+        ),
+        pytest.param(
+            300, 1000, (129, 17, 128, 300), "block128", 1, marks=pytest.mark.full, id="without-tma"
+        ),
+    ],
+)
+def test_gemm_fp8_general_kernels_build_a_program_per_config(
+    monkeypatch: pytest.MonkeyPatch,
+    n: int | None,
+    k: int,
+    ms: tuple[int, ...],
+    scales: str,
+    programs: int,
+) -> None:
+    """The Ms that share a configuration run one program, in any order, and each M's result is
+    its own: Ms at the edges of a consumer's rows, a tile, a wave of tiles and a tile group.
+    An N of None is the one whose grid at M = 256 fills one wave of the device."""
+    n = 64 * device_facts(torch.device(run_device()).index).sm_count if n is None else n
+    built = _counting_fp8_programs(monkeypatch, _GEMMFP8Kernel, "_launcher")
+    op = GEMMFP8FwdOp(target=BUILTIN)
+    for m in ms:
+        workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, scales)
+        check(workload, op, *workload.gen_inputs())
+    assert len(built) == len(set(built)) == programs
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
+    ("ms", "n", "k", "scales"),
+    [
+        pytest.param((17, 60), 1536, 4096, "block128x128", marks=pytest.mark.smoke, id="split-k"),
+        pytest.param((200, 600), 1024, 512, "block128", marks=pytest.mark.full, id="run-time-grid"),
+    ],
+)
+def test_gemm_fp8_general_kernel_graphs_of_two_ms_replay_one_program(
+    monkeypatch: pytest.MonkeyPatch, ms: tuple[int, int], n: int, k: int, scales: str
+) -> None:
+    """Two graphs, captured at two Ms, replay one program, each over its own M and grid."""
+    built = _counting_fp8_programs(monkeypatch, _GEMMFP8Kernel, "_launcher")
+    op = GEMMFP8FwdOp(target=BUILTIN)
+    workloads = [GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, scales) for m in ms]
+    _check_graph_replays(op, workloads)
+    assert len(built) == 1
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
     ("m", "n", "k", "scale_mode", "out_dtype", "tune"),
     [
         # Blocks short of the SMs and a long K: K split in two, the slices summed over a
@@ -1869,19 +1994,6 @@ def _check_graph_replays(
         check(workload, op, *fresh, runs=lambda *args, graph=graph: graph.outputs[0])
 
 
-def _counting_fp8_stream(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Record the entry of every GEMMFP8SwapABKernel program built from now on."""
-    built: list[int] = []
-    compile_program = GEMMFP8SwapABKernel._compile
-
-    def counted(self, cfg):
-        built.append(id(self))
-        return compile_program(self, cfg)
-
-    monkeypatch.setattr(GEMMFP8SwapABKernel, "_compile", counted)
-    return built
-
-
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
@@ -1912,7 +2024,7 @@ def test_gemm_fp8_short_calls_build_a_program_per_padded_width(
     """Calls of 1 to 16 rows build one program for each width, 8 or 16, their rows pad to, in
     any order, and each M's result is its own. The one shape short panels serve builds its
     own program beside the stream's."""
-    built = _counting_fp8_stream(monkeypatch)
+    built = _counting_fp8_programs(monkeypatch, GEMMFP8SwapABKernel, "_compile")
     op = GEMMFP8FwdOp(target=BUILTIN)
     for m in ms:
         workload = GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, scales)
@@ -1933,7 +2045,7 @@ def test_gemm_fp8_graphs_of_two_ms_replay_one_program(
     monkeypatch: pytest.MonkeyPatch, n: int, k: int
 ) -> None:
     """Two graphs, captured at one row and at five, replay one program, each with its own M."""
-    built = _counting_fp8_stream(monkeypatch)
+    built = _counting_fp8_programs(monkeypatch, GEMMFP8SwapABKernel, "_compile")
     op = GEMMFP8FwdOp(target=BUILTIN)
     workloads = [GEMMFP8Workload(m, n, k, torch.float8_e4m3fn, "block128x128") for m in (1, 5)]
     _check_graph_replays(op, workloads)

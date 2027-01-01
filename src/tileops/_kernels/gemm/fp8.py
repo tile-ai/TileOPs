@@ -24,7 +24,6 @@ from tileops._kernels.gemm.common import (
 from tileops._kernels.gemm.heuristics import fp8_ws_config
 from tileops._kernels.gemm.wgmma import wgmma_8bit_64xn
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops._kernels.tiling import grouped_tile_id
 
 __all__ = ["GEMMFP8BlockScaleKernel", "GEMMFP8TensorScaleKernel"]
 
@@ -33,7 +32,8 @@ class _GEMMFP8Kernel(GEMMOutputMixin, Kernel, GEMMFP8FwdInterface):
     """Shared body of the two FP8 GEMM kernels; ``BLOCK_SCALED`` picks the scale grid.
 
     Takes :func:`_gemm_fp8_ws_kernel`, or :func:`_gemm_fp8_kernel` on a call whose
-    ``ws_refusal`` is set.
+    ``ws_refusal`` is set. The programs take M at run time, so an entry serves every M of
+    its configuration.
     """
 
     supported_archs: list[int] = [89, 90]
@@ -44,13 +44,15 @@ class _GEMMFP8Kernel(GEMMOutputMixin, Kernel, GEMMFP8FwdInterface):
     @classmethod
     def entry_for(cls, call: GEMMFP8Call) -> Entry:
         index = call.device_index
+        config = cls._config(call.m, call.n, call.k, call.dtype, call.arch, call.sm_count)
+        coarse_b = cls.BLOCK_SCALED and cls.block_scale_grid(call) == "1d2d"
+        b_scale_rows = QUANT_SCALE_BLOCK if coarse_b else 1
         identity = (
-            call.m,
+            tuple(sorted(config.items())),
             call.n,
             call.k,
             call.dtype,
-            call.scale_a_shape,
-            call.scale_b_shape,
+            b_scale_rows,
             call.out_dtype,
             index,
         )
@@ -61,8 +63,32 @@ class _GEMMFP8Kernel(GEMMOutputMixin, Kernel, GEMMFP8FwdInterface):
             call.dtype,
             call.out_dtype,
             device_index=index,
-            b_scale_rows=QUANT_SCALE_BLOCK if cls.block_scale_grid(call) == "1d2d" else 1,
+            b_scale_rows=b_scale_rows,
         )
+
+    @staticmethod
+    def _ws_refusal(n: int, k: int, dtype: torch.dtype, arch: int) -> str | None:
+        """Why the warp-specialized variant cannot serve a call of any M, or ``None``. It loads
+        through TMA, and its epilogue releases a ring slot the mainloop named, so it needs at
+        least one K-tile."""
+        if arch != 90:
+            return f"TMA and WGMMA are SM90 instructions, the device is sm{arch}"
+        if k == 0:
+            return "the warp-specialized mainloop has no K-tile to run at k=0"
+        return tma_misalignment(0, n, k, dtype, trans_a=False, trans_b=True)
+
+    @classmethod
+    def _config(cls, m: int, n: int, k: int, dtype: torch.dtype, arch: int, sm_count: int) -> dict:
+        """The configuration of a call, which holds everything its program takes from M."""
+        if cls._ws_refusal(n, k, dtype, arch) is None:
+            return fp8_ws_config(m, n, k, sm_count, cls.BLOCK_SCALED)
+        return {
+            "block_m": 128,
+            "block_n": 128,
+            "block_k": 128,
+            "num_stages": 3,
+            "threads": 256,
+        }
 
     def __init__(
         self,
@@ -82,23 +108,13 @@ class _GEMMFP8Kernel(GEMMOutputMixin, Kernel, GEMMFP8FwdInterface):
         self.dtype = dtype
         self.out_dtype = out_dtype
         self.sm_count = self.build_target.sm_count
-        # Why the warp-specialized variant cannot serve this call, or ``None``. It loads
-        # through TMA, and its epilogue releases a ring slot the mainloop named, so it
-        # needs at least one K-tile.
-        arch = self.build_target.arch
-        if arch != 90:
-            self.ws_refusal = f"TMA and WGMMA are SM90 instructions, the device is sm{arch}"
-        elif k == 0:
-            self.ws_refusal = "the warp-specialized mainloop has no K-tile to run at k=0"
-        else:
-            self.ws_refusal = tma_misalignment(m, n, k, dtype, trans_a=False, trans_b=True)
+        self.ws_refusal = self._ws_refusal(n, k, dtype, self.build_target.arch)
         self.init_config()
 
     def _split_k_launcher(self, has_bias: bool, split_k: int, tile_config: dict) -> Callable:
         """The launch that runs the sliced mainloop and reduces its fp32 workspace into
         the output."""
         mainloop, reduce = _fp8_ws_splitk_pair(
-            self.m,
             self.n,
             self.k,
             self.dtype_str,
@@ -108,14 +124,17 @@ class _GEMMFP8Kernel(GEMMOutputMixin, Kernel, GEMMFP8FwdInterface):
             split_k,
             tile_config["block_n"],
             tile_config["num_stages"],
-            tile_config["group_size_m"],
+            tile_config["max_m"],
             self.b_scale_rows,
         )
         mainloop, reduce = CompiledProgram(mainloop), CompiledProgram(reduce)
-        m, n, out_dtype = self.m, self.n, self.out_dtype
+        n, out_dtype = self.n, self.out_dtype
 
         def split(a, b, scale_a, scale_b, bias):
-            slices = torch.empty((split_k, m, n), dtype=torch.float32, device=a.device)
+            m = a.shape[0]
+            slices = torch.empty(
+                (split_k, tile_config["max_m"] or m, n), dtype=torch.float32, device=a.device
+            )
             c = torch.empty((m, n), dtype=out_dtype, device=a.device)
             mainloop(a, b, scale_a, scale_b, self._bias_operand(bias, a), slices)
             reduce(slices, c)
@@ -125,15 +144,9 @@ class _GEMMFP8Kernel(GEMMOutputMixin, Kernel, GEMMFP8FwdInterface):
 
     @property
     def default_config(self) -> dict:
-        if self.ws_refusal is None:
-            return fp8_ws_config(self.m, self.n, self.k, self.sm_count, self.BLOCK_SCALED)
-        return {
-            "block_m": 128,
-            "block_n": 128,
-            "block_k": 128,
-            "num_stages": 3,
-            "threads": 256,
-        }
+        return self._config(
+            self.m, self.n, self.k, self.dtype, self.build_target.arch, self.sm_count
+        )
 
     def forward(
         self,
@@ -154,7 +167,6 @@ class _GEMMFP8Kernel(GEMMOutputMixin, Kernel, GEMMFP8FwdInterface):
             if split_k > 1:
                 return self._split_k_launcher(has_bias, split_k, tile_config)
             builder = _gemm_fp8_ws_kernel(
-                self.m,
                 self.n,
                 self.k,
                 self.dtype_str,
@@ -170,7 +182,6 @@ class _GEMMFP8Kernel(GEMMOutputMixin, Kernel, GEMMFP8FwdInterface):
             )
         compiled = CompiledProgram(
             _gemm_fp8_kernel(
-                self.m,
                 self.n,
                 self.k,
                 self.dtype_str,
@@ -219,7 +230,6 @@ class GEMMFP8BlockScaleKernel(_GEMMFP8Kernel):
 
 @target_cache(maxsize=32)
 def _fp8_ws_splitk_pair(
-    m: int,
     n: int,
     k: int,
     dtype: str,
@@ -229,7 +239,7 @@ def _fp8_ws_splitk_pair(
     split_k: int,
     block_n: int,
     num_stages: int,
-    group_size_m: int,
+    max_m: int,
     b_scale_rows: int = 1,
 ) -> tuple[Callable, Callable]:
     """The compiled (mainloop, reduce) pair for one split-K configuration.
@@ -238,7 +248,6 @@ def _fp8_ws_splitk_pair(
     first is already draining.
     """
     mainloop = _gemm_fp8_ws_splitk_kernel(
-        m,
         n,
         k,
         dtype,
@@ -247,13 +256,12 @@ def _fp8_ws_splitk_pair(
         has_bias,
         split_k=split_k,
         b_scale_rows=b_scale_rows,
-    )(block_n, num_stages, group_size_m)
-    return mainloop, splitk_reduce_kernel(split_k, m, n, out_dtype)()
+    )(block_n, num_stages, max_m)
+    return mainloop, splitk_reduce_kernel(split_k, None, n, out_dtype, slice_rows=max_m)()
 
 
 @target_cache(maxsize=32)
 def _gemm_fp8_kernel(
-    m: int,
     n: int,
     k: int,
     dtype: str,
@@ -263,7 +271,7 @@ def _gemm_fp8_kernel(
     b_scale_rows: int = 1,
 ) -> Callable:
     """FP8 NT GEMM without TMA or warp specialization, for calls the warp-specialized
-    kernel refuses; fp32 accumulation per K tile.
+    kernel refuses, for any M; fp32 accumulation per K tile.
 
     Returns:
         JIT factory taking ``(block_m, block_n, block_k, num_stages, threads)``."""
@@ -285,6 +293,7 @@ def _gemm_fp8_kernel(
     ) -> Callable:
         if block_scaled and QUANT_SCALE_BLOCK % block_k:
             raise ValueError(f"block_k must divide {QUANT_SCALE_BLOCK} for block128 scaling")
+        m = T.dynamic("m")
         scale_k = -(-k // QUANT_SCALE_BLOCK)
         scale_a_shape = (m, scale_k) if block_scaled else (1, 1)
         scale_b_shape = (-(-n // b_scale_rows), scale_k) if block_scaled else (1, 1)
@@ -398,6 +407,24 @@ def _gemm_fp8_kernel(
         return _gemm_fp8_main
 
     return _gemm_fp8_func
+
+
+@T.macro
+def _fp8_ws_tile_id(flat_id, mt, nt, *, num_pid_m, num_pid_n: int):
+    """Write the (m, n) tile coordinates of a flat tile id over a ``num_pid_m x num_pid_n`` grid.
+
+    Groups of four row tiles, and a last one of the ``size`` rows left, run column by column
+    as in ``grouped_tile_id``. ``num_pid_m`` may be a run-time value, so ``within // size`` is
+    a shift or a division by 3: every tile starts with it, on a cold instruction cache.
+    """
+    group_rows = 4
+    group_tiles = group_rows * num_pid_n
+    first_m = flat_id // group_tiles * group_rows
+    within = flat_id % group_tiles
+    size = T.min(group_rows, num_pid_m - first_m)
+    col = T.if_then_else(size == 3, within // 3, within >> (size >> 1))
+    mt[0] = first_m + within - col * size
+    nt[0] = col
 
 
 @T.macro
@@ -528,7 +555,6 @@ def _fp8_ws_plain_step(
 
 @target_cache(maxsize=32)
 def _gemm_fp8_ws_kernel(
-    m: int,
     n: int,
     k: int,
     dtype: str,
@@ -539,18 +565,25 @@ def _gemm_fp8_ws_kernel(
     sm_count: int,
     b_scale_rows: int = 1,
 ) -> Callable:
-    """Persistent FP8 NT GEMM with split-A/shared-B consumer warpgroups.
+    """Persistent FP8 NT GEMM with split-A/shared-B consumer warpgroups, for any M.
 
-    Block128 scales apply per K tile; per-tensor scales apply in the epilogue.
+    Block128 scales apply per K tile; per-tensor scales apply in the epilogue. nvcc
+    would fuse them with the bias in some programs and not in others; ``T.ieee_add`` keeps
+    the two roundings in all.
     ``sm_count`` is part of the build cache key.
 
+    A grid fixed by ``max_m`` that takes several waves gets a spare, empty one: nvcc compiles
+    a loop of two waves to slower code than one of three. ``m_start >= 0`` is assumed for
+    fixed and one-wave grids only: under run-time waves it slows the mainloop.
+
     Returns:
-        JIT factory taking ``(block_n, num_stages, group_size_m)``."""
+        JIT factory taking ``(block_n, num_stages, block_m, max_m, one_wave)``; a nonzero
+        ``max_m`` is the largest M the program serves, and ``one_wave`` says that its grids
+        hold at most ``sm_count`` tiles."""
     accum_dtype = "float"
     # One consumer warpgroup's rows; the K tile is the block128 scale grid's.
     half_m, block_k = WGMMA_ROWS, QUANT_SCALE_BLOCK
     scale_k = -(-k // QUANT_SCALE_BLOCK)
-    scale_a_shape = (m, scale_k) if block_scaled else (1, 1)
     scale_b_shape = (-(-n // b_scale_rows), scale_k) if block_scaled else (1, 1)
 
     @tilelang.jit(
@@ -561,8 +594,9 @@ def _gemm_fp8_ws_kernel(
     def _gemm_fp8_ws_func(
         block_n: int = 128,
         num_stages: int = 4,
-        group_size_m: int = 8,
         block_m: int = 2 * half_m,
+        max_m: int = 0,
+        one_wave: bool = False,
     ) -> Callable:
         if block_m not in (half_m, 2 * half_m):
             raise ValueError(f"block_m must be {half_m} or {2 * half_m}, got {block_m}")
@@ -580,16 +614,19 @@ def _gemm_fp8_ws_kernel(
                 buf, half_m, block_n, block_k, T.float8_e4m3fn, T.float32, first_thread
             )
 
+        m = T.dynamic("m")
+        scale_a_shape = (m, scale_k) if block_scaled else (1, 1)
         num_regs = (half_m * block_n) // WARPGROUP_THREADS
-        num_pid_m = -(-m // block_m)
+        num_pid_m = T.ceildiv(max_m or m, block_m)
         num_pid_n = -(-n // block_n)
         total_tiles = num_pid_m * num_pid_n
-        grid = min(sm_count, total_tiles)
-        max_waves = -(-total_tiles // grid) + 1
+        max_waves = 1 if one_wave else T.ceildiv(total_tiles, sm_count)
+        if max_m and int(max_waves) > 1:
+            max_waves += 1
         k_iters = -(-k // block_k)
         bias_shape = (n,) if has_bias else (1,)
         stage_rows = num_stages if block_scaled else 1
-        stage_store = m > half_m
+        stage_store = max_m != half_m
         store_rows = half_m if stage_store else 1
 
         @T.macro
@@ -620,23 +657,26 @@ def _gemm_fp8_ws_kernel(
             """Consumer warpgroup *wg*: the ``half_m`` rows from ``wg * half_m`` of each tile."""
             T.inc_max_nreg(232)
             for w in T.serial(max_waves):
-                flat_id = T.int32(grid) * w + pid
+                flat_id = T.int32(sm_count) * w + pid
                 if flat_id < total_tiles:
-                    grouped_tile_id(
+                    _fp8_ws_tile_id(
                         flat_id,
                         tile_m,
                         tile_n,
-                        group_size_m=group_size_m,
                         num_pid_m=num_pid_m,
                         num_pid_n=num_pid_n,
                     )
                     m_start = tile_m[0] * block_m + half_m if wg else tile_m[0] * block_m
                     n_start = tile_n[0] * block_n
+                    if max_m or one_wave:
+                        T.assume(m_start >= 0)
+                    T.assume(n_start >= 0)
+                    T.assume(n_start <= (num_pid_n - 1) * block_n)
                     # The second consumer of a tile ending inside the first's rows holds none.
                     rows = (
-                        T.max(T.int32(0), T.min(T.int32(half_m), T.int32(m) - m_start))
+                        T.max(T.int32(0), T.min(T.int32(half_m), m - m_start))
                         if wg
-                        else T.min(T.int32(half_m), T.int32(m) - m_start)
+                        else T.min(T.int32(half_m), m - m_start)
                     )
                     cols = T.min(T.int32(block_n), T.int32(n) - n_start)
                     if block_scaled:
@@ -682,7 +722,10 @@ def _gemm_fp8_ws_kernel(
                     if has_bias:
                         for i, j in T.Parallel(half_m, block_n):
                             out[i, j] = T.cast(
-                                acc[i, j] + T.cast(bias[T.min(n_start + j, n - 1)], accum_dtype),
+                                T.ieee_add(
+                                    acc[i, j],
+                                    T.cast(bias[T.min(n_start + j, n - 1)], accum_dtype),
+                                ),
                                 out_dtype,
                             )
                     else:
@@ -711,7 +754,9 @@ def _gemm_fp8_ws_kernel(
             bias: T.Tensor(bias_shape, out_dtype),
             c: T.Tensor((m, n), out_dtype),
         ) -> None:
+            grid = T.min(sm_count, total_tiles)
             with T.Kernel(grid, threads=WARPGROUP_THREADS * (1 + consumers)) as (pid,):
+                T.assume(m > 0)
                 a_top = T.alloc_shared((num_stages, half_m, block_k), dtype)
                 if consumers == 2:
                     a_bot = T.alloc_shared((num_stages, half_m, block_k), dtype)
@@ -749,8 +794,9 @@ def _gemm_fp8_ws_kernel(
                     # 0..127, then one consumer warpgroup each.
                     layouts[acc_0] = consumer_acc_layout(acc_0, WARPGROUP_THREADS)
                     layouts[out_0] = consumer_acc_layout(out_0, WARPGROUP_THREADS)
-                    layouts[acc_1] = consumer_acc_layout(acc_1, 2 * WARPGROUP_THREADS)
-                    layouts[out_1] = consumer_acc_layout(out_1, 2 * WARPGROUP_THREADS)
+                    if consumers == 2:
+                        layouts[acc_1] = consumer_acc_layout(acc_1, 2 * WARPGROUP_THREADS)
+                        layouts[out_1] = consumer_acc_layout(out_1, 2 * WARPGROUP_THREADS)
                 T.annotate_layout(layouts)
 
                 ab_full = T.alloc_barrier([WARPGROUP_THREADS] * num_stages)
@@ -769,13 +815,12 @@ def _gemm_fp8_ws_kernel(
                 if tx < WARPGROUP_THREADS:
                     T.dec_max_nreg(24)
                     for w in T.serial(max_waves):
-                        flat_id = T.int32(grid) * w + pid
+                        flat_id = T.int32(sm_count) * w + pid
                         if flat_id < total_tiles:
-                            grouped_tile_id(
+                            _fp8_ws_tile_id(
                                 flat_id,
                                 tile_m,
                                 tile_n,
-                                group_size_m=group_size_m,
                                 num_pid_m=num_pid_m,
                                 num_pid_n=num_pid_n,
                             )
@@ -868,7 +913,6 @@ def _gemm_fp8_ws_kernel(
 
 @target_cache(maxsize=32)
 def _gemm_fp8_ws_splitk_kernel(
-    m: int,
     n: int,
     k: int,
     dtype: str,
@@ -879,18 +923,19 @@ def _gemm_fp8_ws_splitk_kernel(
     split_k: int,
     b_scale_rows: int = 1,
 ) -> Callable:
-    """Split-K FP8 NT GEMM writing fp32 ``slices[split_k, m, n]``.
+    """Split-K FP8 NT GEMM writing fp32 ``slices[split_k, m, n]``, for any M.
 
-    ``split_k`` must divide the block128 K-tile count. Only slice zero adds bias;
-    ``splitk_reduce_kernel`` sums and casts the partials.
+    ``split_k`` must divide the block128 K-tile count. Only slice zero adds bias,
+    with the two roundings of ``_gemm_fp8_ws_kernel``; ``splitk_reduce_kernel`` sums and casts
+    the partials.
 
     Returns:
-        JIT factory taking ``(block_n, num_stages, group_size_m)``."""
+        JIT factory taking ``(block_n, num_stages, max_m)``; a nonzero ``max_m``
+        is the largest M the program serves and the rows of a slice."""
     accum_dtype = "float"
     half_m, block_k = WGMMA_ROWS, QUANT_SCALE_BLOCK
     block_m = 2 * half_m
     scale_k = -(-k // QUANT_SCALE_BLOCK)
-    scale_a_shape = (m, scale_k) if block_scaled else (1, 1)
     scale_b_shape = (-(-n // b_scale_rows), scale_k) if block_scaled else (1, 1)
     k_iters_total = -(-k // block_k)
     if k_iters_total % split_k:
@@ -906,10 +951,12 @@ def _gemm_fp8_ws_splitk_kernel(
     def _gemm_fp8_ws_splitk_func(
         block_n: int = 64,
         num_stages: int = 5,
-        group_size_m: int = 8,
+        max_m: int = 0,
     ) -> Callable:
+        m = T.dynamic("m")
+        scale_a_shape = (m, scale_k) if block_scaled else (1, 1)
         num_regs = (half_m * block_n) // WARPGROUP_THREADS
-        num_pid_m = -(-m // block_m)
+        num_pid_m = T.ceildiv(max_m or m, block_m)
         num_pid_n = -(-n // block_n)
         total_tiles = num_pid_m * num_pid_n
         k_iters = k_iters_total // split_k
@@ -941,9 +988,9 @@ def _gemm_fp8_ws_splitk_kernel(
             """Consumer warpgroup *wg*: the ``half_m`` rows from ``wg * half_m`` of the tile."""
             T.inc_max_nreg(232)
             rows = (
-                T.max(T.int32(0), T.min(T.int32(half_m), T.int32(m) - m_start - half_m))
+                T.max(T.int32(0), T.min(T.int32(half_m), m - m_start - half_m))
                 if wg
-                else T.min(T.int32(half_m), T.int32(m) - m_start)
+                else T.min(T.int32(half_m), m - m_start)
             )
             cols = T.min(T.int32(block_n), T.int32(n) - n_start)
             if block_scaled:
@@ -983,7 +1030,9 @@ def _gemm_fp8_ws_splitk_kernel(
                     acc[i, j] *= scale_a[0, 0] * scale_b[0, 0]
             if has_bias and bz == 0:
                 for i, j in T.Parallel(half_m, block_n):
-                    acc[i, j] += T.cast(bias[T.min(n_start + j, n - 1)], accum_dtype)
+                    acc[i, j] = T.ieee_add(
+                        acc[i, j], T.cast(bias[T.min(n_start + j, n - 1)], accum_dtype)
+                    )
             for i, j in T.Parallel(half_m, block_n):
                 if i < rows and j < cols:
                     slices[bz, m_start + wg * half_m + i, n_start + j] = acc[i, j]
@@ -995,9 +1044,10 @@ def _gemm_fp8_ws_splitk_kernel(
             scale_a: T.Tensor(scale_a_shape, "float32"),
             scale_b: T.Tensor(scale_b_shape, "float32"),
             bias: T.Tensor(bias_shape, out_dtype),
-            slices: T.Tensor((split_k, m, n), accum_dtype),
+            slices: T.Tensor((split_k, max_m or m, n), accum_dtype),
         ) -> None:
             with T.Kernel(total_tiles, split_k, threads=3 * WARPGROUP_THREADS) as (pid, bz):
+                T.assume(m > 0)
                 a_top = T.alloc_shared((num_stages, half_m, block_k), dtype)
                 a_bot = T.alloc_shared((num_stages, half_m, block_k), dtype)
                 b_smem = T.alloc_shared((num_stages, block_n, block_k), dtype)
@@ -1028,11 +1078,10 @@ def _gemm_fp8_ws_splitk_kernel(
                 tile_m = T.alloc_local((1,), "int32")
                 tile_n = T.alloc_local((1,), "int32")
 
-                grouped_tile_id(
+                _fp8_ws_tile_id(
                     pid,
                     tile_m,
                     tile_n,
-                    group_size_m=group_size_m,
                     num_pid_m=num_pid_m,
                     num_pid_n=num_pid_n,
                 )
