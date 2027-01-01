@@ -269,7 +269,8 @@ def _assert_close_in_blocks(got: torch.Tensor, target: torch.Tensor, **tolerance
 
     Every tolerance is element by element, so the blocks decide as one call would. A tensor
     within one block, or not contiguous, is compared whole; a failure names the first
-    failing block.
+    failing block. It drops the locals of the failed comparison's frames, which hold the
+    error and, through their callers, every caller's locals.
     """
     if got.numel() <= _BLOCK or not (got.is_contiguous() and target.is_contiguous()):
         torch.testing.assert_close(got, target, equal_nan=True, **tolerance)
@@ -282,6 +283,7 @@ def _assert_close_in_blocks(got: torch.Tensor, target: torch.Tensor, **tolerance
                 flat_got[start:stop], flat_target[start:stop], equal_nan=True, **tolerance
             )
         except AssertionError as exc:
+            traceback.clear_frames(exc.__traceback__)
             raise AssertionError(
                 f"first failing block: flat elements [{start}, {stop}) of shape "
                 f"{tuple(got.shape)}: {exc}"
