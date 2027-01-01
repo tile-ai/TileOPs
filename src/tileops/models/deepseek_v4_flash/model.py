@@ -124,12 +124,12 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         ``forward``'s included, stays as it is. The layers run the requests in the order of their
         slots, as the indexer scores four rows at a time over all entries from the first of their
         slots to the last. With ``cuda_graph`` on a CUDA device, the first step of a number of
-        requests over a cache captures a graph that later ones replay; the graphs of a cache share
-        a memory pool that is freed with it. Raises ``ValueError``, before any state changes, on no
-        request, ``ids``, ``positions`` and ``slots`` of different lengths, a slot given twice or
-        holding no request, a position outside ``cache``, and a cache of another config, longer
-        than the model or whose ``max_seq_len`` is not a multiple of every compression ratio. A
-        step that raises while it runs can be run again."""
+        requests over a cache captures a graph that later ones replay; the graphs of a cache share a
+        memory pool and a logits buffer that are freed with it. Raises ``ValueError``, before any
+        state changes, on no request, ``ids``, ``positions`` and ``slots`` of different lengths, a
+        slot given twice or holding no request, a position outside ``cache``, and a cache of another
+        config, longer than the model or whose ``max_seq_len`` is not a multiple of every
+        compression ratio. A step that raises while it runs can be run again."""
         size, limit = len(positions), cache.max_seq_len
         if not size or ids.shape != (size,) or len(slots) != size:
             raise ValueError(
@@ -152,17 +152,21 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         graphs = self._batch_graphs.setdefault(cache, {})
         with torch.accelerator.device_index(self.device.index):
             if self.cuda_graph and size in graphs:
-                graph, held, logits = graphs[size]
+                graph, held, out = graphs[size]
                 held.copy_(call)
                 graph.replay()
-                return logits.clone()
+                return out[:size].clone()
             logits = self._run_batch(call, cache)
             if self.cuda_graph and self.device.type == "cuda":
-                graph = torch.cuda.CUDAGraph()
-                pool = next((other.pool() for other, _, _ in graphs.values()), None)
+                graph, pool = torch.cuda.CUDAGraph(), None
+                if graphs:
+                    other, _, out = next(iter(graphs.values()))
+                    pool = other.pool()
+                else:
+                    out = logits.new_empty(cache.slots, logits.shape[1])
                 with torch.cuda.graph(graph, pool=pool, stream=self._batch_stream):
-                    captured = self._run_batch(call, cache)
-                graphs[size] = graph, call, captured
+                    out[:size].copy_(self._run_batch(call, cache))
+                graphs[size] = graph, call, out
         return logits
 
     def _run_batch(self, call: torch.Tensor, cache: RequestCache) -> torch.Tensor:

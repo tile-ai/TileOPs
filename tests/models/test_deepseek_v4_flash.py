@@ -9,6 +9,7 @@ attention probabilities rounded to bfloat16, as its TileLang kernel rounds them.
 import json
 import random
 import time
+import weakref
 from collections.abc import Iterator
 from unittest import mock
 
@@ -907,7 +908,7 @@ def test_a_batch_of_one_gives_the_one_request_step_bitwise(checkpoint, monkeypat
 def test_batched_steps_replay_the_eager_step_bitwise(checkpoint, graph_calls):
     """``_batches`` replayed from CUDA graphs return the eager steps' logits bitwise, over two
     caches in turn, each of which captures one graph a size. Every step's logits are kept to the
-    end, so a replay that writes over them fails."""
+    end, so a replay that writes over them fails. A dropped cache is freed with its graphs."""
     path, _ = checkpoint
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     eager, graph = (
@@ -927,6 +928,8 @@ def test_batched_steps_replay_the_eager_step_bitwise(checkpoint, graph_calls):
         assert all(torch.equal(rows, expected) for rows in actual)
     captured = 2 * len(set(_BATCH_SIZES))
     assert graph_calls == {"capture_end": captured, "replay": 2 * len(logits) - captured}
+    dropped = weakref.ref(runs.pop()[1])
+    assert dropped() is None and len(graph._batch_graphs) == 1
 
 
 def test_decode_batch_refuses_what_a_cache_cannot_run():
