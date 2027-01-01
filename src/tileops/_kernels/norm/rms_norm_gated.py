@@ -177,10 +177,9 @@ def _rms_norm_gated_kernel(
 
 
 class RMSNormGatedKernel(Kernel, RMSNormGatedFwdInterface):
-    """Each group of a row held by a power-of-two group of lanes, up to 1024 of them.
+    """Each group of a row held by a power-of-two group of lanes, up to 1024 of them, which
+    share its accesses as `group_lanes` splits them.
 
-    A lane makes one access in a group of one access, two to four in a group of up to 4096
-    accesses, and ``ceil(accesses / 1024)`` in a wider group.
     A group of up to 32 lanes shares a warp with others and sums its squares by xor
     shuffles; a wider one spans warps, which add their sums through shared memory. The row
     count is a runtime value, so one build serves every batch.
