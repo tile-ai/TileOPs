@@ -25,6 +25,7 @@ from tileops._kernels.linear_attention import (
 )
 from tileops._kernels.linear_attention.chunk_prefill import run_chunk_prefill
 from tileops._kernels.linear_attention.kda import prefill as kda_prefill
+from tileops._kernels.linear_attention.prepare_fast import fast_prepare_serves
 from tileops._kernels.linear_attention.prepare_split import split_prepare_program
 from tileops._utils.utils import device_facts
 from tileops.backend import OpNotAvailableError
@@ -49,6 +50,22 @@ def chunk_prefill_runs(monkeypatch) -> list:
 
     monkeypatch.setattr(kda_prefill, "run_chunk_prefill", counted)
     return runs
+
+
+@pytest.fixture
+def fast_prepare_builds(monkeypatch) -> list:
+    """The calls the split preparation makes to ``fast_prepare_program``, one entry each: the
+    call's strides, its last operand. Starts from an empty program cache."""
+    builds = []
+    split_prepare_program.cache_clear()
+    fast = prepare_split.fast_prepare_program
+
+    def counted(*args, **kwargs):
+        builds.append(args[-1])
+        return fast(*args, **kwargs)
+
+    monkeypatch.setattr(prepare_split, "fast_prepare_program", counted)
+    return builds
 
 
 @pytest.mark.smoke
@@ -589,9 +606,12 @@ def test_kda_bounded_gate_zero_gate_survives_overflowing_rate() -> None:
     [
         pytest.param(2, 192, None, None, marks=pytest.mark.smoke, id="dense"),
         pytest.param(1, 300, -5.0, [1, 63, 100, 136], marks=pytest.mark.full, id="bounded-packed"),
-        # The most sequences the SM90 one-launch preparation serves, and one more, which
-        # keeps the split launches.
+        # Two full chunks in a grid of three: the last chunk starts past the tensor.
+        pytest.param(1, 128, -5.0, [128], marks=pytest.mark.full, id="bounded-packed-one"),
+        # The most sequences each SM90 one-launch preparation serves, bounded and unbounded, and
+        # one more, which keeps the split launches.
         pytest.param(255, 65, -5.0, None, marks=pytest.mark.full, id="many-sequences"),
+        pytest.param(255, 65, None, None, marks=pytest.mark.full, id="many-unbounded-sequences"),
         pytest.param(256, 65, -5.0, None, marks=pytest.mark.full, id="more-sequences"),
     ],
 )
@@ -682,8 +702,11 @@ def test_kda_raw_gate_preserves_each_channel_decay(batch, heads) -> None:
     ],
 )
 def test_kda_bounded_gate_preserves_tiny_query_contributions(batch, heads) -> None:
-    """A tiny normalized query component retains a finite contribution from a large value."""
-    workload, op = _raw_gate_workload(batch, 64, 128, -5.0, heads=heads, scale=1.0)
+    """A tiny normalized query component retains a finite contribution from a large value.
+
+    The bound lies below the -9 the SM90 fast preparation serves: its bfloat16 factors do not
+    keep these contributions, nor the cancellations of the next tests."""
+    workload, op = _raw_gate_workload(batch, 64, 128, -10.0, heads=heads, scale=1.0)
     inputs = list(workload.gen_inputs())
     for index in (0, 1, 2, 4, 8):
         inputs[index].zero_()
@@ -705,7 +728,7 @@ def test_kda_bounded_gate_preserves_tiny_query_contributions(batch, heads) -> No
 )
 def test_kda_bounded_gate_preserves_near_cancelling_contributions(batch, heads) -> None:
     """Small channelwise gate differences preserve the finite residual of cancelling projections."""
-    workload, op = _raw_gate_workload(batch, 64, 128, -5.0, ["dt_bias"], heads=heads, scale=1.0)
+    workload, op = _raw_gate_workload(batch, 64, 128, -10.0, ["dt_bias"], heads=heads, scale=1.0)
     inputs = list(workload.gen_inputs())
     for index in (0, 1, 2, 3, 4, 8, 9):
         inputs[index].zero_()
@@ -772,7 +795,7 @@ def test_kda_raw_gate_preserves_finite_beta_correction() -> None:
 @pytest.mark.smoke
 def test_kda_bounded_gate_preserves_single_step_cancellation() -> None:
     """A single small gate difference retains the residual of two opposing channels."""
-    workload, op = _raw_gate_workload(1, 64, 128, -5.0, ["dt_bias"], heads=1, scale=1.0)
+    workload, op = _raw_gate_workload(1, 64, 128, -10.0, ["dt_bias"], heads=1, scale=1.0)
     inputs = list(workload.gen_inputs())
     for index in (0, 1, 2, 4, 8, 9):
         inputs[index].zero_()
@@ -1600,6 +1623,15 @@ _GLM_FLAGS = {
             marks=pytest.mark.smoke,
             id="fp16-given-gate",
         ),
+        # A bounded gate's fast preparation reads all five where they lie.
+        pytest.param(
+            {"S": 500, "H": 8, "HV": 16, "P": 2},
+            _GLM_FLAGS,
+            torch.bfloat16,
+            "all",
+            marks=pytest.mark.full,
+            id="bounded-grouped",
+        ),
         # Unnormalized grouped rows take the one-launch preparation, which reads q and k where
         # they lie.
         pytest.param(
@@ -1629,8 +1661,8 @@ _GLM_FLAGS = {
             marks=pytest.mark.full,
             id="unnormalized-split-concurrent",
         ),
-        # Packed sequences on 42 chunk heads, few enough that normalized rows keep the split
-        # launches; 6 heads leave a staged norm block across two tokens.
+        # Packed sequences on 42 chunk heads, few enough that normalized unbounded rows keep the
+        # split launches; 6 heads leave a staged norm block across two tokens.
         pytest.param(
             {
                 "S": 302,
@@ -1640,7 +1672,7 @@ _GLM_FLAGS = {
                 "HV": 6,
                 "P": 4,
             },
-            _GLM_FLAGS,
+            {**_GLM_FLAGS, "lower_bound": None},
             torch.bfloat16,
             "all",
             marks=pytest.mark.full,
@@ -1659,11 +1691,11 @@ _GLM_FLAGS = {
     ],
 )
 def test_kda_prefill_reads_projection_columns_in_place(
-    row: dict, flags: dict, dtype: torch.dtype, layout: str
+    row: dict, flags: dict, dtype: torch.dtype, layout: str, fast_prepare_builds
 ) -> None:
     """q, k and v as columns of one wide tensor, and with *layout* ``"all"`` g and beta of
     another: outputs and states match the reference and, bit for bit, the call on packed
-    copies; neither wide tensor changes."""
+    copies; neither wide tensor changes. The bounded gate's fast preparation reads q in place."""
     torch.manual_seed(42)
     row = dict(row)
     gate = ("A_log", "dt_bias") if flags.get("use_gate_in_kernel") else ()
@@ -1687,6 +1719,10 @@ def test_kda_prefill_reads_projection_columns_in_place(
         return out
 
     check(workload, op, *strided, runs=run)
+    # Only the bounded gate builds the fast preparation, and then over the strided q.
+    assert any(strides[0] is not None for strides in fast_prepare_builds) == (
+        flags.get("lower_bound") is not None
+    )
 
 
 @pytest.mark.parametrize(
@@ -1759,3 +1795,65 @@ def test_kda_copies_projection_columns_it_cannot_read_in_place(
     strided = (q, k, v, g, beta, *rest)
     _check_strided_equals_packed(op, strided)
     check(workload, op, *strided)
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_kda_fast_preparation_serves_only_bounded_normalized_bfloat16_128_wide_calls() -> None:
+    """The fast preparation takes raw gates with a lower bound of at least -9 over normalized
+    bfloat16 rows, 128-wide keys and values, at most 255 sequences and a moderate scale."""
+    served = {
+        "num_seqs": 255,
+        "dim_k": 128,
+        "dim_v": 128,
+        "dtype": "bfloat16",
+        "scale": 128**-0.5,
+        "l2norm": True,
+        "lower_bound": -9.0,
+    }
+    assert fast_prepare_serves(**served)
+    for declined in (
+        {"num_seqs": 256},
+        {"dim_k": 64},
+        {"dim_v": 64},
+        {"dtype": "float16"},
+        {"l2norm": False},
+        {"scale": 2.0**32},
+        {"lower_bound": None},
+        {"lower_bound": -9.5},
+    ):
+        assert not fast_prepare_serves(**{**served, **declined}), declined
+
+
+@pytest.mark.sm90
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_kda_fast_preparation_without_dt_bias_adds_none(fast_prepare_builds) -> None:
+    """Without dt_bias the fast preparation's program adds no bias to the raw gate."""
+    torch.manual_seed(7)
+    workload, op = _raw_gate_workload(1, 65, 128, -5.0, ["initial_state"])
+    check(workload, op, *workload.gen_inputs())
+    assert fast_prepare_builds
+
+
+@pytest.mark.sm90
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_kda_fast_preparation_keeps_entries_across_strongly_decayed_blocks(
+    fast_prepare_builds,
+) -> None:
+    """At the lowest bound served, entries of adjacent tokens in two blocks keep their value.
+
+    With A_log = dt_bias = 0 the log decay is -9 sigmoid(g): -9 for every token except every
+    16th from token 16, which does not decay. Its entry with the token before it is O(1),
+    although the two blocks' references lie more than 2^126 apart."""
+    torch.manual_seed(7)
+    workload, op = _raw_gate_workload(1, 256, 128, -9.0, ["initial_state", "dt_bias"])
+    inputs = list(workload.gen_inputs())
+    # sigmoid(20) is 1 and sigmoid(-100) is 0, each to within 3e-9.
+    inputs[3].fill_(20.0)
+    inputs[3][:, 16::16] = -100.0
+    inputs[8].zero_()
+    inputs[9].zero_()
+    check(workload, op, *inputs)
+    assert fast_prepare_builds

@@ -36,6 +36,10 @@ from tileops._kernels.linear_attention.prefill_common import (
     locate_live_chunk,
     token_tensor,
 )
+from tileops._kernels.linear_attention.prepare_fast import (
+    fast_prepare_program,
+    fast_prepare_serves,
+)
 from tileops._kernels.linear_attention.prepare_fused import (
     fused_prepare_program,
     fused_prepare_serves,
@@ -917,8 +921,8 @@ def split_prepare_program(*parameters, **options):
     takes the bound of one partial chunk per sequence, and the chunk CTAs past the live
     chunks find no rows. ``strides`` holds the elements between two tokens of ``q``, ``k``,
     ``v``, ``g`` and ``beta``, each ``None`` where that tensor is packed; without it all five
-    are. The one-launch ``prepare_fused`` program takes the calls it serves; its outputs
-    are these launches'.
+    are. Two one-launch programs take the calls they serve: ``prepare_fast``, whose outputs
+    round differently, and then ``prepare_fused``, whose outputs are these launches'.
     """
     H, heads, dim_k, dim_v, chunk_size, dtype, scale, l2, tokens, sequences = parameters[:10]
     # The lane mappings below cover 64 or 128 channels in 64-token chunks.
@@ -929,26 +933,32 @@ def split_prepare_program(*parameters, **options):
     raw = options["gate_in_kernel"]
     strides = options.get("strides", (None,) * 5)
     q_stride, k_stride, v_stride, g_stride, beta_stride = strides
+    # The one-launch preparations take the operands `run` below takes, the raw gate's two after
+    # the offsets.
+    one_launch = (
+        tokens,
+        sequences,
+        heads,
+        H,
+        dim_k,
+        dim_v,
+        dtype,
+        scale,
+        l2,
+        raw,
+        raw and options["has_dt_bias"],
+        options["lower_bound"] if raw else None,
+        beta_sigmoid,
+        allow_neg_eigval,
+        grid_chunks,
+        strides,
+    )
+    if raw and fast_prepare_serves(
+        sequences, dim_k, dim_v, dtype, scale, l2, options["lower_bound"]
+    ):
+        return fast_prepare_program(*one_launch)
     if fused_prepare_serves(tokens, sequences, heads, dim_k, dim_v, l2):
-        # Takes the operands `run` below takes, the raw gate's two after the offsets.
-        return fused_prepare_program(
-            tokens,
-            sequences,
-            heads,
-            H,
-            dim_k,
-            dim_v,
-            dtype,
-            scale,
-            l2,
-            raw,
-            raw and options["has_dt_bias"],
-            options["lower_bound"] if raw else None,
-            beta_sigmoid,
-            allow_neg_eigval,
-            grid_chunks,
-            strides,
-        )
+        return fused_prepare_program(*one_launch)
     gate = _gate_program(
         tokens,
         sequences,
