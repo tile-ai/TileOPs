@@ -13,6 +13,7 @@ import tileops
 _PUBLIC_MODULES = (
     "tileops",
     *(f"tileops.{family}" for family in tileops._FAMILIES),
+    *(f"tileops.contracts.{family}" for family in tileops._FAMILIES),
     "tileops.authoring",
     "tileops.backend",
     "tileops.manifest",

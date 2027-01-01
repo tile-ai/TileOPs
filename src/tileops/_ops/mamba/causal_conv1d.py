@@ -11,14 +11,14 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.mamba.call_spec import (
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.mamba import (
     CausalConv1dCall,
     CausalConv1dFwdInterface,
     CausalConv1dUpdateCall,
     CausalConv1dUpdateFwdInterface,
 )
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 
 __all__ = ["CausalConv1dFwdOp", "CausalConv1dUpdateFwdOp"]
 

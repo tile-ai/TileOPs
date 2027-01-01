@@ -9,22 +9,27 @@ from tests.cuda_graph_contract import CapturedGraph, check_pdl_replay, check_rep
 from tests.ops.gemm_template_helpers import record_specs
 from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops._kernels.gemm.call_spec import GEMMCall, GEMMINT8W8A8Call, GEMMW4A8Call, GEMMW4A16Call
-from tileops._kernels.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
-from tileops._kernels.gemm.fp8 import _GEMMFP8Kernel
-from tileops._kernels.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
-from tileops._kernels.gemm.fp8_swap_ab import GEMMFP8SwapABKernel, _stream_config
-from tileops._kernels.gemm.heuristics import (
+from tileops._utils import calibration_key, device_facts
+from tileops.backend import BUILTIN, OpNotAvailableError
+from tileops.contracts.gemm import GEMMCall, GEMMINT8W8A8Call, GEMMW4A8Call, GEMMW4A16Call
+from tileops.elementwise import SiLUAndMulFwdOp
+from tileops.gemm import GEMMFP8FwdOp, GEMMFwdOp, GEMMINT8W8A8FwdOp, GEMMW4A8FwdOp, GEMMW4A16FwdOp
+from tileops.quantization import FP8QuantPerTokenGroupFwdOp
+from tileops_nvidia_h200.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
+from tileops_nvidia_h200.gemm.fp8 import _GEMMFP8Kernel
+from tileops_nvidia_h200.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
+from tileops_nvidia_h200.gemm.fp8_swap_ab import GEMMFP8SwapABKernel, _stream_config
+from tileops_nvidia_h200.gemm.heuristics import (
     _ring_config,
     best_config,
     gemv_config,
     gemv_registers,
     int8_pingpong_grid,
 )
-from tileops._kernels.gemm.w4a8_decode import _select_config as select_w4a8_decode_config
-from tileops._kernels.gemm.w4a8_prefill import GEMMW4A8PrefillKernel
-from tileops._kernels.gemm.w4a8_repack import stored_scale_tables
-from tileops._kernels.gemm.w4a16 import (
+from tileops_nvidia_h200.gemm.w4a8_decode import _select_config as select_w4a8_decode_config
+from tileops_nvidia_h200.gemm.w4a8_prefill import GEMMW4A8PrefillKernel
+from tileops_nvidia_h200.gemm.w4a8_repack import stored_scale_tables
+from tileops_nvidia_h200.gemm.w4a16 import (
     GEMMW4A16Kernel,
     _cross_tile_wgmma,
     _drained_ring,
@@ -32,12 +37,7 @@ from tileops._kernels.gemm.w4a16 import (
     _pair_reduced,
     _select_config,
 )
-from tileops._kernels.gemm.w4a16_repack import W4A16RepackKernel
-from tileops._utils import calibration_key, device_facts
-from tileops.backend import BUILTIN, OpNotAvailableError
-from tileops.elementwise import SiLUAndMulFwdOp
-from tileops.gemm import GEMMFP8FwdOp, GEMMFwdOp, GEMMINT8W8A8FwdOp, GEMMW4A8FwdOp, GEMMW4A16FwdOp
-from tileops.quantization import FP8QuantPerTokenGroupFwdOp
+from tileops_nvidia_h200.gemm.w4a16_repack import W4A16RepackKernel
 from workloads.device import run_device
 from workloads.gemm import (
     GEMMFP8Workload,
@@ -4346,7 +4346,7 @@ def test_gemm_w4a8_decode_publishes_a_grid_with_the_workspace_it_sizes() -> None
     import gc
     import weakref
 
-    from tileops._kernels.gemm.w4a8_decode import GEMMW4A8DecodeKernel
+    from tileops_nvidia_h200.gemm.w4a8_decode import GEMMW4A8DecodeKernel
 
     # One CTA per 64-row tile by default; every SM then splits tiles across CTAs, and a
     # sixth stage pushes the units' partial sums out of shared memory.

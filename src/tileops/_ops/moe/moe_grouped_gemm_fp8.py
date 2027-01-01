@@ -7,8 +7,8 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.moe.call_spec import FP8_DECODE_ROWS, MGroupedGEMMFP8FwdInterface
 from tileops._ops.moe._scaled_grouped_gemm import _ScaledGroupedGEMMOp
+from tileops.contracts.moe import FP8_DECODE_ROWS, MGroupedGEMMFP8FwdInterface
 
 __all__ = ["MoEGroupedGEMMFP8FwdOp"]
 

@@ -9,12 +9,12 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.attention.call_spec import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._ops.op_base import Op
+from tileops.contracts.attention import (
     PagedKVCacheWriteCall,
     PagedKVCacheWriteFwdInterface,
 )
-from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops.op_base import Op
 
 __all__ = ["PagedKVCacheWriteFwdOp"]
 

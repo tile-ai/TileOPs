@@ -449,6 +449,7 @@ def test_no_abstract_op_class_is_instantiated_anywhere():
     offenders = []
     for path in (
         list((root / "src").rglob("*.py"))
+        + list((root / "targets").rglob("*.py"))
         + list((root / "tests").rglob("*.py"))
         + list((root / "benchmarks").rglob("*.py"))
     ):

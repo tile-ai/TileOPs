@@ -21,6 +21,13 @@ from typing import NamedTuple
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def kernel_packages(root: Path = REPO_ROOT) -> dict[str, Path]:
+    """The kernel packages under ``targets/<vendor>/<device>/``, by import name."""
+    return {
+        init.parent.name: init.parent for init in sorted(root.glob("targets/*/*/*/__init__.py"))
+    }
+
+
 def use_source_tree() -> None:
     """Import ``tileops`` from ``src/``: a hook runs where the package is not installed."""
     if str(REPO_ROOT / "src") not in sys.path:

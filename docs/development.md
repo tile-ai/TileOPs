@@ -11,14 +11,14 @@ A CUDA-capable GPU is required for in-tree kernel tests. See [Prerequisites](../
 ```bash
 git clone https://github.com/tile-ai/TileOPs
 cd TileOPs
-pip install -e . --group dev -c constraints.txt
+pip install -e . -e ./targets/nvidia/h200 --group dev -c constraints.txt
 pre-commit install
 ```
 
 If CUDA and TileLang are already installed system-wide and the build fails while re-resolving them, skip build isolation:
 
 ```bash
-PIP_NO_BUILD_ISOLATION=1 pip install -e . --group dev -c constraints.txt
+PIP_NO_BUILD_ISOLATION=1 pip install -e . -e ./targets/nvidia/h200 --group dev -c constraints.txt
 ```
 
 The `dev` dependency group (pip 25.1 or later) adds the linters, pre-commit, pytest and its plugins, the references tests import (einops, flash-linear-attention, safetensors, transformers) and ninja for the PrivateUse1 test backend. The `bench` dependency group adds the baseline libraries the benchmarks compare against — see [Benchmarks](#benchmarks).
@@ -33,7 +33,7 @@ docker run --rm -it --gpus all \
   ghcr.io/tile-ai/tileops-dev:cuda13.2-torch2.14-tilelang0.1.16
 
 # inside the container
-pip install -e . --no-deps
+pip install -e . -e ./targets/nvidia/h200 --no-deps
 python -m pytest -q tests -m smoke
 ```
 
@@ -177,7 +177,7 @@ reStructuredText, or an `Args:` left on a class.
 Benchmarks compare against external baselines, which the `bench` dependency group pulls in. vLLM pins an older TileLang than TileOPs and caps transformers below the `dev` group's pin, and only uv can replace those pins:
 
 ```bash
-UV_NO_BUILD_ISOLATION=1 uv pip install -e . --group dev --group bench \
+UV_NO_BUILD_ISOLATION=1 uv pip install -e . -e ./targets/nvidia/h200 --group dev --group bench \
   -c constraints.txt --override .github/runner/overrides.txt
 ```
 
@@ -196,10 +196,10 @@ Benchmark reporting rules and tolerances are in [design/testing.md](design/testi
 
 ## Packaging check
 
-To build the wheel and check its metadata:
+To build the archives of `tileops` and its kernel package and check their metadata:
 
 ```bash
 pip install build twine
-python -m build
+python -m build && python -m build targets/nvidia/h200 --outdir dist
 twine check dist/*
 ```

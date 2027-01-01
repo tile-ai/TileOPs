@@ -22,7 +22,7 @@ The contracts beside [ops-design.md](ops-design.md): what the base classes guara
 
 - **Op class:** `{PascalCaseName}{Direction}Op`. `Direction` ∈ {`Fwd`, `Bwd`}, mandatory. Abbreviation casing: `RMSNormFwdOp`, `SSDRecurrentFwdOp` — fully uppercase per [code-style.md](../code-style.md). Slot [S6](op-slot-rules.md#slot-s6).
 - **Kernel class:** `{PascalCaseName}Kernel`, naming the algorithm and its variant, e.g. `BatchNormBwdSplitKernel`. No direction suffix is required: the interface it inherits carries the direction.
-- **Kernel interface:** `{PascalCaseName}{Direction}Interface`, beside the call spec it names, in the family's `call_spec.py`, which imports no kernel module and no TileLang. Same direction-suffix rule as the op class: variant words precede the direction, e.g. `BatchNormTrainFwdInterface`.
+- **Kernel interface:** `{PascalCaseName}{Direction}Interface`, beside the call spec it names, in `tileops.contracts.<family>`, which imports no kernel module and no TileLang. Same direction-suffix rule as the op class: variant words precede the direction, e.g. `BatchNormTrainFwdInterface`.
 - **Dispatch keys:** `snake_case`, decoupled from Kernel class names. Slot [S14](op-slot-rules.md#slot-s14).
 - **Builder functions:** `snake_case`.
 - **Filenames:** all-lowercase with underscores. Multi-word abbreviations stay fully lowercase (`rms_norm.py`, `ssd_decode.py`; never `RMSNorm.py` or `Ssd_decode.py`). Norm-related names never contract (`rms_norm`, not `rmsnorm`).

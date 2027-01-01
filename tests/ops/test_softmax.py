@@ -13,11 +13,11 @@ from tests.ops.reduction_helpers import check_reduction
 from tests.run_device import requires_run_device
 from tests.workload_test_base import check
 from tileops._kernels.kernel_base import CompiledProgram
-from tileops._kernels.reduction.call_spec import SoftmaxCall
-from tileops._kernels.reduction.softmax_on_chip import SoftmaxClusterSplitKernel
-from tileops._kernels.tiling import ALIGNMENT
 from tileops._ops.reduction.softmax import LogSoftmaxFwdOp, LogSumExpFwdOp, SoftmaxFwdOp
 from tileops._utils import device_facts
+from tileops.contracts.reduction import SoftmaxCall
+from tileops_nvidia_h200.reduction.softmax_on_chip import SoftmaxClusterSplitKernel
+from tileops_nvidia_h200.tiling import ALIGNMENT
 from workloads.device import run_device
 from workloads.numerics import compare_outputs
 from workloads.reduction import (

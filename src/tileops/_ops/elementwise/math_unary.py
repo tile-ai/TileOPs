@@ -3,14 +3,14 @@
 from collections.abc import Mapping
 from typing import ClassVar
 
-from tileops._kernels.elementwise.call_spec import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._ops.elementwise._base import ELEMENTWISE, UnaryOp
+from tileops.backend import Target
+from tileops.contracts.elementwise import (
     ReciprocalFwdInterface,
     RoundCall,
     RoundFwdInterface,
 )
-from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops.elementwise._base import ELEMENTWISE, UnaryOp
-from tileops.backend import Target
 
 
 class ExpFwdOp(UnaryOp):

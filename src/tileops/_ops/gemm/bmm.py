@@ -6,7 +6,10 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.gemm.call_spec import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.gemm import (
     BMMCall,
     BMMFP8Call,
     BMMFP8FwdInterface,
@@ -16,9 +19,6 @@ from tileops._kernels.gemm.call_spec import (
     BMMW8A16Call,
     BMMW8A16FwdInterface,
 )
-from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 
 __all__ = ["BMMFP8FwdOp", "BMMFwdOp", "BMMW8A16FwdOp"]
 

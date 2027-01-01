@@ -5,12 +5,12 @@ import torch
 import torch.nn.functional as F
 
 from tests.workload_test_base import FixtureBase, check, misaligned
-from tileops._kernels.norm.instance_norm import (
+from tileops._ops._signature_codegen import CheckError
+from tileops._ops.norm.instance_norm import InstanceNormFwdOp
+from tileops_nvidia_h200.norm.instance_norm import (
     InstanceNormFwdTrainKernel,
     InstanceNormFwdTrainSingleKernel,
 )
-from tileops._ops._signature_codegen import CheckError
-from tileops._ops.norm.instance_norm import InstanceNormFwdOp
 from workloads.device import run_device
 from workloads.norm import (
     InstanceNormFarFromZeroWorkload,

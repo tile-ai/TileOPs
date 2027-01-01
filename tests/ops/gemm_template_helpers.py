@@ -18,7 +18,7 @@ def skip_off_a_132_sm_h200() -> None:
 
 def record_specs(monkeypatch) -> list:
     """The template specs the launches compile, in compile order."""
-    import tileops._kernels.gemm.persistent.template as template
+    import tileops_nvidia_h200.gemm.persistent.template as template
 
     specs = []
     build = template._grouped_gemm_kernel
@@ -33,8 +33,8 @@ def record_specs(monkeypatch) -> list:
 
 def count_tuning_readings(monkeypatch) -> list:
     """The timing readings tuning a template kernel takes, one entry each."""
-    import tileops._kernels.gemm.persistent.wrapper as wrapper
-    import tileops._kernels.moe.shared_expert_mlp as shared_expert_mlp
+    import tileops_nvidia_h200.gemm.persistent.wrapper as wrapper
+    import tileops_nvidia_h200.moe.shared_expert_mlp as shared_expert_mlp
 
     readings = []
     read = wrapper.candidate_busy_ms

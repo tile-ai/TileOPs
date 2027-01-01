@@ -4,13 +4,13 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.linear_attention.call_spec import (
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.linear_attention import (
     DeltaNetChunkBwdInterface,
     DeltaNetChunkCall,
     DeltaNetChunkFwdInterface,
 )
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 
 __all__ = ["DeltaNetChunkBwdOp", "DeltaNetChunkFwdOp"]
 

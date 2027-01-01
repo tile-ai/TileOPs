@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from tests.workload_test_base import check, misaligned
-from tileops._kernels.mamba.call_spec import SelectiveScanCall
+from tileops.contracts.mamba import SelectiveScanCall
 from tileops.mamba import SelectiveScanFwdOp
 from workloads.device import run_device
 from workloads.mamba import SelectiveScanFwdCall

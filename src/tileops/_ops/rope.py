@@ -25,16 +25,16 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.rope.call_spec import (
+from tileops._ops._signature_codegen import snapshot
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.rope import (
     RoPECall,
     RoPECosSinCall,
     RoPECosSinFwdInterface,
     RoPENeoxPositionIdsFwdInterface,
     RoPENonNeoxFwdInterface,
 )
-from tileops._ops._signature_codegen import snapshot
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 
 __all__ = [
     "LongRoPEFwdOp",

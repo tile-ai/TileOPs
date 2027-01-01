@@ -10,15 +10,15 @@ import torch
 
 from tests.tuning_stubs import Stub, lowest_in_the_middle, unavailable
 from tests.workload_test_base import FixtureBase, check, smoke_first
-from tileops._kernels.norm import batch_norm_train_split
-from tileops._kernels.norm.batch_norm_train import (
+from tileops._ops.norm.batch_norm import BatchNormBwdOp, BatchNormFwdOp
+from tileops._utils import cupti
+from tileops_nvidia_h200.norm import batch_norm_train_split
+from tileops_nvidia_h200.norm.batch_norm_train import (
     BatchNormFwdTrainKernel,
     BatchNormFwdTrainWholeKernel,
 )
-from tileops._kernels.norm.batch_norm_train_split import BatchNormFwdTrainSplitKernel
-from tileops._kernels.norm.batch_norm_train_wide import BatchNormFwdTrainWideKernel
-from tileops._ops.norm.batch_norm import BatchNormBwdOp, BatchNormFwdOp
-from tileops._utils import cupti
+from tileops_nvidia_h200.norm.batch_norm_train_split import BatchNormFwdTrainSplitKernel
+from tileops_nvidia_h200.norm.batch_norm_train_wide import BatchNormFwdTrainWideKernel
 from workloads.device import run_device, run_device_available
 from workloads.norm import (
     BatchNormBwdWorkload,

@@ -9,11 +9,11 @@ from tests.ops.gemm_template_helpers import (
     count_tuning_readings,
 )
 from tests.workload_test_base import add_kernel, check
-from tileops._kernels.gemm.call_spec import GEMMCall
-from tileops._kernels.gemm.dense import GEMMTMAKernel
-from tileops._kernels.moe.shared_expert_mlp import SharedExpertMLPKernel
 from tileops._ops.moe import FusedMoESharedExpertFwdOp, SharedExpertMLPFwdOp
 from tileops._ops.moe.fused_moe import FusedMoEFwdOp
+from tileops.contracts.gemm import GEMMCall
+from tileops_nvidia_h200.gemm.dense import GEMMTMAKernel
+from tileops_nvidia_h200.moe.shared_expert_mlp import SharedExpertMLPKernel
 from workloads.device import run_device
 from workloads.moe import FusedMoESharedExpertWorkload, SharedExpertMLPWorkload
 from workloads.workload_base import manifest_call

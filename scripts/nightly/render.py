@@ -508,7 +508,7 @@ def _coverage_section(signals: dict) -> list[str]:
     )
     lines.append("")
     lines.append(
-        f"Everything outside `_kernels/` accounts for {s['untested_lines']} untested "
+        f"Everything outside the kernels accounts for {s['untested_lines']} untested "
         "lines; the two rows above carry the ones with an owner. Track the "
         "direction, not the absolute value. Smoke-only cases run in "
         "`gpu-smoke.yml`, so code reached solely by them counts as untested here."

@@ -3,10 +3,10 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.gemm.grouped.call_spec import GroupedGEMMCall, GroupedGEMMFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.gemm import GroupedGEMMCall, GroupedGEMMFwdInterface
 
 __all__ = ["GroupedGEMMFwdOp"]
 

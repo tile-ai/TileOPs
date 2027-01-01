@@ -34,8 +34,8 @@ jobs:
       - name: Install the checkout's TileOPs over the image's copy
         run: |
           python -m pip install build twine setuptools-scm
-          python -m pip install --no-deps --no-build-isolation -e .
-          python -c 'import os, sys, tileops; sys.exit(not tileops.__file__.startswith(os.getcwd() + "/"))'
+          python -m pip install --no-deps --no-build-isolation -e . -e ./targets/nvidia/h200
+          python -c "import os, sys, tileops, tileops_nvidia_h200 as kernels; sys.exit(not all(m.__file__.startswith(os.getcwd() + '/') for m in (tileops, kernels)))"
 
       - name: Build the plugin
         run: |

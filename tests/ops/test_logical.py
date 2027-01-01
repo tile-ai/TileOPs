@@ -7,8 +7,8 @@ import pytest
 import torch
 
 from tests.workload_test_base import FixtureBase, check
-from tileops._kernels.elementwise._base import UnaryKernel
 from tileops._ops.elementwise import LogicalAndFwdOp, LogicalNotFwdOp, LogicalOrFwdOp
+from tileops_nvidia_h200.elementwise._base import UnaryKernel
 from workloads.device import run_device
 from workloads.elementwise import LogicalCase, LogicalNotWorkload
 

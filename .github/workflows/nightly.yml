@@ -70,7 +70,7 @@ jobs:
           PIP_CACHE_DIR: ${{ runner.temp }}/pip
         run: |
           python -m pip install --upgrade "pip>=25.1"
-          pip install -e . --group dev -c constraints.txt
+          pip install -e . -e ./targets/nvidia/h200 --group dev -c constraints.txt
 
       - name: Run the suite outside tests/ops on a PrivateUse1 test backend
         # Tests marked structural run in preflight compile-contract-gate instead.
@@ -291,7 +291,7 @@ jobs:
           # gpu-smoke.yml and their code reads as untested here.
           # tests/models runs in the model-test job.
           # Retain captured case stdout/stderr in JUnit, including passing tests.
-          python3 -m pytest tests/ --ignore=tests/models -m "full or nightly" -v --tb=short --timeout=900 --timeout-method=thread --junit-xml=test_results.xml --cov=tileops --cov-branch --cov-report=html:htmlcov --cov-report=xml:coverage.xml \
+          python3 -m pytest tests/ --ignore=tests/models -m "full or nightly" -v --tb=short --timeout=900 --timeout-method=thread --junit-xml=test_results.xml --cov=tileops --cov=tileops_nvidia_h200 --cov-branch --cov-report=html:htmlcov --cov-report=xml:coverage.xml \
             --capture=fd \
             -o junit_logging=out-err \
             -o junit_log_passing_tests=true | tee tileops_op_test.log
@@ -778,7 +778,7 @@ jobs:
           exec > >(tee packaging.log) 2>&1
 
           python3 -m pip install -c constraints.txt build
-          python3 -m build --wheel
+          for project in . targets/*/*/; do python3 -m build --wheel "$project" --outdir dist; done
           ls -lh dist/*.whl
 
           echo "=== Runtime cache env ==="
@@ -788,7 +788,7 @@ jobs:
           # torch and tilelang come from the image; the release workflow runs the same
           # script with --deps pypi.
           bash scripts/ci/verify_installed_wheel.sh \
-            --wheel "$(ls dist/*.whl)" --deps image --work-dir packaging-verify
+            --dist-dir dist --deps image --work-dir packaging-verify
         shell: bash
 
       - name: Upload wheel artifact

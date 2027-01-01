@@ -11,7 +11,6 @@ from tests.ops.elementwise_helpers import (
     full_occupancy_bounds,
 )
 from tests.workload_test_base import FixtureBase, check, misaligned
-from tileops._kernels.elementwise._base import UnaryKernel
 from tileops._ops.elementwise import (
     ELUFwdOp,
     GELUFwdOp,
@@ -28,6 +27,7 @@ from tileops._ops.elementwise import (
     SoftplusFwdOp,
     TanhFwdOp,
 )
+from tileops_nvidia_h200.elementwise._base import UnaryKernel
 from workloads.device import run_device
 from workloads.elementwise import (
     ElementwiseWorkload,

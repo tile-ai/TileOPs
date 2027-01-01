@@ -4,7 +4,10 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.pool.call_spec import (
+from tileops._ops._spatial import per_axis_values
+from tileops._ops.pool._window_pool import _WindowPoolFwdOpBase
+from tileops.backend import Target
+from tileops.contracts.pool import (
     MaxPool1dFwdInterface,
     MaxPool1dIndicesFwdInterface,
     MaxPool2dFwdInterface,
@@ -13,9 +16,6 @@ from tileops._kernels.pool.call_spec import (
     MaxPool3dIndicesFwdInterface,
     MaxPoolCall,
 )
-from tileops._ops._spatial import per_axis_values
-from tileops._ops.pool._window_pool import _WindowPoolFwdOpBase
-from tileops.backend import Target
 
 __all__ = [
     "MaxPool1dFwdOp",

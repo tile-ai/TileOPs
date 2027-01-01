@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""Flag names a header under ``src/tileops/csrc/`` defines outside ``namespace tileops``.
+"""Flag names a header under a ``csrc/`` defines outside ``namespace tileops``.
 
 A kernel calls ``tileops::<name>``, which no TileLang ``tl::<name>`` can collide with. Flags
 a declaration at file scope outside ``namespace tileops``, any ``namespace tl``, a
 ``tileops_`` or ``__tl_`` prefix, and a macro without the ``TILEOPS_`` prefix.
 
-Default scan: the ``.h``, ``.cuh`` and ``.hpp`` files under ``src/tileops/csrc/``.
+Default scan: the ``.h``, ``.cuh`` and ``.hpp`` files under ``src/tileops/csrc/`` and each
+kernel package's ``csrc/``.
 """
 
 import re
 import sys
 from pathlib import Path
 
-from common import lint_files, relative
+from common import kernel_packages, lint_files, relative
 
-SCANNED = ("src/tileops/csrc",)
+# The core's ``csrc`` directory and that of each kernel package.
+SCANNED = (
+    "src/tileops/csrc",
+    *(f"{relative(package)}/csrc" for package in kernel_packages().values()),
+)
 
 _TOKEN = re.compile(
     r"""

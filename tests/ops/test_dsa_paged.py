@@ -1,9 +1,9 @@
 import pytest
 import torch
 
-from tileops._kernels.attention.call_spec import DSAPagedCall as DSAPagedKernelCall
 from tileops.attention import DSAPagedFwdOp
 from tileops.backend import OpNotAvailableError
+from tileops.contracts.attention import DSAPagedCall as DSAPagedKernelCall
 from workloads.attention.dsa import DSAPagedCall
 from workloads.device import run_device
 from workloads.numerics import Request, verify

@@ -5,10 +5,10 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise.call_spec import ElementwiseCall, WhereFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.elementwise._base import ELEMENTWISE
 from tileops._ops.op_base import Op
+from tileops.contracts.elementwise import ElementwiseCall, WhereFwdInterface
 
 
 class WhereFwdOp(Op):

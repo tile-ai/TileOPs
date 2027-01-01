@@ -7,9 +7,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.norm.call_spec import LayerNormFwdInterface
 from tileops._ops.norm._base import _LayerNormFamilyOp
 from tileops.backend import Target
+from tileops.contracts.norm import LayerNormFwdInterface
 
 __all__ = ["LayerNormFwdOp"]
 

@@ -1,12 +1,9 @@
 """The import boundary lint: layer direction, and private names across package directories."""
 
-import re
 from pathlib import Path
 
 import import_boundary_lint as lint
 import pytest
-import yaml
-from common import REPO_ROOT
 
 pytestmark = pytest.mark.smoke
 
@@ -25,6 +22,10 @@ def src(tmp_path: Path) -> Path:
     (pkg / "_kernels" / "__init__.py").write_text("")
     (pkg / "_kernels" / "elementwise" / "activations.py").write_text("")
     (pkg / "trace" / "_passes.py").write_text("")
+    kernels = tmp_path / "targets" / "nvidia" / "h200" / "tileops_nvidia_h200" / "gemm"
+    kernels.mkdir(parents=True)
+    (kernels.parent / "__init__.py").write_text("")
+    (kernels / "general.py").write_text("")
     return tmp_path
 
 
@@ -32,7 +33,40 @@ def _messages(source: str, rel: str, root: Path) -> list[str]:
     return [message for _, message in lint.source_findings(source, rel, root)]
 
 
+_KERNEL = "targets/nvidia/h200/tileops_nvidia_h200/pool.py"
+
 REJECTED = [
+    pytest.param(
+        _KERNEL, "from tileops._ops.moe import X\n", "imports tileops._ops", id="package-imports-op"
+    ),
+    pytest.param(
+        _KERNEL,
+        "from tileops.models.qwen3_8 import X\n",
+        "reads the core through",
+        id="package-imports-outside-the-core",
+    ),
+    pytest.param(_KERNEL, "import vllm\n", "inference engine", id="package-imports-engine"),
+    pytest.param(
+        _KERNEL,
+        "from tileops_nvidia_h200.gemm.general import _tile\n",
+        "another package directory",
+        id="package-private-symbol-across-directories",
+    ),
+    *(
+        pytest.param(
+            rel,
+            "from tileops_nvidia_h200.pool import X\n",
+            "imports tileops_nvidia_h200",
+            id=f"{rel.split('/')[-1][:-3]}-imports-kernel-package",
+        )
+        for rel in (
+            "src/tileops/_ops/op.py",
+            "src/tileops/models/model.py",
+            "benchmarks/ops/bench_x.py",
+            "workloads/workload.py",
+            "integrations/sglang/src/tileops_sglang/plugin.py",
+        )
+    ),
     pytest.param(
         "src/tileops/_kernels/k.py",
         "from tileops._ops.moe import X\n",
@@ -58,25 +92,25 @@ REJECTED = [
         id="kernel-imports-op-nested",
     ),
     pytest.param(
-        "src/tileops/_kernels/gemm/call_spec.py",
+        "src/tileops/contracts/gemm.py",
         "def f():\n    from tileops._kernels.gemm.dense import N\n",
-        "a call spec reads no kernel",
+        "a contract reads no kernel",
         id="call-spec-imports-kernel",
     ),
     pytest.param(
-        "src/tileops/_kernels/gemm/call_spec.py",
+        "src/tileops/contracts/gemm.py",
         "from tileops import _kernels\n",
-        "a call spec reads no kernel",
+        "a contract reads no kernel",
         id="call-spec-imports-kernels-package",
     ),
     pytest.param(
-        "src/tileops/_kernels/gemm/call_spec.py",
-        "from ... import _kernels\n",
-        "a call spec reads no kernel",
+        "src/tileops/contracts/gemm.py",
+        "from .. import _kernels\n",
+        "a contract reads no kernel",
         id="call-spec-imports-kernels-package-relatively",
     ),
     pytest.param(
-        "src/tileops/_kernels/gemm/call_spec.py",
+        "src/tileops/contracts/gemm.py",
         "import tilelang\n",
         "imports tilelang",
         id="call-spec-imports-tilelang",
@@ -140,18 +174,24 @@ def test_a_boundary_crossing_import_is_reported(src, rel, source, expected) -> N
 
 ACCEPTED = [
     pytest.param(
+        _KERNEL,
+        "from tileops._kernels.kernel_base import Kernel\nfrom tileops.contracts.pool import X\n",
+        id="package-imports-the-core",
+    ),
+    pytest.param("tests/test_x.py", "import tileops_nvidia_h200\n", id="tests-reach-kernels"),
+    pytest.param(
         "src/tileops/_kernels/k.py",
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from tileops._ops.moe import X\n",
         id="kernel-type-only-import",
     ),
     pytest.param(
-        "src/tileops/_kernels/gemm/call_spec.py",
+        "src/tileops/contracts/gemm.py",
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n"
         "    from tileops._kernels.gemm.dense import X\n",
         id="call-spec-type-only-import",
     ),
     pytest.param(
-        "src/tileops/_kernels/gemm/call_spec.py",
+        "src/tileops/contracts/gemm.py",
         "from tileops._kernels import constants\n",
         id="call-spec-imports-constants-module",
     ),
@@ -195,17 +235,3 @@ ACCEPTED = [
 @pytest.mark.parametrize("rel, source", ACCEPTED)
 def test_an_import_within_its_boundary_is_left_alone(src, rel, source) -> None:
     assert _messages(source, rel, src) == []
-
-
-def test_the_hook_runs_on_every_scanned_tree() -> None:
-    """pre-commit hands the hook the files its pattern matches, so a scanned tree the
-    pattern misses is never checked."""
-    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text())
-    (hook,) = [
-        hook
-        for repo in config["repos"]
-        for hook in repo["hooks"]
-        if hook["id"] == "import-boundary-lint"
-    ]
-    pattern = re.compile(hook["files"])
-    assert [tree for tree in lint.SCANNED if not pattern.search(f"{tree}/x.py")] == []

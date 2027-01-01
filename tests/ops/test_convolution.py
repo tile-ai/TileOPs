@@ -201,7 +201,7 @@ def test_conv1d(
     ids=["fp16-odd-output", "bf16-bias-even-output"],
 )
 def test_conv1d_short_waveform(dtype, bias, length):
-    from tileops._kernels.convolution.conv1d import Conv1dDirectKernel
+    from tileops_nvidia_h200.convolution.conv1d import Conv1dDirectKernel
 
     x = torch.randn(1, 1, length, device=run_device(), dtype=dtype)
     weight = torch.randn(16, 1, 5, device=x.device, dtype=dtype)
@@ -624,7 +624,7 @@ def test_conv2d_batch_with_partial_tile_leaves_the_symmetric_kernel() -> None:
     ],
 )
 def test_conv2d_highres_default_preserves_tile_constraints(shape):
-    from tileops._kernels.convolution.conv2d import Conv2dSymmetricKernel
+    from tileops_nvidia_h200.convolution.conv2d import Conv2dSymmetricKernel
 
     x = torch.randn(shape, device=run_device(), dtype=torch.float16) * 0.125
     weight = torch.randn(256, shape[1], 3, 3, device=x.device, dtype=x.dtype) * 0.125
@@ -653,8 +653,8 @@ def test_conv2d_symmetric_split_contraction(n: int, h: int, dtype: torch.dtype, 
     its own slice of the workspace, and the sum reads every split and adds the bias once. A
     31x31 output ends inside an output tile, and its 961-element rows are not a multiple of the
     sum's vector width."""
-    from tileops._kernels.convolution.conv2d import Conv2dSymmetricKernel
     from tileops._perf import find_profile
+    from tileops_nvidia_h200.convolution.conv2d import Conv2dSymmetricKernel
 
     if find_profile(torch.cuda.get_device_name(run_device())) is None:
         pytest.skip("the split is priced from the device's GPU profile, and this device has none")
@@ -676,7 +676,7 @@ def test_conv2d_symmetric_split_contraction(n: int, h: int, dtype: torch.dtype, 
 def test_conv2d_symmetric_keeps_whole_tiles(shape: tuple) -> None:
     """A grid whose K blocks saved fall below the partials and the summing launch keeps one
     CTA per output tile; so does every grid on a device without a GPU profile."""
-    from tileops._kernels.convolution.conv2d import Conv2dSymmetricKernel
+    from tileops_nvidia_h200.convolution.conv2d import Conv2dSymmetricKernel
 
     n, c_in, h, w, c_out = shape
     x = torch.randn(n, c_in, h, w, device=run_device(), dtype=torch.float16)
@@ -692,7 +692,7 @@ def test_conv2d_symmetric_keeps_whole_tiles(shape: tuple) -> None:
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 def test_conv2d_depthwise_warp_bf16_bias():
-    from tileops._kernels.convolution.conv2d import DepthwiseConv2dWarpKernel
+    from tileops_nvidia_h200.convolution.conv2d import DepthwiseConv2dWarpKernel
 
     channels = 2
     x = torch.randn(1, channels, 16, 32, device=run_device(), dtype=torch.bfloat16)

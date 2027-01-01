@@ -7,10 +7,10 @@ import torch
 
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import FixtureBase, check
-from tileops._kernels.attention.varlen import VarlenKernel
 from tileops._perf.formulas import visible_scores
 from tileops.attention import GQAVarlenFwdOp
 from tileops.backend import OpNotAvailableError
+from tileops_nvidia_h200.attention.varlen import VarlenKernel
 from workloads.attention.gqa.varlen import GQAVarlenFwdWorkload
 from workloads.device import run_device
 

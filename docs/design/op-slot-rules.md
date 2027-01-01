@@ -95,12 +95,12 @@ rules emit against are in the base classes' docstrings and
 
 - **Rule.** `interfaces` maps each place the op calls a kernel to its kernel interface. The op
   names no kernel class. The kernels are listed in `KERNELS` of the family's
-  `_kernels/<family>/registry.py`, by op and dispatch key: `snake_case` keys, Kernel-class
+  `<family>/registry.py` in the kernel package, by op and dispatch key: `snake_case` keys, Kernel-class
   values, each class inheriting one of the op's interfaces. The manifest lists no kernels.
   `kernel_types` reads the op's entry back; only an op defined outside tileops assigns it.
 - **Example.**
   ```python
-  # _kernels/example/registry.py
+  # targets/nvidia/h200/tileops_nvidia_h200/example/registry.py
   KERNELS = {"ExampleCumsumFwdOp": {"example_cumsum_fwd": ExampleCumsumKernel}}
 
   # the op class

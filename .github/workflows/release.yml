@@ -38,10 +38,8 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       sha: ${{ steps.version.outputs.sha }}
-      wheel: ${{ steps.hashes.outputs.wheel }}
-      wheel_sha256: ${{ steps.hashes.outputs.wheel_sha256 }}
-      sdist: ${{ steps.hashes.outputs.sdist }}
-      sdist_sha256: ${{ steps.hashes.outputs.sdist_sha256 }}
+      # `sha256sum` lines of every archive.
+      sums: ${{ steps.hashes.outputs.sums }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -160,13 +158,10 @@ jobs:
         id: hashes
         run: |
           set -euo pipefail
-          wheel="$(cd dist && ls -- *.whl)"
-          sdist="$(cd dist && ls -- *.tar.gz)"
           {
-            echo "wheel=${wheel}"
-            echo "wheel_sha256=$(sha256sum "dist/${wheel}" | cut -d' ' -f1)"
-            echo "sdist=${sdist}"
-            echo "sdist_sha256=$(sha256sum "dist/${sdist}" | cut -d' ' -f1)"
+            echo "sums<<EOF"
+            (cd dist && sha256sum -- *)
+            echo "EOF"
           } >> "${GITHUB_OUTPUT}"
           {
             echo "### Release distributions"
@@ -188,7 +183,7 @@ jobs:
     runs-on: [self-hosted, tile-ops, shared]
     timeout-minutes: 120
     steps:
-      # The tests and workloads come from the commit the wheel was built from.
+      # The tests and workloads come from the commit the wheels were built from.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ needs.build.outputs.sha }}
@@ -201,34 +196,27 @@ jobs:
 
       - name: Check SHA-256 against the build job
         env:
-          WHEEL: ${{ needs.build.outputs.wheel }}
-          WHEEL_SHA256: ${{ needs.build.outputs.wheel_sha256 }}
-          SDIST: ${{ needs.build.outputs.sdist }}
-          SDIST_SHA256: ${{ needs.build.outputs.sdist_sha256 }}
+          SUMS: ${{ needs.build.outputs.sums }}
         run: |
           set -euo pipefail
-          printf '%s  %s\n' "${WHEEL_SHA256}" "dist/${WHEEL}" "${SDIST_SHA256}" "dist/${SDIST}" | sha256sum --check --strict
+          (cd dist && printf '%s\n' "${SUMS}" | sha256sum --check --strict)
 
       # The script asserts the machine is the combination pyproject.toml declares.
-      - name: Verify the wheel installed from PyPI
-        env:
-          WHEEL: ${{ needs.build.outputs.wheel }}
+      - name: Verify the wheels installed from PyPI
         run: |
           set -euo pipefail
           mkdir -p verify
           bash scripts/ci/verify_installed_wheel.sh \
-            --wheel "dist/${WHEEL}" --deps pypi --work-dir verify 2>&1 | tee verify/run.log
+            --dist-dir dist --deps pypi --work-dir verify 2>&1 | tee verify/run.log
 
-      - name: Verify the wheel installed from PyPI on Python 3.13
-        env:
-          WHEEL: ${{ needs.build.outputs.wheel }}
+      - name: Verify the wheels installed from PyPI on Python 3.13
         run: |
           set -euo pipefail
           mkdir -p verify-py313
           export UV_PYTHON_INSTALL_DIR="${RUNNER_TEMP}/pythons"
           uv python install 3.13
           bash scripts/ci/verify_installed_wheel.sh \
-            --wheel "dist/${WHEEL}" --deps pypi --python "$(uv python find 3.13)" \
+            --dist-dir dist --deps pypi --python "$(uv python find 3.13)" \
             --work-dir verify-py313 2>&1 | tee verify-py313/run.log
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -247,8 +235,49 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  publish:
+  # The kernel packages first: an uploaded tileops requires them at its version.
+  publish-kernels:
     needs: [build, verify]
+    runs-on: ubuntu-24.04
+    environment:
+      name: ${{ github.event_name == 'push' && 'pypi' || 'testpypi' }}
+      url: ${{ github.event_name == 'push' && format('https://pypi.org/project/tileops-nvidia-h200/{0}/', needs.build.outputs.version) || format('https://test.pypi.org/project/tileops-nvidia-h200/{0}/', needs.build.outputs.version) }}
+    permissions:
+      contents: read
+      # Trusted Publishing: exchanged for a short-lived upload token, and signs the attestations.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-dists
+          path: dist
+
+      - name: Check SHA-256 against the build job
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          set -euo pipefail
+          (cd dist && printf '%s\n' "${SUMS}" | sha256sum --check --strict)
+          mkdir upload && mv dist/tileops_* upload/
+          ls -l upload
+
+      - name: Publish to TestPyPI
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        with:
+          packages-dir: upload/
+          repository-url: https://test.pypi.org/legacy/
+          attestations: true
+
+      - name: Publish to PyPI
+        if: ${{ github.event_name == 'push' }}
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        with:
+          packages-dir: upload/
+          attestations: true
+
+  publish:
+    needs: [build, publish-kernels]
     runs-on: ubuntu-24.04
     environment:
       name: ${{ github.event_name == 'push' && 'pypi' || 'testpypi' }}
@@ -265,20 +294,18 @@ jobs:
 
       - name: Check SHA-256 against the build job
         env:
-          WHEEL: ${{ needs.build.outputs.wheel }}
-          WHEEL_SHA256: ${{ needs.build.outputs.wheel_sha256 }}
-          SDIST: ${{ needs.build.outputs.sdist }}
-          SDIST_SHA256: ${{ needs.build.outputs.sdist_sha256 }}
+          SUMS: ${{ needs.build.outputs.sums }}
         run: |
           set -euo pipefail
-          printf '%s  %s\n' "${WHEEL_SHA256}" "dist/${WHEEL}" "${SDIST_SHA256}" "dist/${SDIST}" | sha256sum --check --strict
-          [ "$(find dist -mindepth 1 -maxdepth 1 | wc -l)" -eq 2 ] || { ls -l dist; echo "::error::dist/ holds more than the two built files"; exit 1; }
+          (cd dist && printf '%s\n' "${SUMS}" | sha256sum --check --strict)
+          mkdir upload && mv dist/tileops-* upload/
+          ls -l upload
 
       - name: Publish to TestPyPI
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
         with:
-          packages-dir: dist/
+          packages-dir: upload/
           repository-url: https://test.pypi.org/legacy/
           attestations: true
 
@@ -286,5 +313,5 @@ jobs:
         if: ${{ github.event_name == 'push' }}
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
         with:
-          packages-dir: dist/
+          packages-dir: upload/
           attestations: true

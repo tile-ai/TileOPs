@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Build the release sdist and the wheel from that sdist, byte-identical across builds.
+"""Build each package's release sdist and the wheel from that sdist, byte-identical across builds.
 
     SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) \\
         python scripts/ci/build_release.py --source-dir . --out-dir dist --version 0.1.0
 
 The sdist is repacked because setuptools stamps its entries with the checkout's mtimes and
-the generated entries with the time the build ran. ``--version`` is the version both
-artifacts must declare; ``--pretend-version`` also supplies it to setuptools-scm, for a
+the generated entries with the time the build ran. ``--version`` is the version every
+artifact must declare; ``--pretend-version`` also supplies it to setuptools-scm, for a
 commit that carries no tag.
 """
 
@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-dir", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument("--version", required=True, help="the version both artifacts must declare")
+    parser.add_argument("--version", required=True, help="the version every artifact must declare")
     parser.add_argument(
         "--pretend-version",
         action="store_true",
@@ -98,24 +98,24 @@ def main(argv: list[str] | None = None) -> int:
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
 
-    _run(
-        [sys.executable, "-m", "build", "--sdist", "--outdir", str(staging)],
-        args.source_dir.resolve(),
-        env,
-    )
-    sdist = _normalize_sdist(next(staging.glob("*.tar.gz")), out_dir, int(epoch))
+    source = args.source_dir.resolve()
+    projects = [source, *sorted(p.parent for p in source.glob("targets/*/*/pyproject.toml"))]
+    for number, project in enumerate(projects):
+        work = staging / str(number)
+        _run([sys.executable, "-m", "build", "--sdist", "--outdir", str(work)], project, env)
+        sdist = _normalize_sdist(next(work.glob("*.tar.gz")), out_dir, int(epoch))
 
-    unpacked = staging / "unpacked"
-    with tarfile.open(sdist) as tf:
-        tf.extractall(unpacked, filter="data")
-    root = next(p for p in unpacked.iterdir() if p.is_dir())
-    _run([sys.executable, "-m", "build", "--wheel", "--outdir", str(out_dir)], root, env)
+        unpacked = work / "unpacked"
+        with tarfile.open(sdist) as tf:
+            tf.extractall(unpacked, filter="data")
+        root = next(p for p in unpacked.iterdir() if p.is_dir())
+        _run([sys.executable, "-m", "build", "--wheel", "--outdir", str(out_dir)], root, env)
 
     wheels = sorted(out_dir.glob("*.whl"))
     sdists = sorted(out_dir.glob("*.tar.gz"))
-    if len(wheels) != 1 or len(sdists) != 1:
+    if len(wheels) != len(projects) or len(sdists) != len(projects):
         print(
-            f"expected one wheel and one sdist, got {len(wheels)} and {len(sdists)}",
+            f"expected {len(projects)} wheels and sdists, got {len(wheels)} and {len(sdists)}",
             file=sys.stderr,
         )
         return 1

@@ -6,6 +6,7 @@ prune docs
 prune assets
 prune workloads
 prune integrations
+prune targets
 prune .github
 prune scripts
 

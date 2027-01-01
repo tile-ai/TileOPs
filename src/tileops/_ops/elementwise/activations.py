@@ -5,7 +5,16 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.elementwise.call_spec import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._ops.elementwise._base import (
+    ELEMENTWISE,
+    FusedGatedOp,
+    UnaryOp,
+    _ParamFreeActivationOp,
+    _UnaryActivationMixin,
+)
+from tileops.backend import Target
+from tileops.contracts.elementwise import (
     BoundedUnaryFwdInterface,
     BoundsCall,
     ELUCall,
@@ -19,15 +28,6 @@ from tileops._kernels.elementwise.call_spec import (
     SoftplusCall,
     SoftplusFwdInterface,
 )
-from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops.elementwise._base import (
-    ELEMENTWISE,
-    FusedGatedOp,
-    UnaryOp,
-    _ParamFreeActivationOp,
-    _UnaryActivationMixin,
-)
-from tileops.backend import Target
 
 
 class ReLUFwdOp(_ParamFreeActivationOp):

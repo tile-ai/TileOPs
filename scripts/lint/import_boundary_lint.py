@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
 """Flag an import that crosses a layer or package boundary.
 
-- ``src/tileops/_kernels/`` imports ``tileops._ops``; kernels sit below ops. An import under
-  ``if TYPE_CHECKING:`` is exempt: it is type-only and adds no runtime dependency. Kernels
-  may import ``tileops.manifest``, which every layer depends on.
-- a ``call_spec.py`` under ``src/tileops/_kernels/`` imports ``tilelang``, or a kernel module:
-  an interface is implemented from its contract alone. It may import another ``call_spec``,
-  ``constants`` and ``kernel_base``. An import under ``if TYPE_CHECKING:`` is exempt.
+- ``src/tileops/_kernels/``, ``src/tileops/contracts/`` or ``targets/`` imports
+  ``tileops._ops``; kernels sit below ops. An import under ``if TYPE_CHECKING:`` is exempt: it
+  is type-only and adds no runtime dependency.
+- a kernel package under ``targets/`` imports a part of ``tileops`` that ``_CORE`` does not
+  list, or ``src/tileops/`` imports a kernel package: the core reaches kernels through the
+  registry alone.
+- a module of ``src/tileops/contracts/``, or ``tileops._kernels.call_spec``, imports
+  ``tilelang`` or more of ``tileops._kernels`` than ``call_spec``, ``constants`` and
+  ``kernel_base``: an interface is implemented from its contract alone. An import under
+  ``if TYPE_CHECKING:`` is exempt.
 - ``benchmarks/``, ``workloads/``, ``src/tileops/models/`` or ``integrations/`` imports
-  ``tileops._kernels`` or ``tileops._ops``; they reach ops through the public op interface.
-- ``src/tileops/`` imports an inference engine (``sglang``, ``vllm``) or its TileOPs plugin
-  (``tileops_sglang``, ``tileops_vllm``); engine code lives in ``integrations/<engine>/``.
-- ``src/tileops/`` imports a single-underscore symbol from a module in another package
-  directory; a helper shared across packages is public in its module. Importing a private
-  module is allowed, and so is sharing a private symbol within one directory.
+  ``tileops._kernels``, ``tileops._ops`` or a kernel package; they reach ops through the
+  public op interface.
+- ``src/tileops/`` or ``targets/`` imports an inference engine (``sglang``, ``vllm``) or its
+  TileOPs plugin (``tileops_sglang``, ``tileops_vllm``); engine code lives in
+  ``integrations/<engine>/``.
+- ``src/tileops/`` or ``targets/`` imports a single-underscore symbol from a module in another
+  package directory; a helper shared across packages is public in its module. Importing a
+  private module is allowed, and so is sharing a private symbol within one directory.
 
 Every import is read, at any nesting depth; ``from tileops import _ops`` counts as an import
 of ``tileops._ops``. Exempt: ``lint: import-boundary allow: <reason>`` on a line of the
-import statement. Default scan: ``src/tileops/``, ``benchmarks/``, ``workloads/``,
+import statement. Default scan: ``src/tileops/``, ``targets/``, ``benchmarks/``, ``workloads/``,
 ``scripts/``, ``tests/``, ``integrations/``.
 """
 
@@ -26,19 +32,21 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from common import REPO_ROOT, allow_marker, lint_files, relative
+from common import REPO_ROOT, allow_marker, kernel_packages, lint_files, relative
 
-SCANNED = ("src/tileops", "benchmarks", "workloads", "scripts", "tests", "integrations")
+SCANNED = ("src/tileops", "targets", "benchmarks", "workloads", "scripts", "tests", "integrations")
 
 _ALLOW = allow_marker("import-boundary")
 _SRC = "src"
 
+_KERNEL_PACKAGES = tuple(kernel_packages())
+
 # (trees the rule applies to, module prefixes they must not import, why)
 _LAYER_RULES = (
     (
-        ("src/tileops/_kernels/",),
+        ("src/tileops/_kernels/", "src/tileops/contracts/", "targets/"),
         ("tileops._ops",),
-        "kernels sit below ops — move the shared name down into _kernels or the manifest",
+        "kernels sit below ops — move the shared name down into contracts or the manifest",
     ),
     (
         ("benchmarks/", "workloads/", "src/tileops/models/", "integrations/"),
@@ -47,13 +55,36 @@ _LAYER_RULES = (
     ),
     (
         ("src/tileops/",),
+        _KERNEL_PACKAGES,
+        "the core names no kernel package — a package registers its kernels",
+    ),
+    (
+        ("benchmarks/", "workloads/", "integrations/"),
+        _KERNEL_PACKAGES,
+        "use the public op interface — an internal import ties this to one implementation",
+    ),
+    (
+        ("src/tileops/", "targets/"),
         ("sglang", "vllm", "tileops_sglang", "tileops_vllm"),
         "tileops does not depend on an inference engine — put engine code in integrations/",
     ),
 )
 
-# What a call_spec.py may import from tileops._kernels, by the module's last name.
+_BELOW_OPS = _LAYER_RULES[0][0]
+
+# What a contract module may import from tileops._kernels.
 _CONTRACT_MODULES = {"call_spec", "constants", "kernel_base"}
+
+# What a kernel package may import from tileops.
+_CORE = (
+    "tileops._kernels",
+    "tileops._perf",
+    "tileops._utils",
+    "tileops.backend",
+    "tileops.contracts",
+    "tileops.manifest",
+    "tileops.trace",
+)
 
 
 def _within(name: str, prefix: str) -> bool:
@@ -65,8 +96,9 @@ def _private(name: str) -> bool:
 
 
 def _module_path(module: str, root: Path) -> Path | None:
-    """The file or package directory under ``<root>/src`` that *module* names, or None."""
-    base = root / _SRC / Path(*module.split("."))
+    """The file or package directory under *root* that *module* names, or None."""
+    package = kernel_packages(root).get(module.partition(".")[0])
+    base = (package.parent if package else root / _SRC) / Path(*module.split("."))
     if (base / "__init__.py").is_file():
         return base
     if base.with_suffix(".py").is_file():
@@ -156,35 +188,46 @@ def _layer_message(rel: str, module: str, symbol: str | None, type_only: bool) -
     for trees, banned, why in _LAYER_RULES:
         if not rel.startswith(trees):
             continue
-        if type_only and trees == ("src/tileops/_kernels/",):
+        if type_only and trees == _BELOW_OPS:
             continue
         for prefix in banned:
             if _within(full, prefix) or _within(module, prefix):
                 return f"imports {prefix} — {why}"
+    if (
+        rel.startswith("targets/")
+        and not type_only
+        and _within(module, "tileops")
+        and not any(_within(full, core) for core in _CORE)
+    ):
+        return f"imports {full} — a kernel package reads the core through {', '.join(_CORE)}"
     return None
 
 
 def _contract_message(rel: str, module: str, symbol: str | None) -> str | None:
-    if not (rel.startswith("src/tileops/_kernels/") and rel.endswith("/call_spec.py")):
+    if not rel.startswith(("src/tileops/contracts/", "src/tileops/_kernels/call_spec.py")):
         return None
     if _within(module, "tilelang"):
         return (
-            "imports tilelang — a call spec states the contract; keep build options in the kernels"
+            "imports tilelang — a contract states the interface; keep build options in the kernels"
         )
     full = f"{module}.{symbol}" if symbol and symbol != "*" else module
     if not _within(full, "tileops._kernels"):
         return None
     if {module.rpartition(".")[2], symbol} & _CONTRACT_MODULES:
         return None
-    return f"imports {full} — a call spec reads no kernel; move the shared name into the call spec"
+    return f"imports {full} — a contract reads no kernel; move the shared name into the contract"
 
 
 def _private_message(rel: str, module: str, symbol: str | None, root: Path) -> str | None:
-    if symbol is None or not _private(symbol) or not _within(module, "tileops"):
+    if (
+        symbol is None
+        or not _private(symbol)
+        or not any(_within(module, package) for package in ("tileops", *kernel_packages(root)))
+    ):
         return None
     if _module_path(f"{module}.{symbol}", root) is not None:
         return None  # a private module, not a symbol
-    if not rel.startswith(f"{_SRC}/tileops/"):
+    if not rel.startswith((f"{_SRC}/tileops/", "targets/")):
         return None
     home = _package_dir(module, root)
     if home is not None and home != (root / rel).parent:

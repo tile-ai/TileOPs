@@ -6,11 +6,11 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.sequence_modeling.call_spec import (
+from tileops._ops.op_base import Op
+from tileops.contracts.sequence_modeling import (
     ResidualStreamInjectCall,
     ResidualStreamInjectFwdInterface,
 )
-from tileops._ops.op_base import Op
 
 __all__ = ["ResidualStreamInjectFwdOp"]
 

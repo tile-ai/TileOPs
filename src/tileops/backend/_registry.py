@@ -24,7 +24,7 @@ BUILDERS: dict[tuple[str, str], BuildKernel] = {}
 # The kernel package that serves the ops of tileops, and the module whose ``loaders()`` lists
 # its kernels.
 DEFAULT_KERNEL_PACKAGE = "nvidia-h200"
-_DEFAULT_PACKAGE_MODULE = "tileops._kernels.package"
+_DEFAULT_PACKAGE_MODULE = "tileops_nvidia_h200.package"
 # How each kernel package provides its kernels for an op, ``{(op, package): load}``, and what
 # the loads that ran returned.
 KERNEL_LOADERS: dict[tuple[str, str], LoadKernels] = {}
@@ -193,6 +193,13 @@ def kernels_of(
         return kernels
 
 
+def kernel_modules() -> set[str]:
+    """The top-level modules of the default package and of the kernels loaded so far."""
+    loaded = [kernel for kernels in tuple(LOADED_KERNELS.values()) for kernel in kernels.values()]
+    names = [_DEFAULT_PACKAGE_MODULE, *(kernel.__module__ for kernel in loaded)]
+    return {name.partition(".")[0] for name in names}
+
+
 def _register_default_package() -> None:
     """Import the default kernel package and register the kernels of every op, once."""
     with _LOCK:
@@ -203,7 +210,9 @@ def _register_default_package() -> None:
     except Exception as exc:
         raise BackendError(
             f"the default kernel package {DEFAULT_KERNEL_PACKAGE!r} cannot be imported "
-            f"({type(exc).__name__}: {exc}); reinstall tileops to restore it"
+            f"({type(exc).__name__}: {exc}); install "
+            f"tileops-{DEFAULT_KERNEL_PACKAGE} at the version of tileops, in a checkout with "
+            f"`pip install -e ./targets/nvidia/h200`"
         ) from exc
     with _LOCK:
         KERNEL_LOADERS.update({(op, DEFAULT_KERNEL_PACKAGE): load for op, load in loaders.items()})

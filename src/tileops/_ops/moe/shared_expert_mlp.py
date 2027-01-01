@@ -6,8 +6,8 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.moe.call_spec import SharedExpertMLPCall, SharedExpertMLPFwdInterface
 from tileops._ops.op_base import Op
+from tileops.contracts.moe import SharedExpertMLPCall, SharedExpertMLPFwdInterface
 
 __all__ = ["SharedExpertMLPFwdOp"]
 

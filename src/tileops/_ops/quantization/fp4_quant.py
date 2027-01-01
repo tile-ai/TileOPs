@@ -4,9 +4,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.quantization.call_spec import FP4QuantCall, FP4QuantFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.quantization import FP4QuantCall, FP4QuantFwdInterface
 
 __all__ = ["FP4QuantPerGroupFwdOp"]
 

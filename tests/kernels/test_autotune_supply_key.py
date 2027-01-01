@@ -21,7 +21,11 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.autotune import _first_party, supply_fingerprint
+from tileops._kernels.autotune import (
+    _first_party,
+    _outside_installed_packages,
+    supply_fingerprint,
+)
 from tileops._kernels.kernel_base import Kernel
 from workloads.device import run_device
 
@@ -231,7 +235,7 @@ def test_fingerprinting_a_supplier_does_not_read_the_build_target(supplier_modul
         raise AssertionError("fingerprinting must not query the build device")
 
     monkeypatch.setattr("tileops._kernels.build_target.current_target", unavailable)
-    _first_party.cache_clear()
+    _outside_installed_packages.cache_clear()
     assert supply_fingerprint(module.supply_prog) == expected
 
 
@@ -244,7 +248,7 @@ def test_fingerprint_distinguishes_installed_and_local_files(supplier_modules):
         csv.writer(manifest).writerows(
             [("helper.py", "", ""), (str(supplier_modules / "consts.py"), "", "")]
         )
-    _first_party.cache_clear()
+    _outside_installed_packages.cache_clear()
     try:
         module = _reload()
         assert not _first_party(module.helper.__name__)
@@ -256,7 +260,7 @@ def test_fingerprint_distinguishes_installed_and_local_files(supplier_modules):
         _set_fill(module)
         assert supply_fingerprint(module.supply_prog) != before
     finally:
-        _first_party.cache_clear()
+        _outside_installed_packages.cache_clear()
 
 
 @pytest.mark.smoke
@@ -395,3 +399,17 @@ def test_persisted_result_is_tuned_again_after_the_supplier_changes():
         )
     finally:
         shutil.rmtree(cache_dir, ignore_errors=True)
+
+
+@pytest.mark.smoke
+def test_an_installed_kernel_package_is_fingerprinted(supplier_modules, monkeypatch):
+    """An upgrade that changes an installed kernel package's builder retunes it: the package is
+    first-party from the load of its kernels on, and the default one always."""
+    from tileops.backend import _registry
+
+    assert _first_party("tileops_nvidia_h200.gemm.general")
+    monkeypatch.setattr("tileops._kernels.autotune._outside_installed_packages", lambda name: False)
+    assert not _first_party("acme_kernels.gemm")
+    kernel = type("AcmeKernel", (), {"__module__": "acme_kernels.gemm"})
+    monkeypatch.setitem(_registry.LOADED_KERNELS, ("GEMMFwdOp", "acme"), {"gemm_fwd": kernel})
+    assert _first_party("acme_kernels.gemm")

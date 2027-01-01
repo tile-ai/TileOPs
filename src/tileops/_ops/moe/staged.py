@@ -8,14 +8,6 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.moe.call_spec import (
-    MGroupedGEMMCall,
-    MGroupedGEMMFwdInterface,
-    PostPermuteCall,
-    PostPermuteFwdInterface,
-    PrePermuteCall,
-    PrePermuteFwdInterface,
-)
 from tileops._ops.moe.contracts import (
     ContiguousLayoutSpec,
     MaskedLayoutSpec,
@@ -24,6 +16,14 @@ from tileops._ops.moe.contracts import (
 )
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.moe import (
+    MGroupedGEMMCall,
+    MGroupedGEMMFwdInterface,
+    PostPermuteCall,
+    PostPermuteFwdInterface,
+    PrePermuteCall,
+    PrePermuteFwdInterface,
+)
 
 __all__ = [
     "MoEGroupedGEMMFwdOp",

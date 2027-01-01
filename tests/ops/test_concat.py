@@ -3,9 +3,9 @@ import torch
 
 from tests.compile_contract import register_compile_contract
 from tests.workload_test_base import check
-from tileops._kernels.indexing.concat import _GROUP, _THREADS, ConcatKernel
 from tileops._utils.utils import device_facts
 from tileops.indexing import ConcatFwdOp
+from tileops_nvidia_h200.indexing.concat import _GROUP, _THREADS, ConcatKernel
 from workloads.device import run_device
 from workloads.indexing import ConcatWorkload, TransposedConcatWorkload
 from workloads.workload_base import manifest_call

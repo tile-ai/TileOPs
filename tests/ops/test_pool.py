@@ -11,20 +11,9 @@ from tests.run_device import requires_run_device
 from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring
 from tileops._kernels.constants import SM_RESIDENT_BLOCKS
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.pool.adaptive_avg_pool2d import (
-    AdaptiveAvgPool2dKernel,
-    AdaptiveAvgPool2dLanesKernel,
-)
-from tileops._kernels.pool.adaptive_max_pool2d import (
-    AdaptiveMaxPool2dKernel,
-    AdaptiveMaxPool2dRegisterKernel,
-)
-from tileops._kernels.pool.avg_pool1d import AvgPool1dKernel
-from tileops._kernels.pool.avg_pool1d_register import AvgPool1dRegisterKernel
-from tileops._kernels.pool.call_spec import AvgPool2dFwdInterface, AvgPoolCall, MaxPoolCall
-from tileops._kernels.pool.max_pool2d import MaxPool2dKernel, MaxPool2dWarpKernel
 from tileops._utils import device_facts
 from tileops.backend import BUILTIN
+from tileops.contracts.pool import AvgPool2dFwdInterface, AvgPoolCall, MaxPoolCall
 from tileops.pool import (
     AdaptiveAvgPool2dFwdOp,
     AdaptiveMaxPool2dFwdOp,
@@ -40,6 +29,17 @@ from tileops.pool import (
     MaxPool3dIndicesFwdOp,
     MeanPoolingFwdOp,
 )
+from tileops_nvidia_h200.pool.adaptive_avg_pool2d import (
+    AdaptiveAvgPool2dKernel,
+    AdaptiveAvgPool2dLanesKernel,
+)
+from tileops_nvidia_h200.pool.adaptive_max_pool2d import (
+    AdaptiveMaxPool2dKernel,
+    AdaptiveMaxPool2dRegisterKernel,
+)
+from tileops_nvidia_h200.pool.avg_pool1d import AvgPool1dKernel
+from tileops_nvidia_h200.pool.avg_pool1d_register import AvgPool1dRegisterKernel
+from tileops_nvidia_h200.pool.max_pool2d import MaxPool2dKernel, MaxPool2dWarpKernel
 from workloads.device import run_device, run_device_is_cuda
 from workloads.numerics import compare_outputs
 from workloads.pool import (

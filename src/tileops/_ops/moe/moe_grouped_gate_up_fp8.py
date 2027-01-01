@@ -7,12 +7,12 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.moe.call_spec import MGroupedGateUpFP8FwdInterface
 from tileops._ops.moe._scaled_grouped_gemm import _ScaledGroupedGEMMOp
 from tileops._ops.moe.contracts import ContiguousLayoutSpec
 from tileops._ops.moe.moe_grouped_gemm_fp8 import MoEGroupedGEMMFP8FwdOp
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.moe import MGroupedGateUpFP8FwdInterface
 
 __all__ = ["MoEGroupedGateUpFP8FwdOp"]
 

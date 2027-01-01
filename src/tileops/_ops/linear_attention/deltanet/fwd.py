@@ -6,9 +6,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.linear_attention.call_spec import DeltaNetCall, DeltaNetFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.linear_attention import DeltaNetCall, DeltaNetFwdInterface
 
 __all__ = ["DeltaNetFwdOp"]
 

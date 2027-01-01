@@ -30,7 +30,10 @@ _REJECTED = (
     ("note", re.compile(r"^notes/")),
     ("log", re.compile(r"\.log$")),
     ("SASS dump", re.compile(r"\.sass$")),
-    ("CUDA source outside src/tileops/csrc/", re.compile(r"^(?!src/tileops/csrc/).*\.cu$")),
+    (
+        "CUDA source outside a package's csrc/",
+        re.compile(r"^(?!(?:src/tileops|targets/[^/]+/[^/]+/[^/]+)/csrc/).*\.cu$"),
+    ),
     (
         "scratch or staged test",
         re.compile(r"^tests/(?:.*/)?test_[^/]*(?:scratch|staged|phase|tmp)[^/]*$"),

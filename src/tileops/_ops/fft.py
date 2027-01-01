@@ -3,9 +3,9 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.fft.call_spec import FFTC2CCall, FFTC2CFwdInterface
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.op_base import Op
+from tileops.contracts.fft import FFTC2CCall, FFTC2CFwdInterface
 
 __all__ = ["FFTC2CFwdOp"]
 

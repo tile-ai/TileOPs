@@ -6,9 +6,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.quantization.call_spec import INT4QuantPerGroupFwdInterface
 from tileops._ops.quantization._base import _QuantizeOp
 from tileops.backend import Target
+from tileops.contracts.quantization import INT4QuantPerGroupFwdInterface
 
 __all__ = ["INT4QuantPerGroupFwdOp"]
 

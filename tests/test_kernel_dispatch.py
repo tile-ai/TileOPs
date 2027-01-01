@@ -18,11 +18,11 @@ import tileops._ops
 from tests.workload_test_base import add_kernel
 from tileops._kernels.call_spec import _DEVICE_FACTS, CallSpec
 from tileops._kernels.kernel_base import Kernel, KernelInterface
-from tileops._kernels.norm.call_spec import LayerNormCall, LayerNormFwdInterface
 from tileops._ops import op_base
 from tileops._ops.op_base import Op
 from tileops.backend import BUILTIN, DeviceFacts, OpNotAvailableError
 from tileops.backend import _registry as registry
+from tileops.contracts.norm import LayerNormCall, LayerNormFwdInterface
 from tileops.norm import LayerNormFwdOp
 from workloads.device import run_device
 

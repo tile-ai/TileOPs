@@ -18,14 +18,14 @@ from tests.ops.moe_grouped_gemm_helpers import (
 )
 from tests.workload_test_base import check, misaligned, op_preferring
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops._kernels.moe.call_spec import MGroupedGEMMFP8Call
-from tileops._kernels.moe.moe_grouped_gemm_fp8 import MoEGroupedGEMMFP8Kernel, _smem_bytes
-from tileops._kernels.moe.moe_grouped_gemm_fp8_decode import MoEGroupedGEMMFP8DecodeKernel
-from tileops._kernels.moe.moe_grouped_gemm_fp8_mma import MoEGroupedGEMMFP8MMAKernel
 from tileops._ops.moe import ContiguousLayoutSpec, MaskedLayoutSpec, MoEGroupedGEMMFP8FwdOp
 from tileops._ops.moe.contracts import layout_call_fields
 from tileops.backend import BUILTIN
+from tileops.contracts.moe import MGroupedGEMMFP8Call
 from tileops.manifest import load_workloads
+from tileops_nvidia_h200.moe.moe_grouped_gemm_fp8 import MoEGroupedGEMMFP8Kernel, _smem_bytes
+from tileops_nvidia_h200.moe.moe_grouped_gemm_fp8_decode import MoEGroupedGEMMFP8DecodeKernel
+from tileops_nvidia_h200.moe.moe_grouped_gemm_fp8_mma import MoEGroupedGEMMFP8MMAKernel
 from workloads.device import run_device
 from workloads.moe import MoEGroupedGEMMFP8Workload
 

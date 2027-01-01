@@ -33,8 +33,8 @@ jobs:
 
       - name: Install the checkout's TileOPs and the engine plugin
         run: |
-          python3 -m pip install --no-deps --no-build-isolation -e . "./integrations/${{ matrix.engine }}"
-          python3 -c 'import os, sys, tileops; sys.exit(not tileops.__file__.startswith(os.getcwd() + "/"))'
+          python3 -m pip install --no-deps --no-build-isolation -e . -e ./targets/nvidia/h200 "./integrations/${{ matrix.engine }}"
+          python3 -c "import os, sys, tileops, tileops_nvidia_h200 as kernels; sys.exit(not all(m.__file__.startswith(os.getcwd() + '/') for m in (tileops, kernels)))"
 
       - name: Fetch the past nights
         continue-on-error: true

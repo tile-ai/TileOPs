@@ -17,7 +17,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.mamba.call_spec import (
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.mamba import (
     SSDChunkCouplingCall,
     SSDChunkCouplingFwdInterface,
     SSDChunkCumsumCall,
@@ -29,8 +31,6 @@ from tileops._kernels.mamba.call_spec import (
     SSDStatePassingCall,
     SSDStatePassingFwdInterface,
 )
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 
 __all__ = ["Mamba2FwdOp"]
 

@@ -1,0 +1,224 @@
+"""Process Mamba-2 ``dt`` and scan each chunk's float32 ``dt * A`` decay.
+
+The storage output is bf16 or fp16, but the prefix sum uses the processed
+float32 value before that cast. Optional bias and softplus, and the clamp to
+``[dt_min, dt_max]``, match the Mamba-2 chunk-cumsum contract.
+"""
+
+from collections.abc import Callable
+
+import tilelang
+import tilelang.language as T
+import torch
+
+from tileops._kernels.build_target import target_cache
+from tileops._kernels.constants import STATIC_SHARED_BYTES
+from tileops._kernels.kernel_base import Kernel
+from tileops.contracts.mamba import SSDChunkCumsumCall, SSDChunkCumsumFwdInterface
+
+__all__ = ["SSDChunkCumsumFwdKernel"]
+
+# Pad of a shared row past chunk_len: the builder lays rows out with it and the kernel's shared
+# budget counts it. ``SSDChunkCumsumFwdKernel._head_tile`` says why it is 4.
+_ROW_PAD = 4
+
+
+@target_cache(maxsize=32)
+def _ssd_chunk_cumsum_fwd_kernel(
+    batch: int,
+    num_chunks: int,
+    chunk_len: int,
+    n_heads: int,
+    seq_len: int,
+    dtype: str,
+    dt_softplus: bool,
+    has_dt_bias: bool,
+    dt_min: float,
+    dt_max: float,
+) -> Callable:
+    """Build the chunk-local dA cumsum kernel: one CTA per (batch, chunk, head tile).
+
+    ``dt`` is contiguous in H while both outputs are contiguous in chunk_len, so the
+    tile is loaded with H on the fastest thread axis, transposed through one shared
+    tile, and written back with chunk_len on it.
+
+    The row scan is two-level: each thread group stores its run of processed dt to
+    ``dt_out``, scales it by A and scans it in registers, ``T.cumsum`` scans the run
+    totals, and the write-out adds the run before it. ``T.cumsum`` over the whole row
+    would chain its 32-position segments serially while the block's other warps idle.
+
+    Rows past ``n_heads`` read a clamped head and are never stored.
+
+    ``block_h`` (heads per CTA) and ``threads`` are supplied by the returned
+    ``kernel_func``.
+    """
+    accum_dtype = "float"
+
+    B = batch
+    C = num_chunks
+    Q = chunk_len
+    H = n_heads
+    S = seq_len
+    row_stride = Q + _ROW_PAD
+
+    @tilelang.jit(out_idx=[-2, -1])
+    def kernel_func(block_h: int, threads: int):
+        # Threads that share one row's scan, each taking a run of at least four positions.
+        groups = 1
+        while groups * 2 <= threads // block_h and Q % (groups * 2) == 0 and Q // (groups * 2) >= 4:
+            groups *= 2
+        span = Q // groups
+        # A 2-byte dt_out run of at most 16 bytes stores as one vector.
+        store_loop = T.vectorized if span * 2 <= 16 else T.serial
+
+        @T.prim_func
+        def ssd_chunk_cumsum_fwd_main(
+            dt: T.Tensor((B, S, H), accum_dtype),
+            A: T.Tensor((H,), accum_dtype),
+            dt_bias: T.Tensor((H,), accum_dtype),
+            dt_out: T.Tensor((B, H, C, Q), dtype),
+            dA_cumsum: T.Tensor((B, H, C, Q), accum_dtype),
+        ):
+            with T.Kernel(B * C, T.ceildiv(H, block_h), threads=threads) as (bc, bh_tile):
+                row_shared = T.alloc_shared((block_h, row_stride), accum_dtype)
+                run_sum = T.alloc_shared((block_h, groups), accum_dtype)
+                b = bc // C
+                c = bc % C
+
+                for pos, head in T.Parallel(Q, block_h):
+                    safe_bh = T.min(bh_tile * block_h + head, H - 1)
+                    val = T.alloc_var(accum_dtype)
+                    val = dt[b, c * Q + pos, safe_bh]
+                    if has_dt_bias:
+                        val = val + dt_bias[safe_bh]
+                    if dt_softplus:
+                        val = T.if_then_else(
+                            val <= T.float32(20.0),
+                            T.log(T.float32(1.0) + T.exp(val)),
+                            val,
+                        )
+                    row_shared[head, pos] = T.min(T.max(val, T.float32(dt_min)), T.float32(dt_max))
+
+                T.sync_threads()
+
+                for head, g in T.Parallel(block_h, groups):
+                    bh = bh_tile * block_h + head
+                    run = T.alloc_local((span,), accum_dtype)
+                    for j in T.serial(span):
+                        run[j] = row_shared[head, g * span + j]
+                    with T.If(bh < H), T.Then():
+                        for j in store_loop(span):
+                            dt_out[b, bh, c, g * span + j] = T.cast(run[j], dtype)
+                    for j in T.serial(span):
+                        run[j] = run[j] * A[T.min(bh, H - 1)]
+                    for j in T.serial(span - 1):
+                        run[j + 1] = run[j + 1] + run[j]
+                    for j in T.serial(span):
+                        row_shared[head, g * span + j] = run[j]
+                    run_sum[head, g] = run[span - 1]
+
+                T.sync_threads()
+                T.cumsum(run_sum, dim=1)
+                T.sync_threads()
+
+                for head, pos in T.Parallel(block_h, Q):
+                    bh = bh_tile * block_h + head
+                    with T.If(bh < H), T.Then():
+                        carry = T.if_then_else(
+                            pos >= span,
+                            run_sum[head, T.max(pos // span - 1, 0)],
+                            T.float32(0.0),
+                        )
+                        dA_cumsum[b, bh, c, pos] = row_shared[head, pos] + carry
+
+        return ssd_chunk_cumsum_fwd_main
+
+    return kernel_func
+
+
+class SSDChunkCumsumFwdKernel(Kernel, SSDChunkCumsumFwdInterface):
+    """Mamba-2 dA_cumsum forward kernel: optional per-head bias, softplus and clamp on raw
+    dt, then the chunk-local inclusive prefix sum of dA = dt * A."""
+
+    @classmethod
+    def _shared_bytes(cls, block_h: int, chunk_len: int) -> int:
+        """Bytes a block's shared tiles take, bounding the run sums by a quarter row."""
+        return block_h * ((chunk_len + _ROW_PAD) * 4 + chunk_len)
+
+    @classmethod
+    def _head_tile(cls, n_heads: int, chunk_len: int) -> int:
+        """Widest power-of-two head tile the heads and the shared budget allow, at most eight.
+
+        A row stride of ``chunk_len + _ROW_PAD`` puts head ``h`` and position ``p`` on bank
+        ``(4h + p) % 32``, so eight heads is the widest a warp's head-major write spreads
+        over all 32 banks. The pad stays a multiple of 4 so the chunk-major read-back of a
+        row keeps its 16-byte vectors.
+        """
+        tile = 8
+        while tile > 1 and (
+            tile > n_heads or cls._shared_bytes(tile, chunk_len) > STATIC_SHARED_BYTES
+        ):
+            tile //= 2
+        return tile
+
+    @staticmethod
+    def _thread_count(block_h: int, chunk_len: int) -> int:
+        """Largest power of two up to 512 that every thread still has a tile element for."""
+        threads = 32
+        while threads * 2 <= min(512, block_h * chunk_len):
+            threads *= 2
+        return threads
+
+    supported_archs: list[int] = [80, 86, 89, 90]
+
+    def __init__(self, call: SSDChunkCumsumCall) -> None:
+        super().__init__(device_index=call.device_index)
+        self.chunk_len = call.chunk_len
+        self.n_heads = call.n_heads
+        self.dtype = call.out_dtype
+        self.kernel = _ssd_chunk_cumsum_fwd_kernel(
+            call.batch,
+            call.seq_len // call.chunk_len,
+            call.chunk_len,
+            call.n_heads,
+            call.seq_len,
+            self.dtype_str,
+            call.dt_softplus,
+            call.has_dt_bias,
+            call.dt_min,
+            call.dt_max,
+        )
+        self.init_config()
+
+    @property
+    def default_config(self) -> dict:
+        block_h = self._head_tile(self.n_heads, self.chunk_len)
+        return {"block_h": block_h, "threads": self._thread_count(block_h, self.chunk_len)}
+
+    @property
+    def autotune_configs(self) -> list[dict]:
+        # The default leads so a shape too narrow for every swept pair still has one.
+        valid = [self.default_config]
+        for bh in [1, 2, 4, 8, 16]:
+            if bh > self.n_heads:
+                break
+            if self._shared_bytes(bh, self.chunk_len) > STATIC_SHARED_BYTES:
+                break
+            for threads in [128, 256, 512, 1024]:
+                if threads > bh * self.chunk_len:
+                    break
+                candidate = {"block_h": bh, "threads": threads}
+                if candidate not in valid:
+                    valid.append(candidate)
+        return valid
+
+    def forward(
+        self,
+        dt: torch.Tensor,
+        A: torch.Tensor,
+        dt_bias: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        # The no-bias build never reads dt_bias; A fills the slot.
+        dt_bias = A if dt_bias is None else dt_bias.contiguous()
+
+        return self.program(self._compile)(dt, A, dt_bias)

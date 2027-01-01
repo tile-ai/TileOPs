@@ -16,13 +16,13 @@ from tests.state_pool_guard import (
 from tests.workload_test_base import check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
-from tileops._kernels.linear_attention.call_spec import GDNCall
-from tileops._kernels.linear_attention.gdn.decode import GDNDenseDecodeFwdKernel
-from tileops._kernels.linear_attention.gdn.prefill import GDNDensePrefillFwdKernel
 from tileops._utils.utils import device_facts
 from tileops.backend import BUILTIN, OpNotAvailableError, TensorSpec
 from tileops.backend import _registry as registry
+from tileops.contracts.linear_attention import GDNCall
 from tileops.linear_attention import GDNFwdOp
+from tileops_nvidia_h200.linear_attention.gdn.decode import GDNDenseDecodeFwdKernel
+from tileops_nvidia_h200.linear_attention.gdn.prefill import GDNDensePrefillFwdKernel
 from workloads.device import run_device
 from workloads.linear_attention.gdn import GDNFwdCall, GDNFwdWorkload
 from workloads.numerics import compare_outputs
@@ -176,7 +176,7 @@ def test_gdn_prefill_packs_many_sequences_shorter_than_a_chunk(monkeypatch) -> N
     """The warp-group solve over bfloat16 sequences of one length, each a chunk whose last
     rows lie past the sequence, with grouped value heads and the step size from raw logits
     doubled."""
-    from tileops._kernels.linear_attention.gdn import prefill
+    from tileops_nvidia_h200.linear_attention.gdn import prefill
 
     solves = []
     solve = prefill.prefill_solve_warpgroup
@@ -204,7 +204,7 @@ def test_gdn_prefill_packs_many_sequences_shorter_than_a_chunk(monkeypatch) -> N
 @pytest.mark.sm90
 def test_gdn_prefill_keeps_busy_packed_sequences_whole(monkeypatch) -> None:
     """Packed sequences whose walks hold more than half the SMs run the one-kernel prefill."""
-    from tileops._kernels.linear_attention.gdn import prefill
+    from tileops_nvidia_h200.linear_attention.gdn import prefill
 
     calls = []
     fused = prefill.fused_gdr_prefill
@@ -401,7 +401,7 @@ def test_gdn_prefill_walks_few_heads_in_value_halves(
     keys' scale, so their norms differ and a kernel scaling by the wrong one fails. Each cell
     takes its head count, and the first its length, from the device's SM count, so dispatch
     walks it in value halves on any SM90 part of 64 SMs or more."""
-    from tileops._kernels.linear_attention.gdn import prefill
+    from tileops_nvidia_h200.linear_attention.gdn import prefill
 
     calls, per_cta = [], []
     fused, products_program = prefill.fused_gdr_prefill, prefill.chunk_products_program
@@ -1351,7 +1351,7 @@ def test_gdn_skips_the_states_of_negative_slots(
 )
 def test_gdn_column_decode_uses_the_call_gate_and_beta_shapes(batch, heads, allow_neg_eigval):
     """The Hopper decode reads the given gate and beta for each request and head."""
-    from tileops._kernels.linear_attention.gdn.decode import GDNColumnDecodeKernel
+    from tileops_nvidia_h200.linear_attention.gdn.decode import GDNColumnDecodeKernel
 
     workload = GDNFwdWorkload(
         batch,

@@ -11,9 +11,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.mamba.call_spec import SelectiveScanCall, SelectiveScanFwdInterface
 from tileops._ops.op_base import Op
 from tileops.backend import Target
+from tileops.contracts.mamba import SelectiveScanCall, SelectiveScanFwdInterface
 
 __all__ = ["SelectiveScanFwdOp"]
 

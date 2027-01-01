@@ -5,7 +5,7 @@
   the backend protocol and the benchmark harness serve CUDA and every other device alike, so
   they reach the call's device through ``tileops._utils.device`` and ``torch.accelerator``. A
   ``torch.cuda`` or ``torch._C._cuda_*`` call there makes the path CUDA's again.
-- In ``src/tileops/_kernels/``, a zero-argument ``super().__init__()`` in the ``__init__`` of
+- In ``src/tileops/_kernels/`` and ``targets/``, a zero-argument ``super().__init__()`` in the ``__init__`` of
   a kernel class (a direct base named ``Kernel``, ``<Name>Kernel`` or ``<Name>KernelBase``)
   that takes a parameter named ``call``. The kernel then builds for the current device
   instead of the call's; forward ``device_index=call.device_index``.
@@ -37,7 +37,7 @@ SCANNED = (
 )
 
 # Where a call-based kernel constructor forwards the call's device.
-KERNELS = "src/tileops/_kernels"
+KERNELS = ("src/tileops/_kernels", "targets")
 
 _ALLOW = allow_marker("device-api")
 
@@ -133,7 +133,7 @@ def findings(path: Path) -> list[str]:
             "'# lint: device-api allow: <reason>'"
             for line in source_findings(path.read_text())
         ]
-    if _under(rel, KERNELS):
+    if any(_under(rel, tree) for tree in KERNELS):
         out += [
             f"{rel}:{line}: super().__init__() drops the call's device — pass "
             "device_index=call.device_index"
@@ -143,7 +143,7 @@ def findings(path: Path) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    return lint_files(argv, __doc__, (*SCANNED, KERNELS), (".py",), findings)
+    return lint_files(argv, __doc__, (*SCANNED, *KERNELS), (".py",), findings)
 
 
 if __name__ == "__main__":

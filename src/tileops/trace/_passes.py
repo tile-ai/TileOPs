@@ -44,13 +44,12 @@ import tilelang.language as T
 import tvm.tirx as tx
 from tvm.tirx.stmt_functor import ir_transform, post_order_visit
 
-from tileops._csrc import csrc_path
 from tileops.trace._record import MAX_EVENTS_DEFAULT, pack_w1_tir
 from tileops.trace._state import MARKER, begin_build_epoch, build_state
 
 __all__ = ["is_traced", "lookup_meta", "lower", "strip"]
 
-_HELPER = Path(csrc_path("trace_helper.h")).read_text()
+_HELPER = (Path(__file__).resolve().parents[1] / "csrc" / "trace_helper.h").read_text()
 
 _META_ATTR = "tl.trace_meta_id"
 _META_REGISTRY: dict[int, dict] = {}

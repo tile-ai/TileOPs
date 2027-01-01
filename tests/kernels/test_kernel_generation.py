@@ -105,7 +105,7 @@ def test_a_failed_tuning_or_build_publishes_nothing(monkeypatch):
     config or a row-tiled sweep's rebuild that raises leaves the published generation
     serving, and a later attempt that succeeds publishes."""
     import tileops._kernels.autotune as autotune
-    from tileops._kernels.reduction._primitives import RowTiledAutotuneMixin
+    from tileops_nvidia_h200.reduction._primitives import RowTiledAutotuneMixin
 
     kernel, one = _Scaling(), torch.ones(1)
     kernel(one)

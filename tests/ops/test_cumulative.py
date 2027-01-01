@@ -260,9 +260,9 @@ def test_dtype_casts_the_input_before_the_scan(
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 def test_cumsum_cluster_exchanges_the_totals_of_all_eight_blocks() -> None:
-    from tileops._kernels.reduction.cumulative import CumsumClusterScanKernel
     from tileops._utils.utils import device_facts
     from tileops.backend import BUILTIN
+    from tileops_nvidia_h200.reduction.cumulative import CumsumClusterScanKernel
 
     if device_facts().sm_count < 128:
         pytest.skip("The eight-block cluster kernel requires at least 128 SMs")

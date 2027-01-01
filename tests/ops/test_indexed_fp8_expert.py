@@ -6,12 +6,8 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops._kernels.moe.call_spec import IndexedExpertFP8Call
-from tileops._kernels.moe.indexed_expert_fp8 import (
-    IndexedExpertDownFP8Kernel,
-    IndexedExpertGateUpFP8Kernel,
-)
 from tileops.backend import OpNotAvailableError
+from tileops.contracts.moe import IndexedExpertFP8Call
 from tileops.elementwise import SiLUAndMulFwdOp
 from tileops.manifest import load_workloads
 from tileops.moe import (
@@ -23,6 +19,10 @@ from tileops.moe import (
     MoEPrePermuteWithScalesFwdOp,
 )
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
+from tileops_nvidia_h200.moe.indexed_expert_fp8 import (
+    IndexedExpertDownFP8Kernel,
+    IndexedExpertGateUpFP8Kernel,
+)
 from workloads.moe import IndexedExpertDownFP8Workload, IndexedExpertGateUpFP8Workload
 from workloads.workload_base import manifest_call
 

@@ -739,7 +739,8 @@ def _fp8_operands(tensors: Iterable[torch.Tensor]) -> Iterator[torch.Tensor]:
     """Alternating FP8 values and scales as a quantizer would produce them: values well inside
     e4m3's range and positive scales of order one."""
     for codes, scale in zip(*[iter(tensors)] * 2, strict=True):
-        yield (codes.float() * 0.25).to(codes.dtype)
+        # In place: a model's expert weights are tens of GiB in FP32.
+        yield codes.float().mul_(0.25).to(codes.dtype)
         yield torch.rand_like(scale).add_(0.5)
 
 

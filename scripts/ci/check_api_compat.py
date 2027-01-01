@@ -111,11 +111,18 @@ def describe() -> dict:
     import tileops
 
     out = {f"tileops.{name}": _entry("name") for name in tileops.__all__}
-    for module in (*(f"tileops.{f}" for f in tileops._FAMILIES), *MODULES, *_model_modules()):
+    families = tileops._FAMILIES
+    modules = (
+        *(f"tileops.{family}" for family in families),
+        *(f"tileops.contracts.{family}" for family in families),
+        *MODULES,
+        *_model_modules(),
+    )
+    for module in modules:
         try:
             mod = importlib.import_module(module)
         except ModuleNotFoundError as error:
-            if error.name != module:
+            if not f"{module}.".startswith(f"{error.name}."):
                 raise
             continue  # a module added after the release being described
         for name in mod.__all__:

@@ -16,7 +16,9 @@ from typing import ClassVar
 import torch
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._kernels.sequence_modeling.hyper_connection.call_spec import (
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.sequence_modeling import (
     HyperConnectionHeadCall,
     HyperConnectionHeadFwdInterface,
     HyperConnectionPostCall,
@@ -26,8 +28,6 @@ from tileops._kernels.sequence_modeling.hyper_connection.call_spec import (
     HyperConnectionPreCall,
     HyperConnectionPreFwdInterface,
 )
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 
 __all__ = [
     "HyperConnectionHeadFwdOp",

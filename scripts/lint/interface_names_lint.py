@@ -4,7 +4,7 @@
 The direction comes after every variant word (``BatchNormTrainFwdInterface``), as in an op
 key (``docs/design/ops-design-reference.md`` § Naming Conventions).
 
-Default scan: ``src/tileops/_kernels/``.
+Default scan: ``src/tileops/contracts/``, ``targets/``.
 """
 
 import ast
@@ -14,7 +14,7 @@ from pathlib import Path
 
 from common import lint_files, relative
 
-SCANNED = ("src/tileops/_kernels",)
+SCANNED = ("src/tileops/contracts", "targets")
 NAME = re.compile(r"[A-Z][A-Za-z0-9]*(Fwd|Bwd)Interface")
 
 

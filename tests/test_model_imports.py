@@ -154,6 +154,7 @@ def _consumer_violations(root: Path) -> list[str]:
     ("check", "tree"),
     [
         pytest.param(_package_violations, "src/tileops", id="package"),
+        pytest.param(_package_violations, "targets", id="kernel-packages"),
         pytest.param(_model_violations, str(_MODELS_DIR), id="models"),
         pytest.param(_reference_violations, "workloads/models", id="model-references"),
         pytest.param(_consumer_violations, "workloads", id="workloads"),

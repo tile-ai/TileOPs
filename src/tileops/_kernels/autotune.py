@@ -74,19 +74,30 @@ def _installed_files(root: Path) -> frozenset[Path]:
     return frozenset(files)
 
 
-@functools.cache  # lint: target-cache allow: source classification is device-independent
 def _first_party(module_name: str | None) -> bool:
-    """Whether the module named *module_name* is TileOPs' or the caller's own code.
+    """Whether the module named *module_name* is TileOPs', a kernel package's or the caller's own
+    code.
 
-    TileOPs is first-party wherever it is installed. Any other module is first-party unless it
-    is built in, lives under the standard library or an installed-packages directory, or
-    appears in an installed wheel's file list for an import directory. Code without a module
-    name is first-party: nothing places it in a third-party package.
+    TileOPs and the packages that provide kernels are first-party wherever they are installed.
+    Code without a module name is first-party: nothing places it in a third-party package.
     """
+    from tileops.backend._registry import kernel_modules
+
     if module_name is None:
         return True
-    if module_name == "__main__" or module_name.partition(".")[0] == "tileops":
-        return True
+    package = module_name.partition(".")[0]
+    return (
+        package in {"__main__", "tileops"}
+        or package in kernel_modules()
+        or _outside_installed_packages(module_name)
+    )
+
+
+@functools.cache  # lint: target-cache allow: source classification is device-independent
+def _outside_installed_packages(module_name: str) -> bool:
+    """Whether the module is none of: built in, under the standard library or an
+    installed-packages directory, listed in an installed wheel's files for an import directory.
+    """
     module = sys.modules.get(module_name)
     path = getattr(module, "__file__", None)
     if path is None:

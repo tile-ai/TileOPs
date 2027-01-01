@@ -8,7 +8,7 @@ Usage
 
 Run it with a Python that has the dev dependencies (torch, tilelang, pytest). Each side is
 collected against its own tree: the working tree for HEAD, and a ``git archive`` of the merge
-base with ``--base`` for the base, each with its own ``src/`` first on ``PYTHONPATH``. An
+base with ``--base`` for the base, each with its own ``src/`` and ``targets/`` first on ``PYTHONPATH``. An
 installed ``tileops`` therefore never serves either side, and the script works from a git
 worktree.
 
@@ -42,7 +42,12 @@ def _collect(root: Path, files: list[str]) -> tuple[dict[str, int], dict[str, st
         return {}, {}
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     env["PYTHONPATH"] = os.pathsep.join(
-        [str(root / "src"), str(root), *filter(None, [env.get("PYTHONPATH")])]
+        [
+            str(root / "src"),
+            *map(str, root.glob("targets/*/*")),
+            str(root),
+            *filter(None, [env.get("PYTHONPATH")]),
+        ]
     )
     command = [
         sys.executable,

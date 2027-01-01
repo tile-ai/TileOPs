@@ -20,9 +20,13 @@ from tests.ops.moe_grouped_gemm_helpers import (
 )
 from tests.workload_test_base import check
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops._kernels.moe.call_spec import MGroupedGEMMMXFP4Call
-from tileops._kernels.moe.grouped_tasks import walk_smem_bytes
-from tileops._kernels.moe.moe_grouped_gemm_mxfp4 import (
+from tileops._ops.moe import ContiguousLayoutSpec, MaskedLayoutSpec, MoEGroupedGEMMMXFP4FwdOp
+from tileops._ops.moe.contracts import layout_call_fields
+from tileops.backend import BUILTIN
+from tileops.contracts.moe import MGroupedGEMMMXFP4Call
+from tileops.manifest import load_workloads
+from tileops_nvidia_h200.moe.grouped_tasks import walk_smem_bytes
+from tileops_nvidia_h200.moe.moe_grouped_gemm_mxfp4 import (
     MoEGroupedGEMMMXFP4Kernel,
     MoEGroupedGEMMMXFP4SharedDecodeKernel,
     _prefill_smem_bytes,
@@ -30,11 +34,7 @@ from tileops._kernels.moe.moe_grouped_gemm_mxfp4 import (
     _smem_bytes,
     _uses_tables,
 )
-from tileops._kernels.moe.moe_grouped_gemm_mxfp4_decode import MoEGroupedGEMMMXFP4DecodeKernel
-from tileops._ops.moe import ContiguousLayoutSpec, MaskedLayoutSpec, MoEGroupedGEMMMXFP4FwdOp
-from tileops._ops.moe.contracts import layout_call_fields
-from tileops.backend import BUILTIN
-from tileops.manifest import load_workloads
+from tileops_nvidia_h200.moe.moe_grouped_gemm_mxfp4_decode import MoEGroupedGEMMMXFP4DecodeKernel
 from workloads.device import run_device
 from workloads.moe import MoEGroupedGEMMMXFP4Workload
 from workloads.numerics import compare_outputs

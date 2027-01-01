@@ -11,7 +11,11 @@ from typing import ClassVar
 
 import torch
 
-from tileops._kernels.convolution.call_spec import (
+from tileops._kernels.kernel_base import KernelInterface
+from tileops._ops._spatial import per_axis_values
+from tileops._ops.op_base import Op
+from tileops.backend import Target
+from tileops.contracts.convolution import (
     Conv1dCall,
     Conv1dFwdInterface,
     Conv2dCall,
@@ -19,10 +23,6 @@ from tileops._kernels.convolution.call_spec import (
     Conv3dCall,
     Conv3dFwdInterface,
 )
-from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops._spatial import per_axis_values
-from tileops._ops.op_base import Op
-from tileops.backend import Target
 
 __all__ = [
     "Conv1dFwdOp",

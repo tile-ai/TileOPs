@@ -3,8 +3,8 @@ import torch
 
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
-from tileops._kernels.norm.call_spec import FusedRMSNormRoPECall
 from tileops.backend import OpNotAvailableError
+from tileops.contracts.norm import FusedRMSNormRoPECall
 from tileops.norm import FusedRMSNormRoPEFwdOp, RMSNormFwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
 from tileops.rope import RoPECosSinFwdOp

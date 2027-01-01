@@ -53,8 +53,8 @@ def test_construction_succeeds_where_the_device_cannot_be_queried() -> None:
 @pytest.mark.smoke
 def test_a_bool_call_takes_the_key_preferred_over_the_general_one(monkeypatch):
     """The bool sibling wins the bool call and builds in the storage it names."""
-    from tileops._kernels.elementwise.bitwise import BitwiseAndBoolStorageFwdKernel
     from tileops._ops.elementwise import BitwiseAndFwdOp
+    from tileops_nvidia_h200.elementwise.bitwise import BitwiseAndBoolStorageFwdKernel
 
     class NativeBoolAnd(BitwiseAndBoolStorageFwdKernel):
         # Preferred over the bool key it stands in for, and so over the general one too.

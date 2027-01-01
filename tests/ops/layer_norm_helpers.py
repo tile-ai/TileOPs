@@ -5,8 +5,8 @@ import torch
 from tilelang import tvm
 
 from tileops._kernels.constants import WARP_LANES
-from tileops._kernels.norm._config import make_raw_sums_hold
 from tileops._utils import device_facts
+from tileops_nvidia_h200.norm._config import make_raw_sums_hold
 
 
 def far_case(rows, n, kernel, dtype, row, mark):

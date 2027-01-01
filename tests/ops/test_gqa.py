@@ -7,22 +7,25 @@ import torch
 
 from tests.compile_contract import assert_op_owns_graph_nodes
 from tests.workload_test_base import FixtureBase, check, check_overlapping_streams
-from tileops._kernels.attention.call_spec import AttentionCall
-from tileops._kernels.attention.gqa.decode import (
-    GQADecodeKernel,
-    GQADecodeNarrowGroupKernel,
-    GQADecodeSplitKernel,
-)
-from tileops._kernels.attention.gqa.decode_bs1 import GQADecodeBs1Kernel
-from tileops._kernels.attention.gqa.decode_fp8 import GQADenseFP8DecodeKernel
-from tileops._kernels.attention.gqa.decode_ws import GQADecodeWSKernel
-from tileops._kernels.attention.gqa.dense_persistent import GQADensePersistentWSKernel
-from tileops._kernels.attention.gqa.dense_sliding_window import GQADenseSlidingWindowBandKernel
-from tileops._kernels.attention.gqa.varlen_fp8 import GQAVarlenFP8FwdKernel, GQAVarlenFP8WSFwdKernel
 from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Kernel
 from tileops.attention import GQADenseBwdOp, GQADenseFwdOp, GQADenseWithLSEFwdOp, GQAVarlenFwdOp
 from tileops.backend import BUILTIN, OpNotAvailableError
+from tileops.contracts.attention import AttentionCall
+from tileops_nvidia_h200.attention.gqa.decode import (
+    GQADecodeKernel,
+    GQADecodeNarrowGroupKernel,
+    GQADecodeSplitKernel,
+)
+from tileops_nvidia_h200.attention.gqa.decode_bs1 import GQADecodeBs1Kernel
+from tileops_nvidia_h200.attention.gqa.decode_fp8 import GQADenseFP8DecodeKernel
+from tileops_nvidia_h200.attention.gqa.decode_ws import GQADecodeWSKernel
+from tileops_nvidia_h200.attention.gqa.dense_persistent import GQADensePersistentWSKernel
+from tileops_nvidia_h200.attention.gqa.dense_sliding_window import GQADenseSlidingWindowBandKernel
+from tileops_nvidia_h200.attention.gqa.varlen_fp8 import (
+    GQAVarlenFP8FwdKernel,
+    GQAVarlenFP8WSFwdKernel,
+)
 from workloads.attention.gqa.bwd import GQABwdCall, GQABwdWorkload
 from workloads.attention.gqa.dense import (
     GQADensePrefillWorkload,

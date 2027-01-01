@@ -3,11 +3,11 @@ import torch
 
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import FixtureBase, check, op_preferring
-from tileops._kernels.attention.dsa.decode import DSADecodeBasicKernel, DSADecodeKernel
-from tileops._kernels.attention.dsa.decode_ws import DSADecodeWSKernel
 from tileops._utils import device_facts
 from tileops.attention import DSADenseFwdOp
 from tileops.backend import OpNotAvailableError
+from tileops_nvidia_h200.attention.dsa.decode import DSADecodeBasicKernel, DSADecodeKernel
+from tileops_nvidia_h200.attention.dsa.decode_ws import DSADecodeWSKernel
 from workloads.attention.dsa import DSADecodeWorkload
 from workloads.device import run_device
 
