@@ -318,7 +318,7 @@ jobs:
 
   model-test:
     if: ${{ github.repository == 'tile-ai/TileOPs' }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     runs-on: [self-hosted, tile-ops, shared]
     steps:
       - name: Checkout code
