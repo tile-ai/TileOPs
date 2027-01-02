@@ -563,6 +563,25 @@ class RuntimeGrid:
             self.launch = T.ceildiv(self.total_tiles, T.ceildiv(self.total_tiles, sm_count))
         self.ctas, self.waves, self.divisors = ctas, waves, divisors
 
+    def hold(self, tiles):
+        """Read the narrow grid's section bounds from *tiles*, where :func:`hold_bounds`
+        stored them.
+
+        TileLang's index analysis carries every branch condition it can see into each
+        access below it; bounds read from a local buffer keep the runtime grid arithmetic
+        out of that analysis, which otherwise multiplies the program's compile time. The
+        uniform grid's one bound costs that analysis little and stays an expression."""
+        if self.narrow_n:
+            self.total_tiles, self.full_tiles, self.wide_tiles = tiles[0], tiles[1], tiles[2]
+
+
+@T.macro
+def hold_bounds(grid, tiles):
+    if grid.narrow_n:
+        tiles[0] = grid.total_tiles
+        tiles[1] = grid.full_tiles
+        tiles[2] = grid.wide_tiles
+
 
 @T.macro
 def runtime_grid_tile(flat_id, mt, nt, *, grid: RuntimeGrid):
@@ -628,17 +647,19 @@ def _section_tile(flat_id, mt, nt, rows, row0, cols, cols_div, grid: RuntimeGrid
     ``grid.cols`` of the first section; *last_div* by the height of its last raster group."""
     g = grid.group_size_m
     g_div = grid.divisors[0]
+    # Through a local buffer, as in RuntimeGrid.hold.
+    v = T.alloc_local((3,), "int32")
     if cols_div is None:
-        col_q = T.cast(T.cast(flat_id, "uint32") // cols, "int32")
+        v[0] = T.cast(T.cast(flat_id, "uint32") // cols, "int32")
     else:
-        col_q = fast_div(flat_id, cols_div)
-    first_m = fast_div(col_q, g_div) * g
-    rem = flat_id - first_m * cols
-    last = first_m + g > rows
+        v[0] = fast_div(flat_id, cols_div)
+    v[1] = fast_div(v[0], g_div) * g
+    v[2] = flat_id - v[1] * cols
+    last = v[1] + g > rows
     q = fast_div(
-        rem, tuple(T.if_then_else(last, d, e) for d, e in zip(last_div, g_div, strict=True))
+        v[2], tuple(T.if_then_else(last, d, e) for d, e in zip(last_div, g_div, strict=True))
     )
-    mt[0] = row0 + first_m + rem - q * T.if_then_else(last, rows - first_m, g)
+    mt[0] = row0 + v[1] + v[2] - q * T.if_then_else(last, rows - v[1], g)
     nt[0] = q
 
 
