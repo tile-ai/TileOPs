@@ -21,12 +21,12 @@ from tileops.backend import BUILTIN, OpNotAvailableError, TensorSpec
 from tileops.backend import _registry as registry
 from tileops.contracts.linear_attention import GDNCall
 from tileops.linear_attention import GDNFwdOp
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.linear_attention.gdn import GDNFwdCall, GDNFwdWorkload
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 from tileops_nvidia_h200.linear_attention.gdn.decode import GDNDenseDecodeFwdKernel
 from tileops_nvidia_h200.linear_attention.gdn.prefill import GDNDensePrefillFwdKernel
-from workloads.device import run_device
-from workloads.linear_attention.gdn import GDNFwdCall, GDNFwdWorkload
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
 
 # SM89 and SM90 prefill run different implementations. Each architecture's copy
 # carries its marker, so ``-m sm89`` selects the SM89 copies.

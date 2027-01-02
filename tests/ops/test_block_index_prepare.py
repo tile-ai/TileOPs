@@ -7,10 +7,10 @@ from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import check
 from tileops.attention import BlockIndexPrepareFwdOp
 from tileops.backend import OpNotAvailableError
-from workloads.attention.block_index_prepare import (
+from tileops.validation.workloads.attention.block_index_prepare import (
     BlockIndexPrepareCall,
 )
-from workloads.workload_base import manifest_call, with_written_inputs
+from tileops.validation.workloads.workload_base import manifest_call, with_written_inputs
 
 
 def _workload(batch=1, heads=4, dim=128, ratio=4, keys=1032, rotary=64, position=511):

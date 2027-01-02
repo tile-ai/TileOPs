@@ -4,8 +4,8 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check, check_strided_in_place
 from tileops.quantization import FP4QuantPerGroupFwdOp
-from workloads.device import run_device
-from workloads.quantization.quantize import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.quantization.quantize import (
     FP4QuantTiesWorkload,
     FP4QuantViewWorkload,
     FP4QuantWorkload,

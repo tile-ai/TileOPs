@@ -2,9 +2,9 @@
 
 import torch
 
-from workloads.device import run_device
-from workloads.numerics import Evidence, compare_outputs
-from workloads.reduction import reduction_reference, reduction_verification
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import Evidence, compare_outputs
+from tileops.validation.workloads.reduction import reduction_reference, reduction_verification
 
 
 def reduction_input(shape: tuple, dtype: torch.dtype, values: str = "normal") -> torch.Tensor:

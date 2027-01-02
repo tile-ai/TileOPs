@@ -5,7 +5,7 @@ import torch
 
 from tests.workload_test_base import FixtureBase, check
 from tileops.attention import MLAVarlenFwdOp
-from workloads.attention.mla import MLAVarlenWorkload, mla_varlen_inputs
+from tileops.validation.workloads.attention.mla import MLAVarlenWorkload, mla_varlen_inputs
 
 BF16, FP16 = torch.bfloat16, torch.float16
 _DIMS = (4, 128, 64, 128)  # heads, dim_nope, dim_pe, dim_v

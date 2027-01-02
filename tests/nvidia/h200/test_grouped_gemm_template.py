@@ -617,7 +617,7 @@ def test_forward_adds_bias_on_mn_major_b_on_sm90(monkeypatch):
     """On SM90, an M-grouped GEMM with MN-major ``b`` (``N != K``) adds its ``[G, N]`` bias and
     matches the float32 reference."""
     import tileops_nvidia_h200.gemm.persistent.template as gemm_template
-    from workloads.device import run_device
+    from tileops.validation.workloads.device import run_device
 
     device = run_device()
     sizes = [64, 0, 129, 33]

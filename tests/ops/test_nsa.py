@@ -7,7 +7,7 @@ from tests.workload_test_base import FixtureBase, check
 from tileops.attention import NSACompressedVarlenFwdOp, NSATopKVarlenFwdOp, NSAVarlenFwdOp
 from tileops.backend import BUILTIN, OpNotAvailableError
 from tileops.manifest import entry_plan, instantiate, load_adts, load_manifest, load_workloads
-from workloads.attention.nsa import (
+from tileops.validation.workloads.attention.nsa import (
     NSACompressedFwdWorkload,
     NSAFwdCall,
     NSAFwdWorkload,

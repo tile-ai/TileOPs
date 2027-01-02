@@ -3,9 +3,9 @@
 import pytest
 
 from tests.workload_test_base import accepts
-from workloads.attention.block_index_prepare import BlockIndexPrepareCall
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.attention.block_index_prepare import BlockIndexPrepareCall
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 @pytest.mark.smoke

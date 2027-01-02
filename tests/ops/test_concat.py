@@ -5,10 +5,10 @@ from tests.compile_contract import register_compile_contract
 from tests.workload_test_base import check
 from tileops._utils.utils import device_facts
 from tileops.indexing import ConcatFwdOp
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.indexing import ConcatWorkload, TransposedConcatWorkload
+from tileops.validation.workloads.workload_base import manifest_call
 from tileops_nvidia_h200.indexing.concat import _GROUP, _THREADS, ConcatKernel
-from workloads.device import run_device
-from workloads.indexing import ConcatWorkload, TransposedConcatWorkload
-from workloads.workload_base import manifest_call
 
 _BF16, _FP16, _FP32 = "bfloat16", "float16", "float32"
 _SMOKE = pytest.mark.smoke

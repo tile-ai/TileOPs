@@ -10,7 +10,7 @@ from tests.ops.gemm_template_helpers import (
 )
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.gemm.grouped_gemm import GroupedGEMMFwdOp
-from workloads.gemm import GroupedGEMMWorkload
+from tileops.validation.workloads.gemm import GroupedGEMMWorkload
 
 
 class GroupedGEMMFixture(FixtureBase):

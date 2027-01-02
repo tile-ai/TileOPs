@@ -27,7 +27,7 @@ class ChainSpeculativeSamplingFwdOp(Op):
     inputs give the same result. Which stream a pair selects belongs to the implementation,
     so two implementations need not draw the same tokens from one pair.
 
-    The in-tree kernel takes the stream ``workloads/sampling.py`` states: uniform ``j`` of
+    The in-tree kernel takes the stream ``validation/workloads/sampling.py`` states: uniform ``j`` of
     a row is the first output word of Philox4x32-10 keyed by ``(seed, offset)`` and counted
     by ``(j, row)``, draws ``0`` to ``N - 1`` testing the drafts and draw ``N`` placing the
     token. The counter names no launch fact and the acceptance test is the reference's own

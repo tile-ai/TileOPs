@@ -5,7 +5,7 @@ import re
 import pytest
 import torch
 
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 
 def elementwise_launch_bounds(op) -> tuple[int, list[tuple[str, str]]]:

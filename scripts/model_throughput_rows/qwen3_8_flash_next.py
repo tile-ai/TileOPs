@@ -24,6 +24,7 @@ from scripts.model_throughput_rows.common import (
     median_of_three,
     stream_layers,
 )
+from tests.models.references import qwen3_8_flash_next as flash_next_reference
 from tileops.models._components.moe import MoE, load_moe
 from tileops.models.qwen3_8_flash_next import loader as flash_next_loader
 from tileops.models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
@@ -36,7 +37,6 @@ from tileops.models.qwen3_8_flash_next.layers import (
 )
 from tileops.models.qwen3_8_flash_next.model import Qwen3_8FlashNextForCausalLM
 from tileops.models.qwen3_8_flash_next.ops import ModelOps
-from workloads.models import qwen3_8_flash_next as flash_next_reference
 
 __all__ = [
     "ROWS",

@@ -5,8 +5,8 @@ import math
 import torch
 
 from tests.workload_test_base import check
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 
 # An output value no valid row produces.
 SENTINEL = -12288.0

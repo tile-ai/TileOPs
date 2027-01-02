@@ -14,7 +14,7 @@ from tileops._ops.elementwise import AddFwdOp, ReLUFwdOp
 from tileops._ops.reduction import SumFwdOp
 from tileops.norm import InstanceNormFwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 pytestmark = [
     pytest.mark.smoke,

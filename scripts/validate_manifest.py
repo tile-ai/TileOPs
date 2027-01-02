@@ -165,16 +165,16 @@ def _composition_errors(
 
 
 def _api_calls(tree: ast.Module) -> set[str]:
-    """The ``benchmarks.api`` names the file imports and calls.
+    """The ``tileops.validation.api`` names the file imports and calls.
 
-    Reached as ``from benchmarks import api [as bench]`` then ``bench.<name>(...)``, or as
-    ``from benchmarks.api import <name>`` then ``<name>(...)``.
+    Reached as ``from tileops.validation import api [as bench]`` then ``bench.<name>(...)``, or as
+    ``from tileops.validation.api import <name>`` then ``<name>(...)``.
     """
     modules, names = set(), set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "benchmarks":
+        if isinstance(node, ast.ImportFrom) and node.module == "tileops.validation":
             modules |= {alias.asname or alias.name for alias in node.names if alias.name == "api"}
-        elif isinstance(node, ast.ImportFrom) and node.module == "benchmarks.api":
+        elif isinstance(node, ast.ImportFrom) and node.module == "tileops.validation.api":
             names |= {alias.asname or alias.name for alias in node.names}
     called = set()
     for node in ast.walk(tree):
@@ -191,7 +191,7 @@ def _api_calls(tree: ast.Module) -> set[str]:
 
 def check_benchmark(op_name: str, bench_path: str, repo_root: Path) -> list[str]:
     """The benchmark contract on one file, read from its AST: its cases come from
-    ``benchmarks.api.cases`` and it times through ``benchmarks.api.Runner``.
+    ``tileops.validation.api.cases`` and it times through ``tileops.validation.api.Runner``.
 
     Which entry the file benchmarks is ``scripts/check_bench_coverage.py``'s check.
     """
@@ -214,12 +214,12 @@ def check_benchmark(op_name: str, bench_path: str, repo_root: Path) -> list[str]
     if "cases" not in called:
         errors.append(
             f"[bench] {op_name}: bench file {bench_path} must take its cases from "
-            "benchmarks.api.cases"
+            "tileops.validation.api.cases"
         )
     if "Runner" not in called:
         errors.append(
             f"[bench] {op_name}: bench file {bench_path} must time and record through "
-            "benchmarks.api.Runner, which reads the roofline off the op"
+            "tileops.validation.api.Runner, which reads the roofline off the op"
         )
     return errors
 

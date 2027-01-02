@@ -12,22 +12,28 @@ import pytest
 import torch
 from torch._inductor.exc import InductorError, TritonMissing
 
-from benchmarks import api as bench
-from benchmarks import conftest, timing
-from benchmarks._cases import Entry, default_binder
-from benchmarks.baselines import compiled_reference, private_inputs, vllm_state_lines
-from benchmarks.outcomes import UNAVAILABLE_PROPERTY
-from benchmarks.report import BenchmarkReport
-from benchmarks.timing import Sample
+from benchmarks import conftest
+from benchmarks.baselines import compiled_reference, vllm_state_lines
 from tileops._utils.device import current_accelerator_type
 from tileops.backend import OpNotAvailableError
 from tileops.backend import _registry as registry
 from tileops.manifest import load_adts, load_manifest
 from tileops.manifest._signature import parse_signature
 from tileops.norm import RMSNormFwdOp
-from workloads import calls as call_workloads
-from workloads.device import run_device, run_device_available, torch_compile_unavailable
-from workloads.numerics import Exact, Unestablished
+from tileops.validation import api as bench
+from tileops.validation import timing
+from tileops.validation._cases import Entry, default_binder
+from tileops.validation.api import private_inputs
+from tileops.validation.outcomes import UNAVAILABLE_PROPERTY
+from tileops.validation.report import BenchmarkReport
+from tileops.validation.timing import Sample
+from tileops.validation.workloads import calls as call_workloads
+from tileops.validation.workloads.device import (
+    run_device,
+    run_device_available,
+    torch_compile_unavailable,
+)
+from tileops.validation.workloads.numerics import Exact, Unestablished
 
 pytestmark = pytest.mark.smoke
 
@@ -254,7 +260,7 @@ def test_an_in_place_implementation_runs_on_private_inputs_reset_every_round(tim
 
 
 def test_gdn_padded_decode_row_has_a_52_head_slot_stride(monkeypatch):
-    monkeypatch.setattr("workloads.workload_base.run_device", lambda: "cpu")
+    monkeypatch.setattr("tileops.validation.workloads.workload_base.run_device", lambda: "cpu")
     [case] = [c for c in bench.cases("GDNFwdOp") if c.id == "qwen3.6-27b-dec-padded-bfloat16"]
     pool = case.inputs[5]
     assert pool.shape[1:] == (48, 128, 128)

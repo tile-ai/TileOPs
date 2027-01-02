@@ -6,7 +6,6 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLASHINFER_TAG,
     TORCH_COMPILE_TAG,
@@ -20,7 +19,6 @@ from benchmarks.baselines import (
     optional_baseline,
     vllm_op,
 )
-from benchmarks.timing import bench_device
 from tileops._utils import device_facts
 from tileops.attention import (
     GQADenseBwdOp,
@@ -29,17 +27,19 @@ from tileops.attention import (
     GQAPagedFwdOp,
     GQAVarlenFwdOp,
 )
-from workloads.attention.gqa.bwd import GQABwdCall
-from workloads.attention.gqa.dense import (
+from tileops.validation import api as bench
+from tileops.validation.timing import bench_device
+from tileops.validation.workloads.attention.gqa.bwd import GQABwdCall
+from tileops.validation.workloads.attention.gqa.dense import (
     GQADenseDecodeCall,
     GQADensePrefillCall,
     GQADenseWithLSECall,
 )
-from workloads.attention.gqa.varlen import (
+from tileops.validation.workloads.attention.gqa.varlen import (
     GQAVarlenCall,
     GQAVarlenScaledCall,
 )
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 
 def _fa3_gqa_bwd(workload: GQABwdCall, inputs: tuple):

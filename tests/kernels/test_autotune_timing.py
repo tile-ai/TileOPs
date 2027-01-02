@@ -18,8 +18,8 @@ from tilelang.autotuner.tuner import AutoTuner
 from tileops._kernels import autotune as tileops_autotune
 from tileops._kernels.kernel_base import Kernel
 from tileops._utils import cupti
+from tileops.validation.workloads.device import run_device
 from tileops_nvidia_h200.reduction._primitives import tune_by_forward
-from workloads.device import run_device
 
 _EXTENT = 1 << 20
 # Above any candidate's real kernel time; a candidate's inverted reading is this less it.

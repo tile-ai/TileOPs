@@ -138,32 +138,44 @@ from tileops._ops.sequence_modeling.hyper_connection import (
     HyperConnectionPreFwdOp,
 )
 from tileops._ops.transform import HadamardTransformFwdOp
-from workloads.attention.block_index_prepare import BlockIndexPrepareCall
-from workloads.attention.dsa import DSADecodeWorkload, DSAPagedCall
-from workloads.attention.fp8_lightning_index_query import FP8LightningIndexQueryWorkload
-from workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkload
-from workloads.attention.gqa.bwd import GQABwdWorkload
-from workloads.attention.gqa.dense import GQADenseDecodeWorkload, GQADenseWithLSECall
-from workloads.attention.gqa.paged import GQAPagedFwdWorkload
-from workloads.attention.gqa.varlen import GQAVarlenFwdWorkload
-from workloads.attention.mha import MHADecodePagedWorkload
-from workloads.attention.mla import (
+from tileops.validation.workloads.attention.block_index_prepare import BlockIndexPrepareCall
+from tileops.validation.workloads.attention.dsa import DSADecodeWorkload, DSAPagedCall
+from tileops.validation.workloads.attention.fp8_lightning_index_query import (
+    FP8LightningIndexQueryWorkload,
+)
+from tileops.validation.workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkload
+from tileops.validation.workloads.attention.gqa.bwd import GQABwdWorkload
+from tileops.validation.workloads.attention.gqa.dense import (
+    GQADenseDecodeWorkload,
+    GQADenseWithLSECall,
+)
+from tileops.validation.workloads.attention.gqa.paged import GQAPagedFwdWorkload
+from tileops.validation.workloads.attention.gqa.varlen import GQAVarlenFwdWorkload
+from tileops.validation.workloads.attention.mha import MHADecodePagedWorkload
+from tileops.validation.workloads.attention.mla import (
     MLADecodeWorkload,
     MLADenseBwdWorkload,
     MLAVarlenBwdWorkload,
     MLAVarlenWorkload,
 )
-from workloads.attention.nsa import NSACompressedFwdWorkload, NSAFwdWorkload, NSATopKWorkload
-from workloads.attention.relu_index_scores import ReLUIndexScoresWorkload
-from workloads.device import run_device
-from workloads.moe import IndexedExpertDownFP8Workload, IndexedExpertGateUpFP8Workload
-from workloads.norm import FusedRMSNormRoPEWorkload
-from workloads.quantization.int8_dequant import (
+from tileops.validation.workloads.attention.nsa import (
+    NSACompressedFwdWorkload,
+    NSAFwdWorkload,
+    NSATopKWorkload,
+)
+from tileops.validation.workloads.attention.relu_index_scores import ReLUIndexScoresWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.moe import (
+    IndexedExpertDownFP8Workload,
+    IndexedExpertGateUpFP8Workload,
+)
+from tileops.validation.workloads.norm import FusedRMSNormRoPEWorkload
+from tileops.validation.workloads.quantization.int8_dequant import (
     INT8DequantPerBlockWorkload,
     INT8DequantPerChannelWorkload,
     INT8DequantPerTensorWorkload,
 )
-from workloads.quantization.quantize import (
+from tileops.validation.workloads.quantization.quantize import (
     FP8QuantPerBlockWorkload,
     INT4QuantPerGroupWorkload,
     INT8QuantPerBlockWorkload,
@@ -171,7 +183,7 @@ from workloads.quantization.quantize import (
     INT8QuantPerTensorWorkload,
     SmoothQuantWorkload,
 )
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 def _randn(*shape: int, dtype: torch.dtype) -> torch.Tensor:

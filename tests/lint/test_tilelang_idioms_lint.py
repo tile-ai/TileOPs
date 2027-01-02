@@ -172,7 +172,11 @@ SETENV = "def test_x(monkeypatch):\n    monkeypatch.setenv('N', '1')\n"
     "tree, source, expected",
     [
         ("src/tileops", "import os\nn = os.environ.get('N')\n", "reads the environment"),
-        ("workloads", "import os\nn = os.getenv('N')\n", "reads the environment"),
+        (
+            "tests/models/references",
+            "import os\nn = os.getenv('N')\n",
+            "reads the environment",
+        ),
         ("benchmarks", "from os import environ\nn = environ.get('N')\n", "reads the environment"),
         ("src/tileops", "import os as process\nn = process.getenv('N')\n", "reads the environment"),
         ("tests", SETENV, "monkeypatch.setenv"),

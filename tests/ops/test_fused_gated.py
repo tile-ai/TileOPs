@@ -6,8 +6,8 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._ops.elementwise import GELUAndMulFwdOp, SiLUAndMulFwdOp
-from workloads.device import run_device
-from workloads.elementwise import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import (
     ElementwiseCall,
     ElementwiseWorkload,
     GELUAndMulCase,
@@ -18,7 +18,7 @@ from workloads.elementwise import (
     SiLUAndMulEdgeWorkload,
     SiLUAndMulGateSweepWorkload,
 )
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 class SiLUAndMulFixture(FixtureBase):

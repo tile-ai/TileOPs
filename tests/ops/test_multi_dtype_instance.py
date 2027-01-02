@@ -7,10 +7,10 @@ from tileops._ops.norm.layer_norm import LayerNormFwdOp
 from tileops._ops.norm.rms_norm import RMSNormFwdOp
 from tileops._ops.reduction.reduce import SumFwdOp
 from tileops.manifest import load_manifest
-from workloads.device import run_device
-from workloads.elementwise import ElementwiseWorkload
-from workloads.numerics import compare_outputs
-from workloads.reduction import reduction_verification
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import ElementwiseWorkload
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.reduction import reduction_verification
 
 _DTYPES = (torch.float16, torch.bfloat16)
 
@@ -76,7 +76,7 @@ def test_moe_post_permute_serves_two_dtypes_from_one_instance():
 @pytest.mark.smoke
 def test_mamba2_serves_two_dtypes_from_one_instance():
     from tileops._ops.mamba.mamba2_fwd import Mamba2FwdOp
-    from workloads.mamba import mamba2_fwd_ref, mamba2_verification
+    from tileops.validation.workloads.mamba import mamba2_fwd_ref, mamba2_verification
 
     batch, seqlen, heads, groups, chunk_len, d_state = 1, 128, 2, 1, 64, 64
     op = Mamba2FwdOp(chunk_len)

@@ -40,7 +40,7 @@ MoEPermuteAlignFwdOp:
 FusedMoEExpertsFwdOp:
   family: moe
   status: implemented
-  ref_api: workloads.moe.ref_routed_experts
+  ref_api: tileops.validation.workloads.moe.ref_routed_experts
   signature:
     forall: {T: Dim, H: Dim, F: Dim, E: Dim, K: Dim, D: "DType[float16 | bfloat16]"}
     params:
@@ -123,7 +123,7 @@ IndexedExpertGateUpFP8FwdOp:
   # SiLUAndMulFwdOp and FP8QuantPerTokenGroupFwdOp(128) compute on expert-sorted rows.
   family: moe
   status: implemented
-  ref_api: workloads.moe.ref_indexed_gate_up_fp8
+  ref_api: tileops.validation.workloads.moe.ref_indexed_gate_up_fp8
   signature:
     forall: {T: Dim, H: Dim, F: Dim, E: Dim, K: Dim}
     params:
@@ -159,7 +159,7 @@ IndexedExpertDownFP8FwdOp:
   # MoEGroupedGEMMFP8FwdOp and MoEPostPermuteFwdOp compute on expert-sorted rows.
   family: moe
   status: implemented
-  ref_api: workloads.moe.ref_indexed_down_fp8
+  ref_api: tileops.validation.workloads.moe.ref_indexed_down_fp8
   signature:
     forall: {T: Dim, H: Dim, F: Dim, E: Dim, K: Dim}
     params: {}
@@ -268,7 +268,7 @@ FusedTopKFwdOp:
 FusedMoEFwdOp:
   family: moe
   status: implemented
-  ref_api: workloads.moe.FusedMoEWorkload.ref_program
+  ref_api: tileops.validation.workloads.moe.FusedMoEWorkload.ref_program
   signature:
     forall: {T: Dim, H: Dim, F: Dim, E: Dim, D: "DType[float16 | bfloat16]"}
     params:
@@ -394,7 +394,7 @@ MoEPrePermuteWithScalesFwdOp:
 MoEGroupedGEMMFwdOp:
   family: moe
   status: implemented
-  ref_api: workloads.moe.ref_moe_grouped_gemm
+  ref_api: tileops.validation.workloads.moe.ref_moe_grouped_gemm
   signature:
     types:
       Rows:
@@ -463,7 +463,7 @@ MoEPostPermuteFwdOp:
   family: moe
   status: implemented
   # moe_unpermute takes no routing scale, residual or out_dtype other than the expert output's;
-  # workloads/moe.py MoEPostPermuteWorkload.ref_program is the reference for those.
+  # src/tileops/validation/workloads/moe.py MoEPostPermuteWorkload.ref_program is the reference for those.
   ref_api: vllm.model_executor.layers.fused_moe.moe_permute_unpermute.moe_unpermute
   signature:
     types:
@@ -519,7 +519,7 @@ SharedExpertMLPFwdOp:
   # stacked gate/up weight.
   family: moe
   status: implemented
-  ref_api: workloads.moe.SharedExpertMLPWorkload.ref_program
+  ref_api: tileops.validation.workloads.moe.SharedExpertMLPWorkload.ref_program
   signature:
     forall: {T: Dim, H: Dim, S: Dim, D: "DType[float16 | bfloat16]"}
     inputs:
@@ -547,7 +547,7 @@ SharedExpertMLPFwdOp:
 FusedMoESharedExpertFwdOp:
   family: moe
   status: implemented
-  ref_api: workloads.moe.FusedMoESharedExpertWorkload.ref_program
+  ref_api: tileops.validation.workloads.moe.FusedMoESharedExpertWorkload.ref_program
   signature:
     forall: {T: Dim, H: Dim, F: Dim, E: Dim, S: Dim, D: "DType[float16 | bfloat16]"}
     params:
@@ -729,7 +729,7 @@ MoEGroupedGateUpFP8FwdOp:
   # rows, b holding each expert's gate rows then its up rows.
   family: moe
   status: implemented
-  ref_api: workloads.moe.ref_moe_grouped_gate_up_fp8
+  ref_api: tileops.validation.workloads.moe.ref_moe_grouped_gate_up_fp8
   signature:
     types:
       LayoutMetadata:
@@ -793,7 +793,7 @@ MoEGroupedGEMMMXFP4FwdOp:
   # byte along K, the even k in the low nibble.
   family: moe
   status: implemented
-  ref_api: workloads.moe.ref_moe_grouped_gemm_mxfp4
+  ref_api: tileops.validation.workloads.moe.ref_moe_grouped_gemm_mxfp4
   signature:
     types:
       Rows:

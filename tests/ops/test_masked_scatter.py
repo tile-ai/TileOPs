@@ -7,9 +7,9 @@ from tests.workload_test_base import check
 from tileops._kernels.constants import MAX_GRID_YZ_BLOCKS
 from tileops.contracts.indexing import MaskedScatterCall, mask_runs
 from tileops.indexing import MaskedScatterFwdOp
-from workloads.device import run_device
-from workloads.indexing import MaskedScatterWorkload
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.indexing import MaskedScatterWorkload
+from tileops.validation.workloads.workload_base import manifest_call
 
 _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full

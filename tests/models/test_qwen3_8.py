@@ -16,19 +16,19 @@ from tests.models.hybrid_decoder_checks import (
     check_decode_replays_the_eager_step_bitwise,
     check_layers_logits_and_state_match_hf,
 )
-from tileops.models._components.gated_attention import AttentionState
-from tileops.models._components.gated_delta_net import GatedDeltaNet, GatedDeltaNetState
-from tileops.models._components.step import Step
-from tileops.models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
-from workloads.device import run_device
-from workloads.models.checkpoint import write_checkpoint
-from workloads.models.qwen3_8 import (
+from tests.models.references.checkpoint import write_checkpoint
+from tests.models.references.qwen3_8 import (
     QWEN3_8_27B_CONFIG,
     ReferenceRequest,
     random_checkpoint,
     reference_model,
     torch_paths,
 )
+from tileops.models._components.gated_attention import AttentionState
+from tileops.models._components.gated_delta_net import GatedDeltaNet, GatedDeltaNetState
+from tileops.models._components.step import Step
+from tileops.models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
+from tileops.validation.workloads.device import run_device
 
 pytestmark = pytest.mark.nightly
 

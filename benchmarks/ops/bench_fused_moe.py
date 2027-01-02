@@ -9,7 +9,6 @@ bias. Each routes unscaled and scales the expert output once, as the op does.
 import pytest
 import torch.nn.functional as F
 
-from benchmarks import api as bench
 from benchmarks.baselines import QUACK_TAG, VLLM_TAG, quack_op
 from benchmarks.moe_baselines import (
     flashinfer_experts,
@@ -18,6 +17,7 @@ from benchmarks.moe_baselines import (
     vllm_router,
 )
 from tileops.moe import FusedMoEFwdOp, FusedMoESharedExpertFwdOp, SharedExpertMLPFwdOp
+from tileops.validation import api as bench
 
 
 def _routed_moe(op, experts):

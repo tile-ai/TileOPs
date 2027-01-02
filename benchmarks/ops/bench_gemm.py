@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     DEEPGEMM_TAG,
     FLAGGEMS_TAG,
@@ -21,11 +20,12 @@ from benchmarks.baselines import (
     quack_op,
     vllm_op,
 )
-from benchmarks.timing import bench_kernel
 from tileops._utils import device_facts
 from tileops._utils.cupti import median_busy_ms
 from tileops.gemm import GEMMFP8FwdOp, GEMMFwdOp, GEMMINT8W8A8FwdOp, GEMMW4A8FwdOp, GEMMW4A16FwdOp
-from workloads.gemm import (
+from tileops.validation import api as bench
+from tileops.validation.timing import bench_kernel
+from tileops.validation.workloads.gemm import (
     GEMMFP8Workload,
     GEMMWorkload,
     dequantize_w4a16_weight,

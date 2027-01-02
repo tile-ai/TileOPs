@@ -6,7 +6,7 @@ import torch
 from tileops.backend import BUILTIN
 from tileops.gemm import GEMMFwdOp
 from tileops.trace import trace
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 pytestmark = [pytest.mark.smoke, pytest.mark.sm90, pytest.mark.in_tree_kernels]
 

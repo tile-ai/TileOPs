@@ -12,8 +12,8 @@ from tileops.contracts.sequence_modeling import IndexedAttentionDecodeCall
 from tileops.manifest import load_manifest
 from tileops.moe import SharedExpertMLPFwdOp
 from tileops.reduction import MeanFwdOp
-from workloads.calls import call_workload
-from workloads.workload_base import manifest_call, with_written_inputs
+from tileops.validation.workloads.calls import call_workload
+from tileops.validation.workloads.workload_base import manifest_call, with_written_inputs
 
 pytestmark = pytest.mark.sm90
 

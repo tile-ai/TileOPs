@@ -9,10 +9,10 @@ vLLM comparator.
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import VLLM_TAG, vllm_op
 from benchmarks.moe_baselines import vllm_router
 from tileops.moe import FusedTopKFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(FusedTopKFwdOp))

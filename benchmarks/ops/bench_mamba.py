@@ -6,7 +6,6 @@ tokens; the causal convolution ahead of it against vLLM's too.
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLASHINFER_TAG,
     TORCH_COMPILE_TAG,
@@ -14,7 +13,6 @@ from benchmarks.baselines import (
     baseline_module,
     compiled_reference,
     flashinfer_op,
-    private_inputs,
     vllm_op,
     vllm_state_lines,
 )
@@ -25,7 +23,9 @@ from tileops.mamba import (
     SelectiveScanFwdOp,
     SSDRecurrentFwdOp,
 )
-from workloads.workload_base import with_written_inputs
+from tileops.validation import api as bench
+from tileops.validation.api import private_inputs
+from tileops.validation.workloads.workload_base import with_written_inputs
 
 VLLM_CONV1D = "model_executor.layers.mamba.ops.causal_conv1d"
 

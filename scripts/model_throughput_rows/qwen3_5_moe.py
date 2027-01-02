@@ -6,8 +6,8 @@ from __future__ import annotations
 import functools
 
 from scripts.model_throughput_rows.common import time_hybrid_model
+from tests.models.references import qwen3_5_moe as reference
 from tileops.models.qwen3_5_moe import Qwen3_5MoEForCausalLM
-from workloads.models import qwen3_5_moe as reference
 
 __all__ = ["ROWS"]
 

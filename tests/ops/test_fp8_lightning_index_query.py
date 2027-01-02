@@ -10,8 +10,10 @@ from tileops._utils import device_facts
 from tileops.attention import FP8LightningIndexQueryFwdOp
 from tileops.backend import OpNotAvailableError
 from tileops.contracts.attention import FP8LightningIndexQueryCall
-from workloads.attention.fp8_lightning_index_query import FP8LightningIndexQueryWorkload
-from workloads.device import run_device
+from tileops.validation.workloads.attention.fp8_lightning_index_query import (
+    FP8LightningIndexQueryWorkload,
+)
+from tileops.validation.workloads.device import run_device
 
 _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full

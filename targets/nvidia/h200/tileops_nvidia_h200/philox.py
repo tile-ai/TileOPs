@@ -2,7 +2,7 @@
 
 Salmon et al., SC'11. A kernel that counts by the draw and the row alone, naming no launch
 fact, draws the same uniform however the launch splits the row, and so reproduces
-``workloads/sampling.py`` exactly.
+``src/tileops/validation/workloads/sampling.py`` exactly.
 """
 
 import tilelang.language as T

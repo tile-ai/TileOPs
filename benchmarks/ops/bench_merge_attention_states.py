@@ -5,9 +5,9 @@ import math
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import FLASHINFER_TAG, VLLM_TAG, flashinfer_op, vllm_op
 from tileops.attention import MergeAttentionStatesFwdOp
+from tileops.validation import api as bench
 
 
 def _regrouped(v_a, s_a, v_b, s_b):

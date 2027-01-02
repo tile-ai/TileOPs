@@ -11,10 +11,10 @@ from tests.workload_test_base import check
 from tileops._ops.elementwise import SiLUFwdOp
 from tileops.backend import BUILTIN
 from tileops.gemm import GEMMFwdOp
-from workloads.device import run_device
-from workloads.elementwise import UnaryActivationCase
-from workloads.gemm import GEMMWorkload
-from workloads.numerics import compare_outputs
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import UnaryActivationCase
+from tileops.validation.workloads.gemm import GEMMWorkload
+from tileops.validation.workloads.numerics import compare_outputs
 
 pytestmark = [pytest.mark.smoke, pytest.mark.in_tree_kernels]
 

@@ -15,6 +15,20 @@ from tileops.contracts.gemm import GEMMCall, GEMMINT8W8A8Call, GEMMW4A8Call, GEM
 from tileops.elementwise import SiLUAndMulFwdOp
 from tileops.gemm import GEMMFP8FwdOp, GEMMFwdOp, GEMMINT8W8A8FwdOp, GEMMW4A8FwdOp, GEMMW4A16FwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.gemm import (
+    GEMMFP8Workload,
+    GEMMINT8W8A8Workload,
+    GEMMW4A8MixedSignWorkload,
+    GEMMW4A8Workload,
+    GEMMW4A16BasisWorkload,
+    GEMMW4A16Workload,
+    GEMMWorkload,
+    repack_w4a8_weight,
+    repack_w4a16_weight,
+    w4a8_scale_tables,
+)
+from tileops.validation.workloads.numerics import compare_outputs
 from tileops_nvidia_h200.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
 from tileops_nvidia_h200.gemm.fp8 import _GEMMFP8Kernel
 from tileops_nvidia_h200.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
@@ -38,20 +52,6 @@ from tileops_nvidia_h200.gemm.w4a16 import (
     _select_config,
 )
 from tileops_nvidia_h200.gemm.w4a16_repack import W4A16RepackKernel
-from workloads.device import run_device
-from workloads.gemm import (
-    GEMMFP8Workload,
-    GEMMINT8W8A8Workload,
-    GEMMW4A8MixedSignWorkload,
-    GEMMW4A8Workload,
-    GEMMW4A16BasisWorkload,
-    GEMMW4A16Workload,
-    GEMMWorkload,
-    repack_w4a8_weight,
-    repack_w4a16_weight,
-    w4a8_scale_tables,
-)
-from workloads.numerics import compare_outputs
 
 
 class GEMMFixture(FixtureBase):

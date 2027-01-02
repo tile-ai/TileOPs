@@ -15,8 +15,8 @@ from tileops._ops.elementwise import (
     NanToNumFwdOp,
     WhereFwdOp,
 )
-from workloads.device import run_device
-from workloads.elementwise import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import (
     ElementwiseWorkload,
     SpecialCase,
 )

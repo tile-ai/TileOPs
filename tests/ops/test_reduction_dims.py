@@ -30,9 +30,9 @@ from tileops._ops.reduction import (
     VarMeanFwdOp,
     VectorNormFwdOp,
 )
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.reduction import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.reduction import (
     LogSumExpCase,
     reduction_reference,
     reduction_tolerance,

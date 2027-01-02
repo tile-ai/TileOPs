@@ -4,14 +4,14 @@ import torch
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.mamba.mamba2_fwd import Mamba2FwdOp
 from tileops._ops.mamba.ssd_recurrent import SSDRecurrentFwdOp
-from workloads.device import run_device
-from workloads.mamba import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.mamba import (
     SSDDecodeWorkload,
     mamba2_fwd_ref,
     mamba2_verification,
 )
-from workloads.numerics import compare_outputs
-from workloads.workload_base import with_written_inputs
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import with_written_inputs
 
 
 class SSDDecodeFixture(FixtureBase):

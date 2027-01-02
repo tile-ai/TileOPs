@@ -8,15 +8,15 @@ import pytest
 import torch
 
 from tileops.manifest import load_workloads
-from workloads.moe import (
+from tileops.validation.workloads.moe import (
     FusedMoEWorkload,
     MoEExpertsWorkload,
     MoEGroupedGEMMWorkload,
     ref_fused_topk,
     ref_moe_grouped_gemm,
 )
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 @pytest.fixture(autouse=True, scope="module")

@@ -8,12 +8,12 @@ from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import check
 from tileops.attention import PagedKVCacheGatherFwdOp
 from tileops.backend import BUILTIN
+from tileops.validation.workloads.attention.paged_cache_gather import PagedKVCacheGatherWorkload
 from tileops_nvidia_h200.attention.paged_cache_gather import (
     PagedKVCacheGatherKernel,
     PagedKVCacheGatherRowsKernel,
     PagedKVCacheGatherShortKernel,
 )
-from workloads.attention.paged_cache_gather import PagedKVCacheGatherWorkload
 
 
 @pytest.mark.parametrize(

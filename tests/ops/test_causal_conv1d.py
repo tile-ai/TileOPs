@@ -11,14 +11,14 @@ from tileops._kernels.kernel_base import Kernel
 from tileops.backend import OpNotAvailableError
 from tileops.contracts.mamba import CausalConv1dCall, CausalConv1dUpdateCall
 from tileops.mamba import CausalConv1dFwdOp, CausalConv1dUpdateFwdOp
-from workloads.device import run_device
-from workloads.mamba import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.mamba import (
     CausalConv1dFwdCall,
     CausalConv1dUpdateFwdCall,
     causal_conv1d_update_ref,
 )
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call, with_written_inputs
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call, with_written_inputs
 
 _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full

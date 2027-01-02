@@ -6,8 +6,8 @@ import torch
 from tests.cuda_graph_contract import check_pdl_replay, check_replay
 from tests.workload_test_base import check, smoke_first
 from tileops.norm import RMSNormGatedFwdOp
-from workloads.norm import RMSNormGatedCall, RMSNormGatedTinyGateCall
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.norm import RMSNormGatedCall, RMSNormGatedTinyGateCall
+from tileops.validation.workloads.workload_base import manifest_call
 
 _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full

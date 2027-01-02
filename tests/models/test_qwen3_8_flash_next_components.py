@@ -11,6 +11,14 @@ import pytest
 import torch
 
 from tests.models.conftest import Recorded
+from tests.models.references.qwen3_8_flash_next import (
+    gdn_torch_paths,
+    hf_indexer_keys,
+    inject_residual,
+    make_case,
+    selection_mask,
+)
+from tests.models.references.rounding import check_within_rounding
 from tileops.models._components.moe import MoE, load_moe
 from tileops.models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from tileops.models.qwen3_8_flash_next.layers import (
@@ -27,15 +35,7 @@ from tileops.models.qwen3_8_flash_next.loader import (
     load_qwen_atten,
 )
 from tileops.models.qwen3_8_flash_next.ops import ModelOps
-from workloads.device import run_device
-from workloads.models.qwen3_8_flash_next import (
-    gdn_torch_paths,
-    hf_indexer_keys,
-    inject_residual,
-    make_case,
-    selection_mask,
-)
-from workloads.models.rounding import check_within_rounding
+from tileops.validation.workloads.device import run_device
 
 pytestmark = pytest.mark.nightly
 

@@ -8,9 +8,9 @@ import torch
 from sglang.srt.model_executor.cuda_graph_config import Backend, CudaGraphConfig, PhaseConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 
+from tests.models.references.deepseek_v4_flash import DEEPSEEK_V4_FLASH_CONFIG
 from tileops.models.deepseek_v4_flash import DeepseekV4FlashForCausalLM
 from tileops_sglang.models import deepseek_v4_flash
-from workloads.models.deepseek_v4_flash import DEEPSEEK_V4_FLASH_CONFIG
 
 _VOCAB = 997
 

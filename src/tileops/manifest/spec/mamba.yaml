@@ -13,7 +13,7 @@ SSDRecurrentFwdOp:
   # fused here.
   family: mamba
   status: implemented
-  ref_api: workloads.mamba.ssd_decode_ref
+  ref_api: tileops.validation.workloads.mamba.ssd_decode_ref
   signature:
     forall: {Bsz: Dim, H: Dim, P: Dim, G: Dim, N: Dim, T: "DType[float16 | bfloat16]"}
     inputs:
@@ -43,7 +43,7 @@ Mamba2FwdOp:
   # carries it. The batch index is Bsz because B names a tensor.
   family: mamba
   status: implemented
-  ref_api: workloads.mamba.mamba2_fwd_ref
+  ref_api: tileops.validation.workloads.mamba.mamba2_fwd_ref
   signature:
     forall: {Bsz: Dim, S: Dim, H: Dim, P: Dim, G: Dim, N: Dim, T: "DType[float16 | bfloat16]"}
     params:
@@ -243,7 +243,7 @@ SelectiveScanFwdOp:
   #   Di d_inner   N d_state   G n_groups   Bsz batch
   family: mamba
   status: implemented
-  ref_api: workloads.mamba.selective_scan_ref
+  ref_api: tileops.validation.workloads.mamba.selective_scan_ref
   signature:
     forall: {Bsz: Dim, S: Dim, Di: Dim, N: Dim, G: Dim, T: "DType[float16 | bfloat16 | float32]"}
     params:

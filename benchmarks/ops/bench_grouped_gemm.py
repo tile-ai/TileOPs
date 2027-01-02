@@ -3,7 +3,6 @@
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     QUACK_TAG,
     TORCH_COMPILE_TAG,
@@ -11,7 +10,8 @@ from benchmarks.baselines import (
     quack_op,
 )
 from tileops.gemm import GroupedGEMMFwdOp
-from workloads.gemm import GroupedGEMMWorkload
+from tileops.validation import api as bench
+from tileops.validation.workloads.gemm import GroupedGEMMWorkload
 
 
 def _torch_grouped_mm(workload: GroupedGEMMWorkload, inputs: tuple):

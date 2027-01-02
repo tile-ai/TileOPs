@@ -29,6 +29,15 @@ from tileops.pool import (
     MaxPool3dIndicesFwdOp,
     MeanPoolingFwdOp,
 )
+from tileops.validation.workloads.device import run_device, run_device_is_cuda
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.pool import (
+    AdaptiveAvgPool2dWorkload,
+    AdaptiveMaxPool2dWorkload,
+    AvgPoolWorkload,
+    MaxPoolWorkload,
+    MeanPoolingWorkload,
+)
 from tileops_nvidia_h200.pool.adaptive_avg_pool2d import (
     AdaptiveAvgPool2dKernel,
     AdaptiveAvgPool2dLanesKernel,
@@ -40,15 +49,6 @@ from tileops_nvidia_h200.pool.adaptive_max_pool2d import (
 from tileops_nvidia_h200.pool.avg_pool1d import AvgPool1dKernel
 from tileops_nvidia_h200.pool.avg_pool1d_register import AvgPool1dRegisterKernel
 from tileops_nvidia_h200.pool.max_pool2d import MaxPool2dKernel, MaxPool2dWarpKernel
-from workloads.device import run_device, run_device_is_cuda
-from workloads.numerics import compare_outputs
-from workloads.pool import (
-    AdaptiveAvgPool2dWorkload,
-    AdaptiveMaxPool2dWorkload,
-    AvgPoolWorkload,
-    MaxPoolWorkload,
-    MeanPoolingWorkload,
-)
 
 _AVG_POOL_OPS: dict[int, type] = {
     1: AvgPool1dFwdOp,

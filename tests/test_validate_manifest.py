@@ -544,7 +544,7 @@ class TestBench:
         [
             (
                 """\
-                from benchmarks import api as bench
+                from tileops.validation import api as bench
                 for case in bench.cases(OP):
                     bench.Runner(OP(), case).compare({})
                 """,
@@ -552,7 +552,7 @@ class TestBench:
             ),
             (
                 """\
-                from benchmarks.api import Runner, cases
+                from tileops.validation.api import Runner, cases
                 for case in cases(OP):
                     Runner(OP(), case)
                 """,
@@ -560,14 +560,14 @@ class TestBench:
             ),
             (
                 """\
-                from benchmarks import api as bench
+                from tileops.validation import api as bench
                 cases = bench.cases(OP)
                 """,
                 ["Runner"],
             ),
             (
                 """\
-                from benchmarks import api as bench
+                from tileops.validation import api as bench
                 shapes = [(1024, 4096)]
                 """,
                 ["cases", "Runner"],

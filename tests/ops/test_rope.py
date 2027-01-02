@@ -12,16 +12,16 @@ import torch
 from tests.cuda_graph_contract import CapturedGraph, check_replay
 from tests.workload_test_base import check, misaligned
 from tileops.rope import RoPECosSinFwdOp
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.rope import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.rope import (
     RoPECosSinCall,
     RoPECosSinViewCall,
     rope_reference,
     rope_tables,
     rope_verification,
 )
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.workload_base import manifest_call
 
 _SMOKE, _FULL = pytest.mark.smoke, pytest.mark.full
 

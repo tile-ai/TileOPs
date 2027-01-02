@@ -27,7 +27,7 @@ from tileops._kernels.autotune import (
     supply_fingerprint,
 )
 from tileops._kernels.kernel_base import Kernel
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 _REPO = Path(__file__).resolve().parents[2]
 

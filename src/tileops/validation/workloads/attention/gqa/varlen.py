@@ -1,0 +1,369 @@
+import inspect
+import math
+from dataclasses import dataclass
+
+import torch
+
+from tileops.validation.workloads.attention.gqa.dense import (
+    fp8_qkv,
+    packed_gqa_ref,
+    rotation_tables,
+)
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import Exact, zeroed_input
+from tileops.validation.workloads.rope import apply_dense_rope, apply_packed_rope
+from tileops.validation.workloads.sequence_metadata import make_cu_seqlens, segment_lengths
+from tileops.validation.workloads.workload_base import CallWorkload, WorkloadBase, call_dtype
+
+__all__ = [
+    "GQAVarlenCall",
+    "GQAVarlenFwdWorkload",
+    "GQAVarlenScaledCall",
+    "GQAVarlenScaledWorkload",
+    "GQAVarlenSinkWorkload",
+]
+
+
+@dataclass(eq=False)
+class GQAVarlenFwdWorkload(WorkloadBase):
+    batch: int
+    seqlens_q: list[int]
+    seqlens_k: list[int]
+    heads: int
+    heads_kv: int
+    dim: int
+    is_causal: bool
+    wl: int
+    wr: int
+    dtype: torch.dtype
+    sm_scale: float | None = None
+    softcap: float | None = None
+    pos_encoding_mode: str = "none"
+    rotary_dim: int | None = None
+    rope_layout: str = "neox"
+    has_sinks: bool = False
+
+    def __post_init__(self) -> None:
+        self.rotary_dim = self.dim if self.rotary_dim is None else self.rotary_dim
+
+    @property
+    def max_seqlen_q(self) -> int:
+        return max(self.seqlens_q)
+
+    @property
+    def max_seqlen_kv(self) -> int:
+        return max(self.seqlens_k)
+
+    def gen_inputs(self) -> tuple[torch.Tensor | None, ...]:
+        """The five packed tensors, plus the RoPE tables when the call carries them."""
+        total_q = sum(self.seqlens_q)
+        total_k = sum(self.seqlens_k)
+        # Unit-scale Q/K keep softmax away from a near-uniform distribution;
+        # otherwise ignoring Q can fit inside the storage-dtype error bound.
+        q = torch.randn(total_q, self.heads, self.dim, dtype=self.dtype, device=run_device())
+        k = torch.randn(total_k, self.heads_kv, self.dim, dtype=self.dtype, device=run_device())
+        v = torch.randn(total_k, self.heads_kv, self.dim, dtype=self.dtype, device=run_device())
+        cu_seqlens_q, cu_seqlens_k = (
+            make_cu_seqlens(self.seqlens_q),
+            make_cu_seqlens(self.seqlens_k),
+        )
+        if self.pos_encoding_mode != "rope":
+            return self._with_sinks((q, k, v, cu_seqlens_q, cu_seqlens_k))
+        # Angles span a whole turn: a near-identity rotation would let a kernel that skips
+        # or misplaces it pass.
+        angles = torch.rand(
+            max(max(self.seqlens_k), 1), self.rotary_dim // 2, device=run_device()
+        ) * (2 * math.pi)
+        cos, sin = angles.cos().to(self.dtype), angles.sin().to(self.dtype)
+        return self._with_sinks((q, k, v, cu_seqlens_q, cu_seqlens_k, None, None, None, cos, sin))
+
+    def _with_sinks(self, inputs):
+        if not self.has_sinks:
+            return inputs
+        sinks = torch.linspace(-2, 10, self.heads, dtype=torch.float32, device=run_device())
+        bound = inspect.signature(self.ref_program).bind_partial(*inputs, sinks=sinks)
+        bound.apply_defaults()
+        return bound.args
+
+    def ref_program(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        cu_seqlens_q: torch.Tensor,
+        cu_seqlens_kv: torch.Tensor,
+        q_scale: torch.Tensor | None = None,
+        k_scale: torch.Tensor | None = None,
+        v_scale: torch.Tensor | None = None,
+        rope_cos: torch.Tensor | None = None,
+        rope_sin: torch.Tensor | None = None,
+        sinks: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Canonical materialized reference for regular and windowed Varlen GQA.
+
+        Under RoPE, query token ``i`` of a request sits at position ``kv_len - q_len + i``
+        and key token ``j`` at position ``j``; the rotation runs before the scores form.
+        """
+        scale = self.dim**-0.5 if self.sm_scale is None else self.sm_scale
+        outputs = []
+        for request in range(self.batch):
+            q_start = int(cu_seqlens_q[request].item())
+            q_end = int(cu_seqlens_q[request + 1].item())
+            kv_start = int(cu_seqlens_kv[request].item())
+            kv_end = int(cu_seqlens_kv[request + 1].item())
+            q_len = q_end - q_start
+            kv_len = kv_end - kv_start
+            q_b, k_b = q[q_start:q_end], k[kv_start:kv_end]
+            if rope_cos is not None:
+                rope = dict(rotary_dim=self.rotary_dim, layout=self.rope_layout)
+                positions = torch.arange(kv_len, device=q.device)
+                # Clamp negative query positions to the first RoPE table row.
+                q_positions = torch.arange(kv_len - q_len, kv_len, device=q.device).clamp(min=0)
+                q_b = apply_dense_rope(q_b[None], q_positions, rope_cos, rope_sin, **rope)[0]
+                k_b = apply_dense_rope(k_b[None], positions, rope_cos, rope_sin, **rope)[0]
+            out = packed_gqa_ref(
+                q_b,
+                k_b,
+                v[kv_start:kv_end],
+                scale=scale,
+                softcap=self.softcap,
+                is_causal=self.is_causal,
+                window_size_left=self.wl,
+                window_size_right=self.wr,
+                sinks=sinks,
+            )
+            outputs.append(out.to(q.dtype))
+        return torch.cat(outputs, dim=0)
+
+    def verification(self, *inputs):
+        if inputs[0].dtype == torch.float8_e4m3fn:
+            # FP8 softmax and optional fused QK rotation each round once.
+            atol, rtol = (0.12, 0.04) if self.rotary_dim else (0.08, 0.02)
+        else:
+            atol = rtol = 1e-3 if inputs[0].dtype == torch.float16 else 1e-2
+        # Query removal is observable only when attention can select among keys.
+        # Empty KV and one-key/window-only-self cases are independent of Q by definition.
+        control = (
+            self.sm_scale != 0
+            and self.wl != 0
+            and any(
+                q_len > 1 and k_len > 1
+                for q_len, k_len in zip(self.seqlens_q, self.seqlens_k, strict=True)
+            )
+        )
+        return Exact(
+            atol=atol, rtol=rtol, controls=(zeroed_input(0, "query-zeroed"),) if control else ()
+        )
+
+
+class GQAVarlenScaledWorkload(GQAVarlenFwdWorkload):
+    """Packed varlen GQA through the op's optional inputs: FP8 scales, fused RoPE.
+
+    An FP8 ``dtype`` adds the per-request, per-KV-head scales and needs a 16-bit
+    ``out_dtype``; a ``rotary_dim`` adds the RoPE tables. ``gen_inputs`` emits the
+    ten tensor slots the op declares, in signature order, with ``None`` where the
+    call omits one.
+    """
+
+    def __init__(
+        self,
+        batch: int,
+        seqlens_q: list[int],
+        seqlens_k: list[int],
+        heads: int,
+        heads_kv: int,
+        dim: int,
+        is_causal: bool,
+        wl: int,
+        wr: int,
+        dtype: torch.dtype,
+        sm_scale: float | None = None,
+        softcap: float | None = None,
+        out_dtype: torch.dtype | None = None,
+        rotary_dim: int | None = None,
+        rope_layout: str = "neox",
+        has_sinks: bool = False,
+    ) -> None:
+        super().__init__(
+            batch,
+            seqlens_q,
+            seqlens_k,
+            heads,
+            heads_kv,
+            dim,
+            is_causal,
+            wl,
+            wr,
+            dtype,
+            sm_scale=sm_scale,
+            softcap=softcap,
+        )
+        self.out_dtype = dtype if out_dtype is None else out_dtype
+        self.rotary_dim = rotary_dim
+        self.rope_layout = rope_layout
+        self.has_sinks = has_sinks
+
+    def gen_inputs(self) -> tuple[torch.Tensor | None, ...]:
+        total_q = sum(self.seqlens_q)
+        total_k = sum(self.seqlens_k)
+        shapes = (
+            (total_q, self.heads, self.dim),
+            (total_k, self.heads_kv, self.dim),
+            (total_k, self.heads_kv, self.dim),
+        )
+        if self.dtype == torch.float8_e4m3fn:
+            q, k, v, scales = fp8_qkv(shapes, self.batch, self.heads_kv)
+        else:
+            q, k, v = (torch.randn(s, device=run_device(), dtype=self.dtype) for s in shapes)
+            scales = (None, None, None)
+        rope_cos = rope_sin = None
+        if self.rotary_dim is not None:
+            rope_cos, rope_sin = rotation_tables(
+                self.max_seqlen_kv, self.rotary_dim, self.out_dtype
+            )
+        return self._with_sinks(
+            (
+                q,
+                k,
+                v,
+                make_cu_seqlens(self.seqlens_q),
+                make_cu_seqlens(self.seqlens_k),
+                *scales,
+                rope_cos,
+                rope_sin,
+            )
+        )
+
+    def ref_program(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        cu_seqlens_q: torch.Tensor,
+        cu_seqlens_kv: torch.Tensor,
+        q_scale: torch.Tensor | None = None,
+        k_scale: torch.Tensor | None = None,
+        v_scale: torch.Tensor | None = None,
+        rope_cos: torch.Tensor | None = None,
+        rope_sin: torch.Tensor | None = None,
+        sinks: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Dequantize, rotate, then attend with the inherited per-request reference."""
+        groups = self.heads // self.heads_kv
+        q_ref, k_ref, v_ref = (t.float() for t in (q, k, v))
+        if rope_cos is not None:
+            assert rope_sin is not None and self.rotary_dim is not None
+            q_positions = torch.cat(
+                [
+                    torch.arange(kv_len - q_len, kv_len, device=q.device)
+                    for q_len, kv_len in zip(self.seqlens_q, self.seqlens_k, strict=True)
+                ]
+            )
+            k_positions = torch.cat(
+                [torch.arange(kv_len, device=q.device) for kv_len in self.seqlens_k]
+            )
+            rope = {"rotary_dim": self.rotary_dim, "layout": self.rope_layout}
+            q_ref = apply_packed_rope(q_ref, q_positions, rope_cos, rope_sin, **rope)
+            k_ref = apply_packed_rope(k_ref, k_positions, rope_cos, rope_sin, **rope)
+        if q_scale is not None:
+            assert k_scale is not None and v_scale is not None
+            # Formed in FP32, as the kernel's accumulator does. A query head takes
+            # the scale of the KV head it attends to, and each request its own row.
+            q_rows = torch.repeat_interleave(
+                torch.arange(self.batch, device=q.device),
+                torch.as_tensor(self.seqlens_q, device=q.device),
+            )
+            k_rows = torch.repeat_interleave(
+                torch.arange(self.batch, device=q.device),
+                torch.as_tensor(self.seqlens_k, device=q.device),
+            )
+            q_ref = q_ref * q_scale.repeat_interleave(groups, dim=1)[q_rows].unsqueeze(-1)
+            k_ref = k_ref * k_scale[k_rows].unsqueeze(-1)
+            v_ref = v_ref * v_scale[k_rows].unsqueeze(-1)
+        return super().ref_program(
+            q_ref.to(self.out_dtype),
+            k_ref.to(self.out_dtype),
+            v_ref.to(self.out_dtype),
+            cu_seqlens_q,
+            cu_seqlens_kv,
+            sinks=sinks,
+        )
+
+
+class GQAVarlenSinkWorkload(GQAVarlenScaledWorkload):
+    """Sink feature coverage, including disabled and dominating per-head logits."""
+
+    def gen_inputs(self):
+        inputs = super().gen_inputs()
+        inputs[-1][:4] = torch.tensor(
+            [-float("inf"), float("inf"), -10000, 10000], device=run_device()
+        )
+        return inputs
+
+
+def _varlen_arguments(call) -> tuple[tuple, dict]:
+    """The positional arguments of a varlen workload of *call*, over the request lengths its
+    offsets carry, and the keyword arguments the unscaled and scaled forms share."""
+    indices, params = call.indices, call.params
+    q_lens = segment_lengths(call.metadata_values("cu_seqlens_q"))
+    positional = (
+        len(q_lens),
+        q_lens,
+        segment_lengths(call.metadata_values("cu_seqlens_kv")),
+        indices["H"],
+        indices["H_kv"],
+        indices["D"],
+        params["is_causal"],
+        params.get("window_size_left", -1),
+        params.get("window_size_right", -1),
+        call_dtype(call, "q"),
+    )
+    shared = dict(
+        sm_scale=params.get("sm_scale"),
+        softcap=params.get("softcap"),
+        has_sinks=call.present("sinks"),
+    )
+    return positional, shared
+
+
+class GQAVarlenCall(CallWorkload, GQAVarlenFwdWorkload):
+    """A manifest call of GQAVarlenFwdOp."""
+
+    def __init__(self, call) -> None:
+        CallWorkload.__init__(self, call)
+        positional, shared = _varlen_arguments(call)
+        params = call.params
+        GQAVarlenFwdWorkload.__init__(
+            self,
+            *positional,
+            **shared,
+            pos_encoding_mode=params.get("pos_encoding_mode", "none"),
+            rotary_dim=call.indices.get("R") if params.get("pos_encoding_mode") == "rope" else None,
+            rope_layout=params.get("rope_layout", "neox"),
+        )
+
+    gen_inputs = GQAVarlenFwdWorkload.gen_inputs
+
+
+class GQAVarlenScaledCall(CallWorkload, GQAVarlenScaledWorkload):
+    """A manifest call of GQAVarlenFwdOp passing FP8 scales or RoPE tables.
+
+    FP8 values stay inside the format's range and the scales near one; the tables are
+    rotations.
+    """
+
+    def __init__(self, call) -> None:
+        CallWorkload.__init__(self, call)
+        positional, shared = _varlen_arguments(call)
+        params = call.params
+        out_dtype = params["out_dtype"]
+        GQAVarlenScaledWorkload.__init__(
+            self,
+            *positional,
+            **shared,
+            out_dtype=None if out_dtype is None else getattr(torch, out_dtype),
+            rotary_dim=call.indices["R"] if params["pos_encoding_mode"] == "rope" else None,
+            rope_layout=params["rope_layout"],
+        )
+
+    gen_inputs = GQAVarlenScaledWorkload.gen_inputs

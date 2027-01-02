@@ -1,0 +1,16 @@
+[project]
+name = "acme-tileops"
+version = "0.1.0"
+description = "A kernel package with one kernel, for docs/kernel-package.md and the packaging check."
+requires-python = ">=3.12"
+dependencies = ["tileops"]
+
+[project.entry-points."tileops.backends"]
+acme = "acme_tileops"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["acme_tileops"]

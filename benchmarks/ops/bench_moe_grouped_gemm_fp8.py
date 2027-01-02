@@ -17,7 +17,6 @@ for any of them.
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     DEEPGEMM_TAG,
     VLLM_TAG,
@@ -26,7 +25,8 @@ from benchmarks.baselines import (
     vllm_op,
 )
 from tileops.moe import MoEGroupedGEMMFP8FwdOp
-from workloads.moe import valid_rows
+from tileops.validation import api as bench
+from tileops.validation.workloads.moe import valid_rows
 
 
 def _deepgemm_masked(case) -> bench.Implementation:

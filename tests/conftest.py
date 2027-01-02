@@ -21,7 +21,7 @@ from tileops.backend import (
     _registry,
     default_target,
 )
-from workloads.device import (
+from tileops.validation.workloads.device import (
     run_device,
     run_device_available,
     run_device_is_cuda,

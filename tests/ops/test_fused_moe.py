@@ -9,10 +9,10 @@ from tileops._ops.moe import (
     FusedTopKFwdOp,
 )
 from tileops._utils import device_facts
-from workloads.device import run_device
-from workloads.moe import FusedMoEWorkload, moe_verification
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.moe import FusedMoEWorkload, moe_verification
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 
 try:
     from vllm.model_executor.layers.fused_moe.fused_moe import (

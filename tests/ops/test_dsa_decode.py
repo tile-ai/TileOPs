@@ -6,10 +6,10 @@ from tests.workload_test_base import FixtureBase, check, op_preferring
 from tileops._utils import device_facts
 from tileops.attention import DSADenseFwdOp
 from tileops.backend import OpNotAvailableError
+from tileops.validation.workloads.attention.dsa import DSADecodeWorkload
+from tileops.validation.workloads.device import run_device
 from tileops_nvidia_h200.attention.dsa.decode import DSADecodeBasicKernel, DSADecodeKernel
 from tileops_nvidia_h200.attention.dsa.decode_ws import DSADecodeWSKernel
-from workloads.attention.dsa import DSADecodeWorkload
-from workloads.device import run_device
 
 
 class DSADecodeFixture(FixtureBase):

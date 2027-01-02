@@ -4,7 +4,7 @@ import torch
 from tests.workload_test_base import FixtureBase, check
 from tileops.attention import MLADenseDecodeFwdOp
 from tileops.backend import BUILTIN
-from workloads.attention.mla import MLADecodeWorkload
+from tileops.validation.workloads.attention.mla import MLADecodeWorkload
 
 
 class MLADecodeFixture(FixtureBase):

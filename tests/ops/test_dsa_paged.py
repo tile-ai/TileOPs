@@ -4,10 +4,10 @@ import torch
 from tileops.attention import DSAPagedFwdOp
 from tileops.backend import OpNotAvailableError
 from tileops.contracts.attention import DSAPagedCall as DSAPagedKernelCall
-from workloads.attention.dsa import DSAPagedCall
-from workloads.device import run_device
-from workloads.numerics import Request, verify
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.attention.dsa import DSAPagedCall
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import Request, verify
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 def _call(**row):

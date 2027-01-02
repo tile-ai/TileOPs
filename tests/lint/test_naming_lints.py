@@ -164,7 +164,7 @@ def test_a_gen_inputs_that_changes_the_method_is_left_alone(source: str) -> None
 
 def test_the_restated_gen_inputs_rule_reads_workloads(tmp_path, monkeypatch) -> None:
     source = RESTATED[0].values[0]
-    for rel in ("workloads/x.py", "benchmarks/ops/bench_x.py"):
+    for rel in ("src/tileops/validation/workloads/x.py", "benchmarks/ops/bench_x.py"):
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(source, encoding="utf-8")
@@ -172,6 +172,6 @@ def test_the_restated_gen_inputs_rule_reads_workloads(tmp_path, monkeypatch) -> 
         workload_names_lint, "relative", lambda p: p.relative_to(tmp_path).as_posix()
     )
 
-    (found,) = workload_names_lint.findings(tmp_path / "workloads/x.py")
-    assert found.startswith("workloads/x.py:2: ")
+    (found,) = workload_names_lint.findings(tmp_path / "src/tileops/validation/workloads/x.py")
+    assert found.startswith("src/tileops/validation/workloads/x.py:2: ")
     assert workload_names_lint.findings(tmp_path / "benchmarks/ops/bench_x.py") == []

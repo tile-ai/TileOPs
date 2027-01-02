@@ -10,9 +10,9 @@ from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.moe import FusedTopKFwdOp
 from tileops.backend import OpNotAvailableError
-from workloads.device import run_device
-from workloads.moe import FusedTopKWorkload
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.moe import FusedTopKWorkload
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 class FusedTopKFixture(FixtureBase):

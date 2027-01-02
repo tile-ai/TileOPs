@@ -17,16 +17,8 @@ from tileops._utils import device_facts
 from tileops.backend import OpNotAvailableError
 from tileops.backend._dispatch import device_facts_of
 from tileops.contracts.norm import RMSNormCall
-from tileops_nvidia_h200.norm import rms_norm_staged
-from tileops_nvidia_h200.norm.rms_norm import (
-    RMSNormPairedKernel,
-    RMSNormTwoPassKernel,
-    _two_pass_shape,
-    paired_width,
-)
-from tileops_nvidia_h200.tiling import ALIGNMENT
-from workloads.device import run_device
-from workloads.norm import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.norm import (
     FusedAddRMSNormRoundingCall,
     FusedAddRMSNormWorkload,
     FusedAddRMSNormZeroCenteredOffsetWorkload,
@@ -37,8 +29,16 @@ from workloads.norm import (
     RMSNormZeroCenteredOffsetWorkload,
     normalization_verification,
 )
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
+from tileops_nvidia_h200.norm import rms_norm_staged
+from tileops_nvidia_h200.norm.rms_norm import (
+    RMSNormPairedKernel,
+    RMSNormTwoPassKernel,
+    _two_pass_shape,
+    paired_width,
+)
+from tileops_nvidia_h200.tiling import ALIGNMENT
 
 register_compile_contract(RMSNormFwdOp)
 

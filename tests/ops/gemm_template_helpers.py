@@ -3,7 +3,7 @@
 import pytest
 
 from tileops._kernels.call_spec import CallSpec
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 # A tuned-mode case fails on a candidate that does not build or run.
 FAIL_ON_SKIPPED_CANDIDATE = pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")

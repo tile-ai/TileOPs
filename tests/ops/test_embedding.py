@@ -7,10 +7,10 @@ from tileops._kernels.constants import SM_RESIDENT_BLOCKS
 from tileops.backend import OpNotAvailableError
 from tileops.contracts.indexing import EmbeddingCall
 from tileops.indexing import EmbeddingFwdOp
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.indexing import EmbeddingWorkload
+from tileops.validation.workloads.workload_base import manifest_call
 from tileops_nvidia_h200.indexing.embedding import _residency_timed
-from workloads.device import run_device
-from workloads.indexing import EmbeddingWorkload
-from workloads.workload_base import manifest_call
 
 
 def _workload(S, V, D, index_dtype, dtype, **params) -> EmbeddingWorkload:

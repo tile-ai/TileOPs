@@ -2,10 +2,10 @@
 
 import pytest
 
-from benchmarks import api as bench
 from tileops.elementwise import MulFwdOp, SigmoidFwdOp
 from tileops.reduction import MeanFwdOp
 from tileops.sequence_modeling import GatedStreamMeanFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(GatedStreamMeanFwdOp))

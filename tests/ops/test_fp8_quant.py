@@ -4,8 +4,8 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import FixtureBase, check, check_strided_in_place
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
-from workloads.device import run_device
-from workloads.quantization.fp8_quant import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.quantization.fp8_quant import (
     FP8QuantScaleFloorWorkload,
     FP8QuantTiesWorkload,
     FP8QuantViewWorkload,

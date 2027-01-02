@@ -2,8 +2,8 @@
 
 import pytest
 
-from benchmarks import api as bench
 from tileops.sequence_modeling import ResidualStreamInjectFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(ResidualStreamInjectFwdOp))

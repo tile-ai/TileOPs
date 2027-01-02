@@ -7,7 +7,7 @@ from typing import Any
 import torch
 
 from tests.workload_test_base import _by_signature, check
-from workloads.workload_base import with_written_inputs
+from tileops.validation.workloads.workload_base import with_written_inputs
 
 QUALIFIED_OPS = frozenset(
     {

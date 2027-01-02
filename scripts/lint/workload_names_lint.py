@@ -5,10 +5,10 @@ inherits.
 - In ``benchmarks/ops/``, a ``pytest.param(...)`` without ``id=`` anywhere and a bare tuple
   or list in a parametrize value list. pytest's positional id (``shape0-dtype0``) shifts
   when a case is inserted, and the perf history keyed by it starts over.
-- In ``workloads/``, a class-body ``gen_inputs = CallWorkload.gen_inputs``, annotated or not,
+- In ``src/tileops/validation/workloads/``, a class-body ``gen_inputs = CallWorkload.gen_inputs``, annotated or not,
   in a class whose first base is ``CallWorkload``; the class inherits that method already.
 
-Default scan: ``benchmarks/ops/``, ``workloads/``.
+Default scan: ``benchmarks/ops/``, ``src/tileops/validation/workloads/``.
 """
 
 import ast
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from common import lint_files, relative
 
-SCANNED = ("benchmarks/ops", "workloads")
+SCANNED = ("benchmarks/ops", "src/tileops/validation/workloads")
 
 
 def _case_lists(tree: ast.Module):
@@ -92,7 +92,7 @@ def restated_gen_inputs(source: str) -> list[int]:
 
 
 def findings(path: Path) -> list[str]:
-    """Cases in ``benchmarks/ops/`` with no id, and restated ``gen_inputs`` in ``workloads/``."""
+    """Cases in ``benchmarks/ops/`` with no id, and restated ``gen_inputs`` in ``src/tileops/validation/workloads/``."""
     rel = relative(path)
     if rel.startswith("benchmarks/ops/"):
         return [
@@ -100,7 +100,7 @@ def findings(path: Path) -> list[str]:
             "stands for"
             for line in unnamed_cases(path.read_text(encoding="utf-8"))
         ]
-    if rel.startswith("workloads/"):
+    if rel.startswith("src/tileops/validation/workloads/"):
         return [
             f"{rel}:{line}: gen_inputs = CallWorkload.gen_inputs restates the inherited "
             "method — delete it"

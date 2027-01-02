@@ -14,9 +14,9 @@ pytestmark = [pytest.mark.smoke, pytest.mark.structural]
 
 _ROOT = Path(__file__).resolve().parents[1]
 _MODELS_DIR = Path("src/tileops/models")
-_REPO_ONLY = ("workloads", "tests", "benchmarks")
+_REPO_ONLY = ("tests", "benchmarks")
 _CHECKPOINT = ("safetensors", "transformers", "huggingface_hub")
-# The modules under ``tileops.models`` and ``workloads.models`` every model may import.
+# The modules under ``tileops.models`` and ``tests.models.references`` every model may import.
 _MODEL_SHARED = ("_components", "_causal_lm", "_loader", "_hf_config")
 _REFERENCE_SHARED = ("checkpoint", "reference_request", "rounding", "torch_paths")
 
@@ -85,15 +85,15 @@ def _model_violations(root: Path) -> list[str]:
 
 def _sibling_violations(root: Path, owner: Callable[[Path], str | None]) -> list[str]:
     """Imports under ``root`` of a relative module, or of ``tileops.models.<name>``,
-    ``workloads.models.<name>`` or a test module ``tests.models.<name>`` whose model is neither
+    ``tests.models.references.<name>`` or a test module ``tests.models.<name>`` whose model is neither
     shared nor ``owner`` of the importing file's path relative to ``root``."""
     found = []
     for at, name in _imports(root):
         parts = name.split(".")
         if parts[:2] == ["tileops", "models"] and len(parts) > 2:
             unit, shared = parts[2], _MODEL_SHARED
-        elif parts[:2] == ["workloads", "models"] and len(parts) > 2:
-            unit, shared = parts[2], _REFERENCE_SHARED
+        elif parts[:3] == ["tests", "models", "references"] and len(parts) > 3:
+            unit, shared = parts[3], _REFERENCE_SHARED
         elif parts[:2] == ["tests", "models"] and len(parts) > 2:
             unit, shared = _test_owner(parts[2]), (None,)
         elif name.startswith("."):
@@ -140,9 +140,13 @@ def _test_sibling_violations(root: Path) -> list[str]:
 
 
 def _reference_violations(root: Path) -> list[str]:
-    """Imports under ``root`` (model references) of ``tileops``: a reference that ran a TileOPs
-    kernel would check the model against the code under test."""
-    return [f"{at}: {name}" for at, name in _imports(root) if name.split(".")[0] == "tileops"]
+    """Imports under ``root`` (model references) of ``tileops`` other than the op references: a
+    reference that ran a TileOPs kernel would check the model against the code under test."""
+    return [
+        f"{at}: {name}"
+        for at, name in _imports(root)
+        if name.split(".")[0] == "tileops" and not name.startswith("tileops.validation.workloads.")
+    ]
 
 
 def _consumer_violations(root: Path) -> list[str]:
@@ -156,12 +160,14 @@ def _consumer_violations(root: Path) -> list[str]:
         pytest.param(_package_violations, "src/tileops", id="package"),
         pytest.param(_package_violations, "targets", id="kernel-packages"),
         pytest.param(_model_violations, str(_MODELS_DIR), id="models"),
-        pytest.param(_reference_violations, "workloads/models", id="model-references"),
-        pytest.param(_consumer_violations, "workloads", id="workloads"),
+        pytest.param(_reference_violations, "tests/models/references", id="model-references"),
+        pytest.param(_consumer_violations, "src/tileops/validation", id="validation"),
         pytest.param(_consumer_violations, "tests/ops", id="op-tests"),
         pytest.param(_consumer_violations, "benchmarks", id="benchmarks"),
         pytest.param(_package_sibling_violations, str(_MODELS_DIR), id="model-siblings"),
-        pytest.param(_reference_sibling_violations, "workloads/models", id="reference-siblings"),
+        pytest.param(
+            _reference_sibling_violations, "tests/models/references", id="reference-siblings"
+        ),
         pytest.param(_test_sibling_violations, "tests/models", id="model-test-siblings"),
     ],
 )
@@ -178,7 +184,9 @@ def test_the_repository_keeps_the_import_directions(check, tree):
         ),
         pytest.param(_package_violations, "import safetensors", id="package-checkpoint"),
         pytest.param(_model_violations, "from tileops._ops.gemm import G", id="model-private-op"),
-        pytest.param(_model_violations, "from workloads.models import ref", id="model-reference"),
+        pytest.param(
+            _model_violations, "from tests.models.references import ref", id="model-reference"
+        ),
         pytest.param(_model_violations, "import tileops\ntileops._ops.G()", id="model-attribute"),
         pytest.param(_model_violations, "import transformers", id="model-transformers"),
         pytest.param(
@@ -191,7 +199,7 @@ def test_the_repository_keeps_the_import_directions(check, tree):
         pytest.param(_package_sibling_violations, "from .layers import x", id="relative"),
         pytest.param(
             _reference_sibling_violations,
-            "from workloads.models.qwen3_8 import R",
+            "from tests.models.references.qwen3_8 import R",
             id="ref-sibling",
         ),
         pytest.param(
@@ -213,14 +221,16 @@ def test_a_forbidden_import_is_reported(tmp_path, check, source):
         pytest.param(
             _model_violations, "from safetensors import safe_open", id="model-safetensors"
         ),
-        pytest.param(_consumer_violations, "from workloads.device import x", id="consumer"),
+        pytest.param(
+            _consumer_violations, "from tileops.validation.workloads.device import x", id="consumer"
+        ),
         pytest.param(_reference_violations, "import torch", id="reference"),
         pytest.param(
             _package_sibling_violations, "from tileops.models._components import moe", id="shared"
         ),
         pytest.param(
             _reference_sibling_violations,
-            "from workloads.models.checkpoint import x",
+            "from tests.models.references.checkpoint import x",
             id="ref-shared",
         ),
     ],

@@ -5,7 +5,6 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLA_TAG,
     FLASHINFER_TAG,
@@ -14,11 +13,12 @@ from benchmarks.baselines import (
     baseline_module,
     compiled_reference,
     flashinfer_op,
-    private_inputs,
     vllm_op,
     vllm_state_lines,
 )
 from tileops.linear_attention import GDNFwdOp
+from tileops.validation import api as bench
+from tileops.validation.api import private_inputs
 
 
 def _raw_logits(g: torch.Tensor, beta: torch.Tensor):

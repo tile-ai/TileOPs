@@ -14,13 +14,8 @@ from tests.models.conftest import (
     check_request_after_another,
     check_request_logits_match,
 )
-from tileops.attention import NSAVarlenFwdOp
-from tileops.models.qwen3_8_flash_next import Qwen3_8FlashNextConfig, Qwen3_8FlashNextForCausalLM
-from tileops.models.qwen3_8_flash_next.layers import GatedDeltaNet
-from tileops.models.qwen3_8_flash_next.loader import load_outside
-from workloads.device import run_device
-from workloads.models.checkpoint import read_tensors, write_checkpoint
-from workloads.models.qwen3_8_flash_next import (
+from tests.models.references.checkpoint import read_tensors, write_checkpoint
+from tests.models.references.qwen3_8_flash_next import (
     QWEN3_8_FLASH_NEXT_CONFIG,
     ReferenceRequest,
     gdn_torch_paths,
@@ -28,7 +23,12 @@ from workloads.models.qwen3_8_flash_next import (
     random_checkpoint,
     reference_model,
 )
-from workloads.models.rounding import check_within_rounding
+from tests.models.references.rounding import check_within_rounding
+from tileops.attention import NSAVarlenFwdOp
+from tileops.models.qwen3_8_flash_next import Qwen3_8FlashNextConfig, Qwen3_8FlashNextForCausalLM
+from tileops.models.qwen3_8_flash_next.layers import GatedDeltaNet
+from tileops.models.qwen3_8_flash_next.loader import load_outside
+from tileops.validation.workloads.device import run_device
 
 pytestmark = pytest.mark.nightly
 

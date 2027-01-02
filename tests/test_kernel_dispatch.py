@@ -24,7 +24,7 @@ from tileops.backend import BUILTIN, DeviceFacts, OpNotAvailableError
 from tileops.backend import _registry as registry
 from tileops.contracts.norm import LayerNormCall, LayerNormFwdInterface
 from tileops.norm import LayerNormFwdOp
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 pytestmark = [pytest.mark.smoke, pytest.mark.usefixtures("isolated_registry")]
 

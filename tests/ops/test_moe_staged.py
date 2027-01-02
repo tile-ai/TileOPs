@@ -35,17 +35,17 @@ from tileops.contracts.moe import (
     PrePermuteCall,
 )
 from tileops.gemm import GEMMFwdOp
-from tileops_nvidia_h200.gemm.persistent.heuristics import GEMMType
-from workloads.device import run_device
-from workloads.moe import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.moe import (
     MoEExpertsWorkload,
     MoEGroupedGEMMWorkload,
     MoEPostPermuteWorkload,
     MoEPrePermuteWithScalesWorkload,
     post_permute_verification,
 )
-from workloads.numerics import assert_normalized_error, compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.numerics import assert_normalized_error, compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
+from tileops_nvidia_h200.gemm.persistent.heuristics import GEMMType
 
 _TIGHT = ContiguousLayoutSpec.tight_physical_psum()
 _TIGHT_MOE_GROUPED_GEMM = {

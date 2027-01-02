@@ -8,9 +8,13 @@ import torch
 from tests.ops.reduction_helpers import check_reduction
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.reduction.vector_norm import VectorNormFwdOp
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.reduction import VectorNormCase, reduction_reference, vector_norm_verification
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.reduction import (
+    VectorNormCase,
+    reduction_reference,
+    vector_norm_verification,
+)
 
 _ORD_MAP = {"l1": 1, "l2": 2, "inf": math.inf}
 

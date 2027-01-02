@@ -6,16 +6,16 @@ import pytest
 import torch
 
 from tests.workload_test_base import accepts
-from workloads import moe
-from workloads.moe import (
+from tileops.validation.workloads import moe
+from tileops.validation.workloads.moe import (
     FusedMoESharedExpertWorkload,
     FusedMoEWorkload,
     FusedTopKWorkload,
     _admissible_reference,
     ref_routed_experts,
 )
-from workloads.numerics import compare_outputs, verify
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.numerics import compare_outputs, verify
+from tileops.validation.workloads.workload_base import manifest_call
 
 pytestmark = pytest.mark.smoke
 

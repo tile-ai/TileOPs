@@ -7,7 +7,6 @@ eager and inductor.
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLAGGEMS_TAG,
     TORCH_COMPILE_TAG,
@@ -16,6 +15,7 @@ from benchmarks.baselines import (
     flaggems_op,
 )
 from tileops.reduction import VectorNormFwdOp
+from tileops.validation import api as bench
 
 
 def _bench(op_cls: type, case: bench.Case) -> None:

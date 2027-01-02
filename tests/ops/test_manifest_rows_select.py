@@ -14,7 +14,7 @@ from tileops._kernels.call_spec import CallSpec
 from tileops._ops.op_base import Op
 from tileops.backend import OpNotAvailableError
 from tileops.manifest import entry_plan, instantiate, load_adts, load_manifest, op_class
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 pytestmark = [pytest.mark.smoke, pytest.mark.in_tree_kernels, pytest.mark.sm90]
 
@@ -78,8 +78,8 @@ def test_sm90_workload_selects_and_runs_its_specialized_kernel(
 ):
     """Row *case_id* selects *expected_kernel* with *config* and matches its reference."""
     from tileops.backend import BUILTIN
-    from workloads.calls import call_workload
-    from workloads.numerics import compare_outputs
+    from tileops.validation.workloads.calls import call_workload
+    from tileops.validation.workloads.numerics import compare_outputs
 
     entry = _MANIFEST[name]
     plan = entry_plan(name, entry, load_adts())

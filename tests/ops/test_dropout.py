@@ -8,8 +8,8 @@ import torch
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.elementwise.dropout import DropoutFwdOp
 from tileops.contracts.elementwise import DropoutFwdInterface
-from workloads.device import run_device
-from workloads.elementwise import ElementwiseWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import ElementwiseWorkload
 
 
 class DropoutStatFixture(FixtureBase):

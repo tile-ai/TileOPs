@@ -9,12 +9,12 @@ from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import FixtureBase, check, check_overlapping_streams
 from tileops.attention import GQAPagedFwdOp, PagedKVCacheWriteFwdOp
 from tileops.backend import OpNotAvailableError
+from tileops.validation.workloads.attention.gqa.paged import GQAPagedFwdWorkload
+from tileops.validation.workloads.attention.paged_kv_cache import make_fragmented_block_table
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.workload_base import with_written_inputs
 from tileops_nvidia_h200.attention.gqa.paged import GQAPagedFwdKernel
 from tileops_nvidia_h200.attention.gqa.paged_ws import GQAPagedFwdWSKernel
-from workloads.attention.gqa.paged import GQAPagedFwdWorkload
-from workloads.attention.paged_kv_cache import make_fragmented_block_table
-from workloads.device import run_device
-from workloads.workload_base import with_written_inputs
 
 FP8 = torch.float8_e4m3fn
 

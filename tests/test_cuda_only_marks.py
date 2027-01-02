@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import workloads.device
+import tileops.validation.workloads.device
 from tests import conftest
 from tests.conftest import (
     _DROPPED,
@@ -80,7 +80,7 @@ def test_an_in_tree_kernel_in_tests_ops_is_marked_in_tree_kernels():
 def checking_claims_off_cuda(monkeypatch):
     """A cpu run with ``--tileops-cuda-only-must-fail``."""
     monkeypatch.setattr(conftest, "_cuda_only_must_fail", True)
-    monkeypatch.setattr(workloads.device, "_device", "cpu")
+    monkeypatch.setattr(tileops.validation.workloads.device, "_device", "cpu")
 
 
 def test_checking_the_claims_keeps_only_cuda_only_tests_each_expected_to_fail(

@@ -7,12 +7,8 @@ import torch.nn.functional as F
 from tests.workload_test_base import FixtureBase, check, failing_at, misaligned
 from tileops._ops._signature_codegen import CheckError
 from tileops._ops.norm.instance_norm import InstanceNormFwdOp
-from tileops_nvidia_h200.norm.instance_norm import (
-    InstanceNormFwdTrainKernel,
-    InstanceNormFwdTrainSingleKernel,
-)
-from workloads.device import run_device
-from workloads.norm import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.norm import (
     InstanceNormFarFromZeroWorkload,
     InstanceNormOutlierWorkload,
     InstanceNormWorkload,
@@ -21,7 +17,11 @@ from workloads.norm import (
     far_from_zero,
     normalization_verification,
 )
-from workloads.numerics import compare_outputs, reference_tolerance
+from tileops.validation.workloads.numerics import compare_outputs, reference_tolerance
+from tileops_nvidia_h200.norm.instance_norm import (
+    InstanceNormFwdTrainKernel,
+    InstanceNormFwdTrainSingleKernel,
+)
 
 
 @pytest.mark.parametrize(

@@ -68,8 +68,8 @@ from tileops._ops.elementwise import (
     WhereFwdOp,
 )
 from tileops.elementwise import DropoutFwdOp
-from workloads.device import run_device
-from workloads.elementwise import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import (
     AbsCompileCase,
     AddBroadcastWorkload,
     ElementwiseWorkload,

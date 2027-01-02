@@ -8,8 +8,6 @@ from pathlib import Path
 import pytest
 import torch
 
-from benchmarks import timing
-from benchmarks.timing import _capture_bench_meta, bench_kernel, release_cached_blocks
 from tileops._utils.cupti import (
     AttributionError,
     OffThreadLaunchError,
@@ -18,6 +16,8 @@ from tileops._utils.cupti import (
     attributed_samples,
     collect_attributed,
 )
+from tileops.validation import timing
+from tileops.validation.timing import _capture_bench_meta, bench_kernel, release_cached_blocks
 
 
 def test_no_bench_reaches_its_gradients_through_the_autograd_engine():
@@ -279,7 +279,7 @@ def test_a_slow_host_leaves_no_device_idle_between_samples():
 def test_the_host_sees_a_blocker_time_out_while_the_stream_still_runs():
     """A block the host releases did not time out; one it leaves held releases itself, and
     the host reads that before draining the stream, which is how it counts what was queued."""
-    from benchmarks.cold import StreamBlocker
+    from tileops.validation.cold import StreamBlocker
 
     blocker = StreamBlocker(timeout_s=0.05)
     blocker.block()
@@ -571,9 +571,9 @@ def _time_on_fakes(
     """Run ``_bench_kernel`` on stand-ins for every device-facing piece, timing *call* (by
     default one that only launches) *repeats* times; returns the steps it took in order, and
     its samples."""
-    from benchmarks import cold
     from tileops._utils import _l2_sweep
     from tileops._utils import cupti as collector
+    from tileops.validation import cold
 
     order = []
     cupti = _FakeCupti(spoil)
@@ -821,7 +821,7 @@ def test_a_call_that_raises_while_held_releases_the_stream(monkeypatch):
 def test_a_clock_is_read_only_from_two_written_records():
     """SM 0 runs 3000 cycles in 2000 ns: 1.5 GHz. A record it never wrote is still zero, and
     such a sample's clock is unknown rather than a ratio of the other record's counters."""
-    from benchmarks.cold import SmClocks
+    from tileops.validation.cold import SmClocks
 
     clocks = SmClocks.__new__(SmClocks)
     clocks._stamps = torch.tensor(

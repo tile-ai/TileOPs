@@ -94,7 +94,7 @@ jobs:
             [[ -z "$f" ]] && continue
             # The layers `pytest benchmarks/tests` imports.
             case "$f" in
-              benchmarks/*|workloads/*|src/tileops/manifest/*|src/tileops/_utils/*|src/tileops/backend/*|src/tileops/_kernels/*|"$WORKFLOW_PATH")
+              benchmarks/*|src/tileops/validation/*|src/tileops/manifest/*|src/tileops/_utils/*|src/tileops/backend/*|src/tileops/_kernels/*|"$WORKFLOW_PATH")
                 benchmark=true
                 ;;
             esac

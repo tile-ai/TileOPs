@@ -16,18 +16,18 @@ from tileops._kernels.kernel_base import CompiledProgram
 from tileops._ops.reduction.softmax import LogSoftmaxFwdOp, LogSumExpFwdOp, SoftmaxFwdOp
 from tileops._utils import device_facts
 from tileops.contracts.reduction import SoftmaxCall
-from tileops_nvidia_h200.reduction.softmax_on_chip import SoftmaxClusterSplitKernel
-from tileops_nvidia_h200.tiling import ALIGNMENT
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.reduction import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.reduction import (
     LogSoftmaxCase,
     LogSumExpCase,
     ReductionCall,
     SoftmaxCase,
     softmax_verification,
 )
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.workload_base import manifest_call
+from tileops_nvidia_h200.reduction.softmax_on_chip import SoftmaxClusterSplitKernel
+from tileops_nvidia_h200.tiling import ALIGNMENT
 
 _OPS = {"softmax": SoftmaxFwdOp, "log_softmax": LogSoftmaxFwdOp, "logsumexp": LogSumExpFwdOp}
 _CASES = {"softmax": SoftmaxCase, "log_softmax": LogSoftmaxCase, "logsumexp": LogSumExpCase}
