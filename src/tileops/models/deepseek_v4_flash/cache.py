@@ -100,9 +100,10 @@ class RequestCache:
     """The decoding state of up to ``slots`` requests of up to ``max_seq_len`` tokens.
 
     ``layers`` holds each decoder layer's state, then the MTP layer's with ``mtp``. The tensors
-    are allocated once, so a CUDA graph may capture their addresses. ``allocate`` gives a request
-    a slot and does not clear it, as no row an earlier request left in a slot reaches the outputs
-    of one starting at position 0.
+    are allocated once, so a CUDA graph may capture their addresses. A request holds a slot from
+    ``allocate`` to ``free``; neither clears it, as no row an earlier request left in a slot
+    reaches the outputs of one starting at position 0. ``passed`` maps each held slot to the number
+    of its request's tokens that ``prefill_batch`` and ``decode_batch`` have run.
     """
 
     def __init__(
@@ -121,16 +122,21 @@ class RequestCache:
         self.config = cfg
         self.slots = slots
         self.max_seq_len = max_seq_len
-        self._used: set[int] = set()
+        self.passed: dict[int, int] = {}
 
     def allocate(self) -> int:
         """Take the lowest free slot; raises ``RuntimeError`` when none is free."""
-        free = set(range(self.slots)) - self._used
+        free = set(range(self.slots)) - self.passed.keys()
         if not free:
             raise RuntimeError(f"all {self.slots} slots hold a request")
         slot = min(free)
-        self._used.add(slot)
+        self.passed[slot] = 0
         return slot
+
+    def free(self, slot: int) -> None:
+        """Give back ``slot``; raises ``ValueError`` unless a request holds it."""
+        self.check([slot])
+        del self.passed[slot]
 
     def states(self, slot: int) -> list[LayerState]:
         """Each layer's one-slot view of ``slot``, for calls that run its request alone; raises
@@ -141,7 +147,7 @@ class RequestCache:
     def check(self, slots: Sequence[int]) -> None:
         """Raise ``ValueError`` unless a request holds each of ``slots``, no two the same."""
         for slot in slots:
-            if slot not in self._used:
+            if slot not in self.passed:
                 raise ValueError(f"slot {slot} holds no request")
         if len(set(slots)) != len(slots):
             raise ValueError(f"a slot is given twice: {list(slots)}")

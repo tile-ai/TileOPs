@@ -2,7 +2,7 @@
 
 Each layer holds its weights as tensors on one device, in the layouts the ops read, and static
 configuration; a call takes the state of its requests from the caller and advances it: the
-one-slot state of one request at a ``Step``, that of all slots at a ``BatchStep``.
+one-slot state of one request at a ``Step`` or ``ChunkStep``, that of all slots at a ``BatchStep``.
 """
 
 from __future__ import annotations
@@ -19,7 +19,17 @@ from tileops.models.deepseek_v4_flash.cache import IndexState, LayerState, PoolS
 from tileops.models.deepseek_v4_flash.config import DeepseekV4FlashConfig
 from tileops.models.deepseek_v4_flash.ops import ModelOps, RoPETable
 
-__all__ = ["Attention", "BatchStep", "Block", "Compressor", "Indexer", "MTPBlock", "MoE", "Step"]
+__all__ = [
+    "Attention",
+    "BatchStep",
+    "Block",
+    "ChunkStep",
+    "Compressor",
+    "Indexer",
+    "MTPBlock",
+    "MoE",
+    "Step",
+]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -93,6 +103,11 @@ class Step:
         """Whether this is a decode step."""
         return self.start_pos > 0
 
+    @property
+    def whole(self) -> bool:
+        """Whether this is a prefill whose keys are the call's own rows and entries."""
+        return self.start_pos == 0
+
     def closing(self, ratio: int) -> int | None:
         """Which token of this decode step closes a window of ``ratio`` tokens, or None."""
         for i in range(self.seqlen):
@@ -155,9 +170,9 @@ class Step:
         return self._once(("ring",), derive)
 
     def settled(self) -> torch.Tensor | None:
-        """``[1]`` int64: the window ring slot of a two-token decode step's second token,
-        which takes its row from the spare row once the queries have attended; None for any
-        other call."""
+        """``[n]`` int64: the window ring slots of the call's last ``n`` tokens, which take their
+        rows once the queries have attended: the second token's of a two-token decode step, which
+        attends in the spare row; None for any other call."""
         if not self.decoding or self.seqlen == 1:
             return None
         win = self.window.shape[-1]
@@ -215,6 +230,58 @@ def _ring_window(starts: torch.Tensor, seqlen: int, win: int) -> torch.Tensor:
     return torch.where((later > 0) & (slots == pos % win), win, window)
 
 
+@dataclasses.dataclass(frozen=True)
+class ChunkStep(Step):
+    """A prefill of the next ``seqlen`` tokens of one request, from ``start_pos`` on.
+
+    A layer's keys are the KV rows of the call, then those of the request's slot, whose window
+    ring keeps the rows before ``start_pos`` until the queries have attended. ``window`` and
+    ``offset`` count among these keys.
+    """
+
+    decoding = False
+    whole = False
+
+    @classmethod
+    def build(
+        cls, cfg: DeepseekV4FlashConfig, start_pos: int, seqlen: int, device: torch.device
+    ) -> ChunkStep:
+        """The step of a chunk of ``seqlen`` tokens at ``start_pos``."""
+        win = cfg.window_size
+        pos = torch.arange(start_pos, start_pos + seqlen, device=device).unsqueeze(1)
+        seen = (pos - win + 1).clamp(min=0) + torch.arange(win, device=device)
+        keys = torch.where(seen < start_pos, seqlen + seen % win, seen - start_pos)
+        return cls(
+            start_pos=start_pos,
+            seqlen=seqlen,
+            offset=seqlen + win + 1,
+            window=torch.where(seen > pos, -1, keys).int(),
+            cu_seqlens=torch.tensor([0, seqlen], dtype=torch.int32, device=device),
+            starts=torch.tensor([start_pos], dtype=torch.int32, device=device),
+            slots=torch.zeros(1, dtype=torch.int32, device=device),
+            ones=torch.ones(seqlen, cfg.n_activated_experts, dtype=torch.float32, device=device),
+        )
+
+    def settled(self) -> torch.Tensor:
+        """As ``Step.settled``: those of every token, up to a window of them."""
+        win, end = self.window.shape[-1], self.start_pos + self.seqlen
+        return torch.arange(max(self.start_pos, end - win), end, device=self.window.device) % win
+
+    def code_row(self, ratio: int) -> torch.Tensor:
+        """``[n]`` int64: the indexer's rows of the entries of ``ratio`` that the tokens close."""
+        first, end = self.start_pos // ratio, (self.start_pos + self.seqlen) // ratio
+        return torch.arange(first, end, device=self.window.device)
+
+    def entry_row(self, ratio: int) -> torch.Tensor:
+        """``[n]`` int64: the KV rows of the entries ``code_row`` names."""
+        return self.code_row(ratio) + self.offset - self.seqlen
+
+    def close(self, table: RoPETable, ratio: int, entries: torch.Tensor) -> tuple | None:
+        """As ``Step.close``."""
+        closed = entries[:, ratio - 1 - self.start_pos % ratio :: ratio]
+        return (closed, *table.entries[ratio], self.starts // ratio) if closed.shape[1] else None
+
+
 class BatchStep:
     """A decode step of one token of each of ``B`` requests, each at its own position in its own
     slot of a ``RequestCache``, which the layers read as they read a ``Step``.
@@ -230,6 +297,7 @@ class BatchStep:
     """
 
     decoding = True
+    whole = False
 
     def __init__(
         self,
@@ -359,7 +427,7 @@ class Compressor:
             closed.unsqueeze(2)[..., -self.rope_dim :],
             cos,
             sin,
-            seqlen_offsets=first if step.decoding else 0,
+            seqlen_offsets=0 if step.whole else first,
         )
         closed = ops.hadamard(closed)
         ops.fp4_fake_quant(closed)
@@ -406,7 +474,7 @@ class Indexer:
             if entries is not None:
                 n = entries.shape[1]
                 codes, scales, _ = ops1.act_quant(entries.view(n, self.head_dim))
-                if not step.decoding:
+                if step.whole:
                     state.codes[:, :n] = codes.view(1, n, 1, self.head_dim)
                     state.scales[:, :n] = scales.view(1, n, 1)
                 else:
@@ -446,7 +514,7 @@ class Indexer:
         ops.side.join(1)
         codes, scales = state.codes, state.scales
         if not step.decoding:
-            width = index_rows(seqlen // self.ratio)
+            width = index_rows((step.start_pos + seqlen) // self.ratio)
             codes, scales = codes[:, :width], scales[:, :width]
         first, end, shift = step.selectable(self.ratio)
         logits = ops.index_logits(
@@ -565,13 +633,13 @@ class Attention:
             idx = torch.cat([step.key_indices(self.ratio, 0), selected.unsqueeze(2)], dim=-1)
         else:
             width = state.kv.shape[1] - win - 1
-            if not step.decoding:
+            if step.whole:
                 width = seqlen // self.ratio if self.ratio else 0
             idx = step.key_indices(self.ratio, width)
 
         side.join(0)
         side.join(2)
-        if not step.decoding:
+        if step.whole:
             first = max(0, seqlen - win)
             slot = first % win
             head = min(win - slot, seqlen - first)
@@ -584,12 +652,12 @@ class Attention:
         else:
             if entries is not None:
                 rows.index_copy_(1, step.entry_row(self.ratio), entries)
-            keys = rows
+            keys = rows if step.decoding else torch.cat([kv, rows], dim=1)
 
         o = ops.attention(q, keys.unsqueeze(2).contiguous(), idx, attn_sink=self.attn_sink)
         settled = step.settled()
         if settled is not None:
-            rows.index_copy_(1, settled, kv[:, 1:])
+            rows.index_copy_(1, settled, kv[:, -len(settled) :])
         ops.rope(o[..., -rd:], cos, neg_sin, seqlen_offsets=offset)
         grouped = o.view(seqlen, self.o_groups, -1).transpose(0, 1)
         projected = torch.empty(seqlen, self.o_groups, self.o_rank, dtype=o.dtype, device=o.device)
