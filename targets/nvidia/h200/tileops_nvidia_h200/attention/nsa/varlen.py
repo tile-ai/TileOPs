@@ -63,7 +63,7 @@ def _nsa_fwd_varlen_kernel(
         bk = bv = block_t
         num_stages = 4
 
-        online_softmax = make_online_softmax(scale, g, bs)
+        online_softmax = make_online_softmax(scale, accum_dtype, g, bs)
         rescale = make_rescale(g, bv)
 
         @T.prim_func

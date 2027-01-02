@@ -1667,13 +1667,14 @@ _MAX_POOL_SPECIAL_VALUE_CASES = [
 @pytest.mark.parametrize(
     "size, stride",
     [
-        pytest.param((2**16 + 1, 2**15), (1, 2**15), marks=pytest.mark.smoke),
+        pytest.param((9, 8), (1, 8), marks=pytest.mark.smoke),
+        pytest.param((2**16 + 1, 2**15), (1, 2**15), marks=pytest.mark.full),
         pytest.param((2**31 + 1,), (2**30,), marks=pytest.mark.full),
         pytest.param((2049, 1024, 1024), (1, 1024, 1024), marks=pytest.mark.full),
     ],
 )
-def test_max_pool_index_passes_int32(size: tuple, stride: tuple) -> None:
-    """The index of the last output is 2**31. Costs 4 GiB."""
+def test_max_pool_index_of_each_stride(size: tuple, stride: tuple) -> None:
+    """Output i is at i strides. The full cases end at index 2**31 and cost 4 GiB."""
     x = torch.zeros((1, 1, *size), dtype=torch.float16, device=run_device())
     _, indices = _MAX_POOL_INDICES_OPS[len(size)](kernel_size=1, stride=stride)(x)
     step = stride[0] * math.prod(size[1:])

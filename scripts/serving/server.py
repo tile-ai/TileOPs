@@ -21,13 +21,17 @@ class GpuReading(NamedTuple):
     clock_mhz: float
 
 
-def read_gpu() -> GpuReading | None:
-    """The visible card's memory and graphics clock, ``None`` where nvidia-smi cannot say."""
+def _gpu_query(visible: str | None) -> list[str]:
+    """The nvidia-smi command for the first card of *visible*, a ``CUDA_VISIBLE_DEVICES`` value."""
     fields = "memory.used,memory.total,clocks.current.graphics"
     query = ["nvidia-smi", f"--query-gpu={fields}", "--format=csv,noheader,nounits"]
     # nvidia-smi lists every card, whichever the server is given.
-    if visible := os.environ.get("CUDA_VISIBLE_DEVICES"):
-        query += ["-i", visible.split(",")[0]]
+    return query + ["-i", visible.split(",")[0]] if visible else query
+
+
+def read_gpu() -> GpuReading | None:
+    """The visible card's memory and graphics clock, ``None`` where nvidia-smi cannot say."""
+    query = _gpu_query(os.environ.get("CUDA_VISIBLE_DEVICES"))
     try:
         out = subprocess.run(query, capture_output=True, text=True, timeout=10, check=True).stdout
         return GpuReading(*map(float, out.splitlines()[0].split(",")))

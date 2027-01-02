@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+import torch.nn.functional as F
 
 from tests.cuda_graph_contract import check_replay
 from tests.ops.elementwise_helpers import (
@@ -412,6 +413,17 @@ def test_mish_float32_large_finite_values() -> None:
     )
     y = MishFwdOp()(x)
     torch.testing.assert_close(y, torch.nn.functional.mish(x), rtol=1e-6, atol=0)
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("dtype, x", [(torch.float32, -1e-9), (torch.bfloat16, -(2.0**-30))])
+@pytest.mark.parametrize("op_cls, reference", [(ELUFwdOp, F.elu), (SELUFwdOp, F.selu)])
+def test_elu_keeps_an_input_far_below_one(op_cls, reference, dtype: torch.dtype, x: float) -> None:
+    """exp(x) - 1 is x here; a float32 exp(x) rounds to one."""
+    values = torch.tensor([x], device=run_device(), dtype=dtype)
+    torch.testing.assert_close(
+        op_cls()(values), reference(values.double()).to(dtype), atol=0, rtol=1e-2
+    )
 
 
 @pytest.mark.smoke

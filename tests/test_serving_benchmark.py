@@ -667,6 +667,11 @@ def test_a_stop_during_a_card_reading_ends_the_run(monkeypatch):
         server_module.read_gpu()
 
 
+def test_the_card_read_is_the_first_visible_one():
+    assert server_module._gpu_query("3,5")[-2:] == ["-i", "3"]
+    assert "-i" not in server_module._gpu_query(None)
+
+
 def test_a_run_without_its_checkpoint_leaves_a_result(fake_run, tmp_path):
     result = fake_run(_FakeEngine(), tmp_path)
     assert result["run"]["status"] == "error"

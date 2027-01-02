@@ -109,12 +109,13 @@ def make_store_lse(scale, block_rows):
     return store_lse
 
 
-def make_online_softmax(scale, block_rows, block_cols):
+def make_online_softmax(scale, accum_dtype, block_rows, block_cols):
     """Create the online softmax update step as a T.macro.
 
     The running maximum never decreases across tiles, so ``scores_scale`` stays in ``[0, 1]``.
     The caller casts ``acc_s`` afterwards and rescales ``acc_o``. A kernel where a block may be
-    fully masked uses ``make_online_softmax_with_mask_guard`` instead.
+    fully masked uses ``make_online_softmax_with_mask_guard`` instead; *accum_dtype* is unused and
+    keeps the two interchangeable.
     """
 
     @T.macro
