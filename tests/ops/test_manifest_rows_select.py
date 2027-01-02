@@ -42,7 +42,8 @@ def test_every_row_selects_an_implementation_or_is_refused(name, monkeypatch):
     outcomes = set()
     for row in entry["workloads"]:
         for case in row.get("dtype_cases") or [{}]:
-            call = instantiate(plan, row, case)
+            # Selection reads shapes and dtypes, so the contents are not generated.
+            call = instantiate(plan, row, case, metadata=False)
             tensors = call.materialize("meta")
             args, keywords = call.signature.forward_arguments(
                 tensors[t] for t in call.signature.inputs

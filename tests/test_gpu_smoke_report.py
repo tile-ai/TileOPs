@@ -33,11 +33,8 @@ def test_an_empty_failure_message_reports_the_first_text_line(tmp_path):
     )
 
 
-@pytest.mark.parametrize("outcomes", [[], ["skipped"]])
-def test_a_run_in_which_no_test_passed_is_not_a_pass(outcomes):
-    results = [
-        {"outcome": o, "op": None, "name": "a", "nodeid": "a", "failure_message": None}
-        for o in outcomes
-    ]
-    report = smoke_report.generate_report(results, "smoke")
-    assert "No test passed" in report and smoke_report._PASS not in report
+def test_a_run_in_which_no_test_passed_is_not_a_pass():
+    skipped = {"outcome": "skipped", "op": None, "name": "a", "nodeid": "a"}
+    for results in ([], [{**skipped, "failure_message": None}]):
+        report = smoke_report.generate_report(results, "smoke")
+        assert "No test passed" in report and smoke_report._PASS not in report

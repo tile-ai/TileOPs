@@ -1154,8 +1154,10 @@ def _detached(inputs, clone: bool = False):
 @pytest.mark.smoke
 @pytest.mark.usefixtures("isolated_dynamo")
 @pytest.mark.parametrize("case", _cases())
-def test_a_cold_op_traces_fullgraph_and_matches_eager(case) -> None:
-    """Cold is the whole contract: a warm op has nothing left for dynamo to trace into."""
+def test_an_op_keeps_its_compile_boundary(case) -> None:
+    """A cold op traces with ``fullgraph=True`` and equals eager, the graph holds only the op's
+    own operator, and the operator's fake reports what the op returns. Both traces take a cold op:
+    a warm one has nothing left for dynamo to trace into."""
     op, inputs, keywords = _built(case)
     # Each call gets its own copies: an op that writes an input (a paged cache, BatchNorm's
     # running statistics) would otherwise hand the second call a different starting state.
@@ -1170,20 +1172,6 @@ def test_a_cold_op_traces_fullgraph_and_matches_eager(case) -> None:
         torch.testing.assert_close(compiled_inputs, eager_inputs)
         torch.testing.assert_close(compiled_keywords, eager_keywords)
 
-
-@pytest.mark.smoke
-@pytest.mark.usefixtures("isolated_dynamo")
-@pytest.mark.parametrize("case", _cases())
-def test_the_fake_reports_what_the_op_returns(case) -> None:
-    """The fake is the op's whole promise to the compiler, so it must be the truth."""
-    op, inputs, keywords = _built(case)
-    assert_fake_matches_eager(op, *_detached(inputs), **_detached(keywords))
-
-
-@pytest.mark.smoke
-@pytest.mark.usefixtures("isolated_dynamo")
-@pytest.mark.parametrize("case", _cases())
-def test_the_traced_graph_holds_only_this_ops_operator(case) -> None:
-    """The node is the op's, so replacing the kernel cannot change the graph."""
-    op, inputs, keywords = _built(case)
-    assert_op_owns_graph_nodes(op, *_detached(inputs), **_detached(keywords))
+    assert_fake_matches_eager(op, *_detached(inputs, True), **_detached(keywords, True))
+    cold, inputs, keywords = _built(case)
+    assert_op_owns_graph_nodes(cold, *_detached(inputs), **_detached(keywords))

@@ -23,15 +23,16 @@ from tileops.manifest._expr import (
     KindEnv,
     SignatureError,
     Substitute,
-    bind,
     callee,
-    fold,
+    closed_value,
+    fold_text,
     infer_kinds,
     member_kind,
     names,
     parse,
     value_at,
     value_names,
+    value_of,
 )
 from tileops.manifest._kinds import (
     BOOL,
@@ -70,6 +71,7 @@ __all__ = [
     "elementwise",
     "expand",
     "field_kind",
+    "fold_shape",
     "holds",
     "items",
     "kind_env",
@@ -108,6 +110,12 @@ SLOT_TYPES = {
 
 def members(type_text: object) -> tuple[str, ...]:
     """The members of an argument `type`, in declared order; `SignatureError` outside `MEMBERS`."""
+    # A malformed declaration can hold an unhashable value.
+    return (_members if isinstance(type_text, str) else _members.__wrapped__)(type_text)
+
+
+@functools.lru_cache(maxsize=1024)
+def _members(type_text: object) -> tuple[str, ...]:
     found = tuple(m.replace(" ", "") for m in split_union(str(type_text).strip()))
     bad = [m for m in found if m not in MEMBERS]
     if bad or len(set(found)) != len(found):
@@ -246,7 +254,7 @@ class Signature:
             and (
                 t.write_only
                 or t.mutated is True
-                or (isinstance(t.mutated, str) and value_at(parse(t.mutated), point) is True)
+                or (isinstance(t.mutated, str) and value_of(t.mutated, point) is True)
             )
         )
 
@@ -677,14 +685,20 @@ def points(axes: list[tuple[str | None, list]]):
         yield point
 
 
-def _inlined(sig: Signature, node: ast.expr) -> ast.expr:
-    """`node` with every `let` it reads replaced by its definition, transitively."""
-    for _ in range(len(sig.let) + 1):
-        read = names(node) & set(sig.let)
+def _inlined(lets: dict[str, str], node: ast.expr) -> ast.expr:
+    """`node` with every one of `lets` it reads replaced by its definition, transitively."""
+    for _ in range(len(lets) + 1):
+        read = names(node) & set(lets)
         if not read:
             break
-        node = Substitute({n: parse(sig.let[n]) for n in read}).visit(copy.deepcopy(node))
+        node = Substitute({n: parse(lets[n]) for n in read}).visit(copy.deepcopy(node))
     return node
+
+
+@functools.lru_cache(maxsize=4096)
+def _inlined_text(text: str, lets: tuple[tuple[str, str], ...]) -> str:
+    """The expression `text` with every one of `lets` it reads inlined."""
+    return ast.unparse(_inlined(dict(lets), parse(text)))
 
 
 def _invariant_fails(adts: dict, p: str, kind: Kind, point: dict) -> str | None:
@@ -702,14 +716,9 @@ def _invariant_fails(adts: dict, p: str, kind: Kind, point: dict) -> str | None:
     if invariant is None:
         return None
     fields = {k[len(p) + 1 :]: v for k, v in point.items() if k.startswith(f"{p}.")}
-    if _closed_value(parse(invariant), fields, f"{p} invariant") is False:
+    if closed_value(invariant, fields, f"{p} invariant") is False:
         return f"{p}: {invariant}"
     return None
-
-
-def _closed_value(node: ast.expr, point: dict, where: str):
-    """The value of `node` at `point`, or `OPEN` when it reads a name `point` does not fix."""
-    return OPEN if names(bind(node, point)) else value_at(node, point, where)
 
 
 def rejecting_rule(sig: Signature, point: dict) -> str | None:
@@ -717,8 +726,10 @@ def rejecting_rule(sig: Signature, point: dict) -> str | None:
 
     What a refinement reads is judged with the `let`s it reads inlined.
     """
+    lets = tuple(sig.let.items())
     for i, text in enumerate(sig.rules):
-        if _closed_value(_inlined(sig, parse(text)), point, f"shape_rules[{i}]") is False:
+        rule = _inlined_text(text, lets)
+        if closed_value(rule, point, f"shape_rules[{i}]") is False:
             return text
     for p in sig.params:
         failed = _invariant_fails(sig.adts, p, sig.kind(p), point)
@@ -731,7 +742,7 @@ def holds(expr: bool | str | None, point: dict) -> bool:
     """A presence or effect condition at `point`; it must read only discriminants."""
     if expr is None or isinstance(expr, bool):
         return expr is not False
-    value = _closed_value(parse(expr), point, repr(expr))
+    value = closed_value(expr, point, repr(expr))
     if value is OPEN:
         raise SignatureError(f"{expr!r} reads more than discriminants")
     return bool(value)
@@ -757,16 +768,18 @@ def complete_point(sig: Signature, point: dict, strict: bool = True) -> dict:
         for t in (*sig.inputs.values(), *sig.outputs.values())
         if f"present({t.name})" not in point
     }
+    definitions = tuple(sig.let.items())
     lets = {}
-    for n, e in sig.let.items():
+    for n, e in definitions:
         try:
-            lets[n] = parse(e)
+            parse(e)
         except SignatureError:
             continue
+        lets[n] = e
     while pending or lets:
         settled = {}
         for name in list(lets):
-            value = value_at(lets[name], point, f"let {name}")
+            value = value_of(lets[name], point, f"let {name}")
             if value is not OPEN:
                 settled[name] = value
                 del lets[name]
@@ -776,8 +789,8 @@ def complete_point(sig: Signature, point: dict, strict: bool = True) -> dict:
             elif not isinstance(cond, str):
                 value = True
             else:
-                value = _closed_value(
-                    _inlined(sig, parse(cond)), point, f"tensor {name!r} presence"
+                value = closed_value(
+                    _inlined_text(cond, definitions), point, f"tensor {name!r} presence"
                 )
             if value is not OPEN:
                 settled[f"present({name})"] = bool(value)
@@ -889,6 +902,17 @@ def expand(sig: Signature, shape: str, point: dict) -> ast.List:
     return node
 
 
+@functools.lru_cache(maxsize=4096)
+def _is_list(shape: str) -> bool:
+    return isinstance(parse(shape), ast.List)
+
+
+def fold_shape(sig: Signature, shape: str, point: dict, where: str = "") -> ast.List:
+    """A shape term expanded and folded at `point`."""
+    text = shape if _is_list(shape) else ast.unparse(expand(sig, shape, point))
+    return fold_text(text, point, where)
+
+
 # ---------------------------------------------------------------- one branch
 
 
@@ -912,7 +936,7 @@ def reach(sig: Signature, point: dict, relevant: set[str], lets: dict) -> None:
     """Add to `lets` every `let` `relevant` reaches, folded at `point`, and what they read."""
     while more := sorted((relevant & set(sig.let)) - set(lets)):
         for n in more:
-            lets[n] = fold(parse(sig.let[n]), point, f"let {n}")
+            lets[n] = fold_text(sig.let[n], point, f"let {n}")
             relevant |= names(lets[n])
 
 
@@ -928,17 +952,17 @@ def branch(sig: Signature, point: dict, complete: bool = True) -> SignatureBranc
         if not (output_emitted(t, point) if t.name in sig.outputs else tensor_passed(t, point)):
             continue
         try:
-            shapes[t.name] = fold(expand(sig, t.shape, point), point, f"tensor {t.name!r} shape")
+            shapes[t.name] = fold_shape(sig, t.shape, point, f"tensor {t.name!r} shape")
         except SignatureError:
             if complete:
                 raise
             continue
-        dtypes_[t.name] = fold(parse(t.dtype), point, f"tensor {t.name!r} dtype")
+        dtypes_[t.name] = fold_text(t.dtype, point, f"tensor {t.name!r} dtype")
         if t.name in sig.inputs and tensor_passed(t, point) and t.sequence:
             sequences[t.name] = tuple(
                 dict.fromkeys(items(shapes[t.name], each) + items(dtypes_[t.name], each))
             )
-    rules = [fold(parse(r), point, f"shape_rules[{i}]") for i, r in enumerate(sig.rules)]
+    rules = [fold_text(r, point, f"shape_rules[{i}]") for i, r in enumerate(sig.rules)]
     relevant = set().union(
         set(), *(names(n) for n in (*shapes.values(), *dtypes_.values(), *rules))
     )

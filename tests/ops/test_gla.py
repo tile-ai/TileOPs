@@ -617,38 +617,47 @@ def test_gla_fwd_roofline_counts_packed_states(seeded: bool) -> None:
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "dtype, seq_len, dim",
+    "dtype, seq_len, dim, states",
     [
-        pytest.param(torch.float16, 128, 64, marks=pytest.mark.smoke, id="fp16-128-64"),
-        pytest.param(torch.bfloat16, 128, 64, marks=pytest.mark.smoke, id="bf16-128-64"),
-        pytest.param(torch.bfloat16, 128, 128, marks=pytest.mark.full, id="bf16-128-128"),
-        pytest.param(torch.bfloat16, 1024, 64, marks=pytest.mark.full, id="bf16-1024-64"),
+        pytest.param(torch.float16, 128, 64, [True], marks=pytest.mark.smoke, id="fp16-128-64"),
+        pytest.param(torch.bfloat16, 128, 64, [False], marks=pytest.mark.smoke, id="bf16-128-64"),
+        pytest.param(
+            torch.bfloat16, 128, 128, [True, False], marks=pytest.mark.full, id="bf16-128-128"
+        ),
+        pytest.param(
+            torch.float16, 1024, 64, [True, False], marks=pytest.mark.full, id="fp16-1024-64"
+        ),
     ],
 )
-def test_gla_dense_prefill_matches_fla(dtype: torch.dtype, seq_len: int, dim: int) -> None:
+def test_gla_dense_prefill_matches_fla(
+    dtype: torch.dtype, seq_len: int, dim: int, states: list[bool]
+) -> None:
+    """Each of *states* is a program that compiles for a minute: whether a call has a state."""
     torch.manual_seed(2160)
     workload = GLAFwdWorkload(2, seq_len, 4, dim, dim, dtype, has_initial_state=True)
     _skip_unless_kernel_serves(GLADensePrefillSubchunkKernel, workload)
     inputs = workload.gen_inputs()
     op = GLAFwdOp()
-    check(workload, op, *inputs)
-    check(workload, op, *inputs[:4])
-    inputs[3].mul_(3.0)
-    check(workload, op, *inputs)
+    for scale in (1.0, 3.0):
+        inputs[3].mul_(scale)
+        for seeded in states:
+            check(workload, op, *inputs[: 5 if seeded else 4])
 
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "dtype,dim,scale",
+    "dtype,dim,scale,states",
     [
-        pytest.param(torch.bfloat16, 64, None, marks=pytest.mark.smoke),
-        pytest.param(torch.float16, 128, None, marks=pytest.mark.smoke),
-        pytest.param(torch.bfloat16, 64, 0.3, marks=pytest.mark.full),
-        pytest.param(torch.float16, 128, 0.3, marks=pytest.mark.full),
+        pytest.param(torch.bfloat16, 64, None, [True], marks=pytest.mark.smoke),
+        pytest.param(torch.float16, 128, None, [True, False], marks=pytest.mark.smoke),
+        pytest.param(torch.bfloat16, 64, 0.3, [True, False], marks=pytest.mark.full),
+        pytest.param(torch.float16, 128, 0.3, [True, False], marks=pytest.mark.full),
     ],
 )
-def test_gla_packed_varlen_matches_fla(dtype: torch.dtype, dim: int, scale: float | None) -> None:
-    """Sequence lengths from one token up, with the state and the host offsets each absent.
+def test_gla_packed_varlen_matches_fla(
+    dtype: torch.dtype, dim: int, scale: float | None, states: list[bool]
+) -> None:
+    """Sequence lengths from one token up, with the state and the host offsets passed or absent.
 
     Two heads is the fewest at which a per-sequence state walk oversubscribes the device at
     width 128 and not at width 64, so the float16 case runs the partitioned walk and the
@@ -670,7 +679,8 @@ def test_gla_packed_varlen_matches_fla(dtype: torch.dtype, dim: int, scale: floa
         torch.randn(len(lengths), heads, dim, dim, device=run_device(), dtype=torch.float32) * 0.1
     )
     op = GLAFwdOp(scale)
-    for state, host in ((seeded, cu_seqlens.cpu()), (None, None)):
+    for passed in states:
+        state, host = (seeded, cu_seqlens.cpu()) if passed else (None, None)
         o, final_state = op(q, k, v, g, state, cu_seqlens, host)
         ref_o, ref_state = chunk_gla(
             q,

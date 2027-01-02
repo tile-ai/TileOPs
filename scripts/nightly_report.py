@@ -50,7 +50,7 @@ from scripts.nightly.window import (
 )
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Generate TileOPs nightly Op-level report")
     parser.add_argument("--test-xml", help="Path to correctness test JUnit XML")
     parser.add_argument("--model-test-xml", help="Path to the model tests' JUnit XML")
@@ -74,7 +74,7 @@ def main():
         "--regressions-output",
         help="Path to write the regressed rows to as JSON; not written without history",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.history and not Path(args.history).exists():
         parser.error(f"--history file does not exist: {args.history}")
