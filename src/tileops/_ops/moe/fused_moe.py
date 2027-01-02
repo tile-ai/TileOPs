@@ -109,27 +109,18 @@ class FusedMoE(Op):
 
 
 class FusedMoEFwdOp(FusedMoE):
-    """Routed Mixture-of-Experts (MoE) FFN.
+    """Routed Mixture-of-Experts (MoE) feed-forward network (FFN).
 
-    Covers Qwen3 (softmax) style configurations where top-k comes straight from
-    the gating scores, and Kimi K2 / DeepSeek-V3 style ones where a per-expert
-    ``correction_bias`` is passed: top-k is then selected from
-    ``sigmoid(score) + correction_bias`` while the final weights use the
-    original (unbiased) scores, renormalized.
+    Routing is ``FusedTopKFwdOp``'s: top-k comes from the gating scores, or, with a per-expert
+    ``correction_bias``, from ``sigmoid(score) + correction_bias`` while the weights use the
+    unbiased scores. ``num_expert_group > 1`` routes by groups as DeepSeek-V3 does. A group or
+    expert within ``1e-5`` relative plus ``1e-6`` absolute of the last one kept may be kept in
+    its place, as in ``FusedTopKFwdOp``; the output is then that of the routing taken. The output is multiplied by ``routed_scaling_factor`` once.
 
-    ``num_expert_group > 1`` routes as DeepSeek-V3 does: the experts split into
-    ``num_expert_group`` groups of consecutive experts, each scored by the sum of its
-    two best biased scores when ``correction_bias`` is passed and by its best score
-    otherwise, and top-k is selected inside the ``topk_group`` best groups. A group or
-    an expert within 1e-5 relative plus 1e-6 absolute of the last one kept may be kept
-    in its place, as in ``FusedTopKFwdOp``, and the output is then that of the routing
-    taken. The output is multiplied by ``routed_scaling_factor`` once (the routing itself
-    is not scaled).
-
-    gpt-oss is ``scoring_func="softmax"``, ``renormalize=True``, ``activation="swigluoai"``
-    and both expert biases. ``activation``, and the row order of ``w_gate_up`` and
-    ``b_gate_up`` it reads, are as ``MoEGroupedGEMMFwdOp`` defines them; the optional expert
-    biases ``b_gate_up`` and ``b_down`` join each route as ``FusedMoEExpertsFwdOp`` states.
+    ``activation`` and the row order of ``w_gate_up`` and ``b_gate_up`` are as
+    ``MoEGroupedGEMMFwdOp`` defines them; the expert biases join each route as in
+    ``FusedMoEExpertsFwdOp``. gpt-oss is ``scoring_func="softmax"``, ``renormalize=True``,
+    ``activation="swigluoai"`` and both biases.
     """
 
     def __init__(

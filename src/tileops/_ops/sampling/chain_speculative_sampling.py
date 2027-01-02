@@ -17,22 +17,15 @@ class ChainSpeculativeSamplingFwdOp(Op):
 
     Draft token ``i`` is accepted with probability ``min(1, target / draft)`` at its id, as
     FlashInfer's ``chain_speculative_sampling`` tests ``u * draft < target``. At the first
-    rejection a token is drawn from ``normalize(max(0, target - draft))`` of that position
-    and the rest of the row is ``-1``; when every draft is accepted a bonus token is drawn
-    from target row ``N``. ``num_accepted`` is the accepted prefix length, the bonus
-    excluded. Every probability row finite, non-negative and normalized, and each draft
-    token of positive draft probability, is the caller's obligation.
+    rejection a token is drawn from ``normalize(max(0, target - draft))`` of that position and
+    the rest of the row is ``-1``. When every draft is accepted, a bonus token is drawn from
+    target row ``N``. Probability rows must be finite, non-negative and normalized, and each
+    draft token must have positive draft probability.
 
-    The draws are a function of the Philox state ``(seed, offset)``: the same pair and
-    inputs give the same result. Which stream a pair selects belongs to the implementation,
-    so two implementations need not draw the same tokens from one pair.
-
-    The in-tree kernel takes the stream ``validation/workloads/sampling.py`` states: uniform ``j`` of
-    a row is the first output word of Philox4x32-10 keyed by ``(seed, offset)`` and counted
-    by ``(j, row)``, draws ``0`` to ``N - 1`` testing the drafts and draw ``N`` placing the
-    token. The counter names no launch fact and the acceptance test is the reference's own
-    float32 comparison, so ``num_accepted`` and the accepted prefix are the reference's
-    exactly, whatever the batch and whatever grid the call takes.
+    The draws are a function of the Philox state ``(seed, offset)``: the same pair and inputs
+    give the same result, whatever the batch. Other implementations need not draw the same
+    tokens from one pair. ``num_accepted`` and the accepted prefix equal the float32 reference's
+    exactly.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -57,8 +50,9 @@ class ChainSpeculativeSamplingFwdOp(Op):
             offset: ``[1]`` int64 Philox offset.
 
         Returns:
-            ``output_token_ids``, ``[B, N + 1]`` int32: the accepted drafts, the drawn token,
-            then ``-1``; and ``num_accepted``, ``[B]`` int32.
+            output_token_ids: ``[B, N + 1]`` int32: the accepted drafts, the drawn token, then
+                ``-1``.
+            num_accepted: ``[B]`` int32 accepted prefix length, the bonus token excluded.
         """
         draft_probs = draft_probs.contiguous()
         draft_token_ids = draft_token_ids.contiguous()

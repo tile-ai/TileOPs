@@ -12,9 +12,9 @@ __all__ = ["GroupedGEMMFwdOp"]
 
 
 class GroupedGEMMFwdOp(Op):
-    """Grouped GEMM with configurable transpose modes. Nothing is committed at construction:
-    the extents and the dtype come from the ``forward`` inputs. Rows are grouped by
-    ``batch_sizes``; there is no epilogue.
+    """Grouped GEMM over rows grouped by ``batch_sizes``, with configurable transpose modes.
+
+    Extents and dtype come from each call; there is no epilogue.
 
     The ``(trans_a, trans_b)`` pair selects one of four layouts:
 
@@ -25,8 +25,8 @@ class GroupedGEMMFwdOp(Op):
     | ``(True, False)`` | TN | $C = A^{\\top} \\mathbin{@} B$ |
     | ``(True, True)`` | TT | $C = A^{\\top} \\mathbin{@} B^{\\top}$ |
 
-    The metadata values are the caller's obligation and are not checked, since checking
-    them would synchronise: ``batch_sizes`` sums to the packed row count, and
+    The metadata values are the caller's obligation and are not checked:
+    ``batch_sizes`` sums to the packed row count, and
     ``batch_offsets`` is its exclusive prefix sum.
     """
 
@@ -82,9 +82,9 @@ class GroupedGEMMFwdOp(Op):
             batch_offsets: Start row of each group in ``a``, 1D ``torch.int32``.
 
         Returns:
-            The per-group products in the dtype of the inputs:
-            $[\\mathit{batch\\_sum} \\times N]$, or
-            $[\\mathit{batch\\_count} \\times N \\times K]$ when ``trans_a``.
+            The per-group products in the dtype of the inputs,
+                $[\\mathit{batch\\_sum} \\times N]$, or
+                $[\\mathit{batch\\_count} \\times N \\times K]$ when ``trans_a``.
 
         Example:
             ```python linenums="1"

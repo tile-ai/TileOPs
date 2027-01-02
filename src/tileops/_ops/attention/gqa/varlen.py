@@ -20,28 +20,20 @@ __all__ = ["GQAVarlenFwdOp"]
 
 
 class GQAVarlenFwdOp(Op):
-    """Grouped-Query Attention (GQA) over packed THD tensors.
+    """Grouped-Query Attention (GQA) over packed variable-length (THD) tensors.
 
-    ``cu_seqlens_q`` and ``cu_seqlens_kv`` delimit each request. The interface
-    covers both prefill and decode; tensor geometry and sequence metadata come
-    from each call, while mask, score, out_dtype, and RoPE semantics are fixed at
-    construction. The BUILTIN path implements 16-bit regular and sliding-window
-    attention, with or without fused RoPE. Optional float32 sinks contribute a
-    logit per query head to the softmax denominator only: they are not scaled or
-    softcapped; ``-inf`` disables a sink and ``+inf`` makes that head's output zero.
-    A query row with no visible key returns zero, including when its sink is disabled.
+    ``cu_seqlens_q`` and ``cu_seqlens_kv`` delimit each request; one call covers prefill
+    and decode. The in-tree kernels serve 16-bit full and sliding-window attention, with or
+    without fused RoPE. ``sinks`` add one unscaled, uncapped logit per query head to the
+    softmax denominator; ``-inf`` disables a sink and ``+inf`` zeroes the head's output. A
+    query row with no visible key returns zeros.
 
-    ``float8_e4m3fn`` Q/K/V are dequantized by one ``q_scale``, ``k_scale`` and
-    ``v_scale`` per request and KV head, and name a 16-bit ``out_dtype``; the FP8
-    result carries the error of a single e4m3 rounding of the softmax weights, so it
-    agrees with the 16-bit path to about 2% relative.
+    ``float8_e4m3fn`` Q/K/V need a 16-bit ``out_dtype``. Their result carries one e4m3
+    rounding of the softmax weights and agrees with the 16-bit path to about 2% relative.
 
-    By default the op does not check the contents of ``cu_seqlens_q`` and
-    ``cu_seqlens_kv``. The kernels read and write the packed tensors at the positions the
-    offsets name. Malformed offsets can cause out-of-bounds accesses or incorrect results.
-    The caller guarantees well-formed offsets, or passes ``validate_inputs=True``, which
-    checks them on every call at the cost of a device synchronization and cannot run
-    inside CUDA Graph capture.
+    The op does not check the offsets by default; malformed offsets can cause
+    out-of-bounds accesses or wrong results. ``validate_inputs=True`` checks them on every
+    call at the cost of a device synchronization, and cannot run under CUDA Graph capture.
     """
 
     contraction_dtype_from = "q"
@@ -170,7 +162,7 @@ class GQAVarlenFwdOp(Op):
 
         Returns:
             Attention output, $[T_q \\times H \\times D]$, in ``out_dtype`` when given,
-            else in the dtype of ``q``.
+                else in the dtype of ``q``.
         """
         inputs = tuple(
             tensor.contiguous() if tensor is not None else None

@@ -31,15 +31,15 @@ from tileops.contracts.elementwise import (
 
 
 class ReLUFwdOp(_ParamFreeActivationOp):
-    """ReLU activation: y = max(x, 0); in place when ``inplace``."""
+    """ReLU activation, ``y = max(x, 0)``; in place when ``inplace``."""
 
 
 class GELUFwdOp(UnaryOp):
-    """Element-wise GELU honoring the manifest ``approximate`` contract.
+    """Element-wise GELU, in the form ``approximate`` names.
 
     On float16 and bfloat16 the error function is evaluated as a polynomial that
     saturates to exactly +/-1; its worst case over the real line is 1.7e-5, an
-    order below half a float16 ulp at 1.0. float32 keeps `erff`.
+    order below half a float16 ulp at 1.0. float32 keeps ``erff``.
     """
 
     _call_type = GELUCall
@@ -63,30 +63,30 @@ class GELUFwdOp(UnaryOp):
 
 
 class SiLUFwdOp(_ParamFreeActivationOp):
-    """Element-wise SiLU (Swish): y = x * sigmoid(x); in place when ``inplace``."""
+    """Element-wise SiLU (Swish), ``y = x * sigmoid(x)``; in place when ``inplace``."""
 
 
 class SigmoidFwdOp(UnaryOp):
-    """Element-wise sigmoid(x).
+    """Element-wise ``sigmoid(x)``.
 
     A float16 or bfloat16 result equals ``torch.sigmoid``'s bit for bit at every input.
     """
 
 
 class TanhFwdOp(UnaryOp):
-    """Element-wise tanh(x)."""
+    """Element-wise ``tanh(x)``."""
 
 
 class HardswishFwdOp(_ParamFreeActivationOp):
-    """Element-wise HardSwish: y = x * clamp(x + 3, 0, 6) / 6; in place when ``inplace``."""
+    """Element-wise HardSwish, ``y = x * clamp(x + 3, 0, 6) / 6``; in place when ``inplace``."""
 
 
 class HardsigmoidFwdOp(_ParamFreeActivationOp):
-    """Element-wise HardSigmoid: y = clamp(x + 3, 0, 6) / 6; in place when ``inplace``."""
+    """Element-wise HardSigmoid, ``y = clamp(x + 3, 0, 6) / 6``; in place when ``inplace``."""
 
 
 class MishFwdOp(_ParamFreeActivationOp):
-    """Element-wise Mish: y = x * tanh(softplus(x)); in place when ``inplace``."""
+    """Element-wise Mish, ``y = x * tanh(softplus(x))``; in place when ``inplace``."""
 
 
 class SELUFwdOp(_ParamFreeActivationOp):
@@ -94,7 +94,7 @@ class SELUFwdOp(_ParamFreeActivationOp):
 
 
 class LeakyReLUFwdOp(_UnaryActivationMixin, UnaryOp):
-    """Leaky ReLU: y = x if x > 0 else negative_slope * x; in place when ``inplace``."""
+    """Leaky ReLU, ``y = x if x > 0 else negative_slope * x``; in place when ``inplace``."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: LeakyReLUFwdInterface}
     _call_type = LeakyReLUCall
@@ -120,7 +120,7 @@ class LeakyReLUFwdOp(_UnaryActivationMixin, UnaryOp):
 
 
 class ELUFwdOp(_UnaryActivationMixin, UnaryOp):
-    """ELU: y = x if x > 0 else alpha * (exp(x) - 1); in place when ``inplace``."""
+    """ELU, ``y = x if x > 0 else alpha * (exp(x) - 1)``; in place when ``inplace``."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: ELUFwdInterface}
     _call_type = ELUCall
@@ -146,7 +146,7 @@ class ELUFwdOp(_UnaryActivationMixin, UnaryOp):
 
 
 class HardtanhFwdOp(_UnaryActivationMixin, UnaryOp):
-    """Hardtanh: y = clamp(x, min_val, max_val); in place when ``inplace``."""
+    """Hardtanh, ``y = clamp(x, min_val, max_val)``; in place when ``inplace``."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         ELEMENTWISE: BoundedUnaryFwdInterface
@@ -177,7 +177,7 @@ class HardtanhFwdOp(_UnaryActivationMixin, UnaryOp):
 
 
 class SoftplusFwdOp(UnaryOp):
-    """Softplus: y = log(1 + exp(x*beta))/beta if x*beta <= threshold else x."""
+    """Softplus, ``y = log(1 + exp(x * beta)) / beta`` where ``x * beta <= threshold``, else ``x``."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: SoftplusFwdInterface}
     _call_type = SoftplusCall
@@ -203,7 +203,7 @@ class SoftplusFwdOp(UnaryOp):
 
 
 class SiLUAndMulFwdOp(FusedGatedOp):
-    """SiLU-and-Mul: y = silu(gate) * value.
+    """SiLU-and-Mul, ``y = silu(gate) * value``.
 
     A positive ``swiglu_limit`` first clamps ``gate`` to at most it and ``value`` to within
     plus or minus it, and a per-row ``scale`` multiplies each row before the one rounding to
@@ -257,14 +257,14 @@ class SiLUAndMulFwdOp(FusedGatedOp):
 
 
 class GELUAndMulFwdOp(FusedGatedOp):
-    """GELU-and-Mul: y = gelu(gate) * value, GELU in the form ``approximate`` names.
+    """GELU-and-Mul, ``y = gelu(gate) * value``, GELU in the form ``approximate`` names.
 
     On float16 and bfloat16 the exact form evaluates the error function as a polynomial
     that saturates to exactly +/-1; its worst case over the real line is 1.7e-5, an
-    order below half a float16 ulp at 1.0. float32 keeps `erff`. On float16 and bfloat16
+    order below half a float16 ulp at 1.0. float32 keeps ``erff``. On float16 and bfloat16
     the tanh form evaluates in float32 and rounds once, at the product; down the negative
     tail it keeps the zeros of torch's float32 form, and its NaN against an infinite value.
-    float32 keeps `tanhf`.
+    float32 keeps ``tanhf``.
     """
 
     _call_type = GELUAndMulCall

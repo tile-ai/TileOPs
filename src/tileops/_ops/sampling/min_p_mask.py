@@ -15,15 +15,10 @@ __all__ = ["MinPMaskFwdOp"]
 class MinPMaskFwdOp(_RowSamplingOp):
     """Min-p logit filter: masks every token less probable than ``min_p[b]`` times row ``b``'s top.
 
-    A token's probability is below ``min_p[b] * max(prob[b])`` exactly when its logit is
-    below ``max_logit + log(min_p[b])``; those logits become ``-inf`` and the rest pass
-    through bit for bit. ``0 <= min_p <= 1`` is the caller's obligation. The output has the
-    shape and dtype of ``logits``.
-
-    ``min_p = 0`` masks nothing, the value vLLM gives a request that disables min-p, and
-    ``min_p = 1`` keeps only the logits equal to the row max. A row holding a NaN has a NaN
-    threshold, so every comparison against it is false and the row passes through whole, as
-    ``torch.amax`` and ``<`` leave it.
+    Logits below ``max_logit + log(min_p[b])`` become ``-inf``; the rest pass through bit for
+    bit. ``min_p`` must lie in ``[0, 1]``. ``min_p = 0`` masks nothing (vLLM's value for a
+    request without min-p); ``min_p = 1`` keeps only the logits equal to the row max. A row
+    holding a NaN passes through whole.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {

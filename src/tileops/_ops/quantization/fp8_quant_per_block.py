@@ -16,13 +16,13 @@ class FP8QuantPerBlockFwdOp(_QuantizeOp):
     """Block-scaled ``float8_e4m3fn`` quantization of a weight, one scale per 128x128 tile.
 
     This is the block-scaled FP8 weight format of DeepSeek-V3 checkpoints, where ``scale`` is
-    stored as ``weight_scale_inv``. Edge tiles cover the ``N % 128`` rows and ``K % 128``
-    columns that remain. A tile's scale is ``amax(|tile|) / 448`` in float32, or 1.0 for an
+    stored as ``weight_scale_inv``. Edge tiles cover the remaining ``N % 128`` rows and
+    ``K % 128`` columns. A tile's scale is ``amax(|tile|) / 448`` in float32, or 1.0 for an
     all-zero tile, and is the dequantization multiplier. ``q`` is each element divided by its
     tile's scale, clamped to ``[-448, 448]`` and rounded to the nearest ``float8_e4m3fn``.
 
-    Both are bit-equal to the torch expression for every input, a tile holding an infinity
-    or a NaN and a tile whose scale is subnormal or rounds to zero included.
+    Both are bit-equal to the torch expression for every input, non-finite tiles and tiles whose
+    scale is subnormal or zero included.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -30,13 +30,13 @@ class FP8QuantPerBlockFwdOp(_QuantizeOp):
     }
 
     def forward(self, w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize each 128x128 tile of ``w`` against its own absolute maximum.
+        r"""Quantize each 128x128 tile of ``w`` against its own absolute maximum.
 
         Args:
-            w: $[N \\times K]$, ``bfloat16``, ``float16`` or ``float32``.
+            w: $[N \times K]$, ``bfloat16``, ``float16`` or ``float32``.
 
         Returns:
-            ``q`` $[N \\times K]$ in ``float8_e4m3fn`` and ``scale``
-                $[\\lceil N / 128 \\rceil \\times \\lceil K / 128 \\rceil]$ in ``float32``.
+            q: $[N \times K]$ ``float8_e4m3fn``.
+            scale: $[\lceil N / 128 \rceil \times \lceil K / 128 \rceil]$ ``float32``.
         """
         return self._launch(w)

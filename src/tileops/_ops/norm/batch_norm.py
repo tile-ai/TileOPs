@@ -38,29 +38,21 @@ __all__ = ["BatchNormBwdOp", "BatchNormFwdOp"]
 
 
 class BatchNormFwdOp(Op):
-    """Batch Normalization forward; in training it updates the running statistics in place.
-
-    Computes batch normalization over the channel dimension:
+    r"""Batch Normalization forward; in training it updates the running statistics in place.
 
     $$
-    y = \\frac{x - \\mathrm{E}[x]}{\\sqrt{\\mathrm{Var}[x] + \\epsilon}}
-    \\cdot \\gamma + \\beta
+    y = \frac{x - \mathrm{E}[x]}{\sqrt{\mathrm{Var}[x] + \epsilon}} \cdot \gamma + \beta
     $$
 
-    where the mean and variance are computed per channel over ``(N, *spatial)``
-    elements in training, and read from the running statistics in inference.
+    Mean and variance are per channel over ``(N, *spatial)`` in training, and read from the
+    running statistics in inference. ``forward`` takes the arguments of
+    ``torch.nn.functional.batch_norm`` in its positional order and returns the
+    three results of ``torch.ops.aten.native_batch_norm``, with ``None`` for the saved
+    statistics in inference. The running statistics are optional in
+    training, where passed ones are updated in place, and required in inference. An absent
+    ``weight`` scales by one and an absent ``bias`` shifts by zero.
 
-    Follows `torch.nn.functional.batch_norm`: ``forward`` takes
-    ``(input, running_mean, running_var, weight, bias)`` in PyTorch's positional order.
-    It returns ``(output, save_mean, save_invstd)``, the structure of
-    ``torch.ops.aten.native_batch_norm``: in training the last two are the per-channel batch
-    mean and reciprocal standard deviation that ``BatchNormBwdOp`` takes; without training
-    they are ``None``. The running statistics are optional in
-    training, where they are updated in place when passed, and required in inference.
-    An absent ``weight`` scales by one and an absent ``bias`` shifts by zero.
-
-    Supported dtypes:
-        ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
+    Supports ``float32``, ``float16`` and ``bfloat16``.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -99,10 +91,9 @@ class BatchNormFwdOp(Op):
         weight: torch.Tensor | None = None,
         bias: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        """Run batch normalization forward pass.
+        r"""Run batch normalization forward pass.
 
-        The ``training`` mode is bound at ctor time. Construct a separate
-        op instance to switch between training and inference.
+        ``training`` is fixed at construction; switching modes takes another op instance.
 
         Args:
             input: Input tensor of shape ``(N, C, *spatial)``.
@@ -113,10 +104,11 @@ class BatchNormFwdOp(Op):
             bias: Affine shift (beta) of shape $[C]$, ``torch.float32``, or ``None``.
 
         Returns:
-            ``(output, save_mean, save_invstd)``. ``output`` has the shape of ``input``. In
-            training, ``save_mean`` and ``save_invstd`` are the batch mean and
-            $1 / \\sqrt{\\mathrm{Var}[x] + \\epsilon}$ (biased variance) per channel, $[C]$,
-            ``torch.float32``; without training both are ``None``.
+            output: Shaped like ``input``.
+            save_mean: In training, the per-channel batch mean, $[C]$, ``torch.float32``, which
+                ``BatchNormBwdOp`` takes; ``None`` without training.
+            save_invstd: In training, $1 / \sqrt{\mathrm{Var}[x] + \epsilon}$ (biased variance)
+                per channel, $[C]$, ``torch.float32``; ``None`` without training.
         """
         if input.numel() == 0:
             # torch leaves the running statistics as they are; an empty channel has no mean.
@@ -169,15 +161,12 @@ class BatchNormFwdOp(Op):
 
 
 class BatchNormBwdOp(Op):
-    """Batch Normalization backward operator.
+    """Batch Normalization backward.
 
-    Computes the gradients of ``BatchNormFwdOp`` in training with respect to its input,
-    scale and shift, from the per-channel ``save_mean`` and ``save_invstd`` that forward
-    returns. An inference call of ``BatchNormFwdOp`` returns no statistics and feeds no
-    backward.
+    Computes the gradients of a training ``BatchNormFwdOp`` call with respect to its input,
+    scale and shift, from the ``save_mean`` and ``save_invstd`` it returns.
 
-    Supported dtypes:
-        ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
+    Supports ``float32``, ``float16`` and ``bfloat16``.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -218,9 +207,9 @@ class BatchNormBwdOp(Op):
                 the unit scale of a forward called without one.
 
         Returns:
-            Tuple of ``(dinput, dweight, dbias)`` where ``dinput``
-            has the same shape as ``input``, ``dweight`` has shape $[C]$,
-            and ``dbias`` has shape $[C]$.
+            dinput: Shaped like ``input``.
+            dweight: $[C]$.
+            dbias: $[C]$.
         """
         channels = doutput.shape[1]
         if doutput.numel() == 0:

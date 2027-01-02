@@ -16,15 +16,11 @@ class SamplingFromProbsFwdOp(_RowSamplingOp):
     """Categorical draw: one index per row, with probability proportional to ``probs[b]``.
 
     The row need not sum to 1: the draw is scaled by the row's total. A zero-weight token is
-    never drawn. Each row finite, non-negative and with a positive total is the caller's
-    obligation. The draw is a function of the Philox state ``(seed, offset)``: the same pair
-    and inputs give the same samples. Which stream a pair selects belongs to the
-    implementation, so two implementations need not draw the same samples from one pair.
+    never drawn. Each row must be finite, non-negative and have a positive total.
 
-    The in-tree kernel takes the stream ``validation/workloads/sampling.py`` states: the row's uniform
-    is the first output word of Philox4x32-10 keyed by ``(seed, offset)`` and counted by the
-    row index. The counter names no launch fact, so the same pair and inputs give the same
-    samples whatever the batch and whatever grid the call takes.
+    The draw is a function of the Philox state ``(seed, offset)``: the same pair and inputs give
+    the same samples, whatever the batch. Other implementations need not draw the same samples
+    from one pair.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {

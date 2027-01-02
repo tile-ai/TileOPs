@@ -82,14 +82,14 @@ class NSATopKVarlenFwdOp(Op):
         """Select the blocks each token attends to.
 
         Args:
-            q: Queries, packed over the batch [c_seq_len, heads, dim].
-            k_cmp: Compressed keys [chunk_num, head_kv, dim].
-            cu_seqlens: Request boundaries into the packed sequence [seq_num + 1].
-            chunk_offsets: Per-request chunk boundaries [seq_num + 1].
-            token_indices: Request id and in-request position per token [c_seq_len, 2].
+            q: Queries, packed over the batch ``[c_seq_len, heads, dim]``.
+            k_cmp: Compressed keys ``[chunk_num, head_kv, dim]``.
+            cu_seqlens: Request boundaries into the packed sequence ``[seq_num + 1]``.
+            chunk_offsets: Per-request chunk boundaries ``[seq_num + 1]``.
+            token_indices: Request id and in-request position per token ``[c_seq_len, 2]``.
 
         Returns:
-            Selected block ids [c_seq_len, head_kv, selected_block_num].
+            Selected block ids ``[c_seq_len, head_kv, selected_block_num]``.
         """
         tensors = (q, k_cmp, cu_seqlens, chunk_offsets, token_indices)
         c_seq_len, heads, dim = q.shape
@@ -117,16 +117,15 @@ class NSAVarlenFwdOp(Op):
     Attends each token to the blocks ``NSATopKVarlenFwdOp`` selected for it.
 
     A causal token sees the keys of its selected blocks up to its own position, a
-    non-causal one up to the end of its sequence; a block starting past that bound
-    contributes nothing, and a token no block gives a key outputs zeros. With
+    non-causal one up to the end of its sequence; a token with no visible key outputs zeros. With
     ``cu_seqlens_k`` each request's queries are the last of its keys, as in FLA's
     ``parallel_nsa_fwd``. A token's slots may come in any order; a slot past its
     ``block_counts``, or naming a block that starts past its last visible key (as a padding
     id does), selects nothing. The kernels compute in float32, flush subnormals to zero, and
-    land the softmax weights in the input dtype before they multiply the values, as
-    FlashAttention does: inputs whose QK products, scaled scores or value sums pass
-    float32's range are not supported. All rows of ``v`` must be finite, including
-    unselected rows, since tiled prefill multiplies masked values by zero.
+    round the softmax weights to the input dtype before they multiply the values, as
+    FlashAttention does. Inputs whose QK products, scaled scores or value sums leave
+    float32's range are not supported. Every row of ``v`` must be finite, unselected rows
+    included.
     """
 
     contraction_dtype_from = "q"
@@ -195,17 +194,17 @@ class NSAVarlenFwdOp(Op):
         """Attend each token to its selected blocks.
 
         Args:
-            q: Queries, packed over the batch [c_seq_len, heads, dim].
-            k: Keys [c_seq_len, head_kv, dim], or one row per key with ``cu_seqlens_k``.
+            q: Queries, packed over the batch ``[c_seq_len, heads, dim]``.
+            k: Keys ``[c_seq_len, head_kv, dim]``, or one row per key with ``cu_seqlens_k``.
             v: Values, shaped as ``k``.
-            block_indices: Selected block ids [c_seq_len, head_kv, selected_blocks].
-            block_counts: Valid block count per token and KV head [c_seq_len, head_kv].
-            cu_seqlens: Request boundaries into the packed sequence [batch + 1].
-            token_indices: Request id and in-request position per token [c_seq_len, 2].
-            cu_seqlens_k: Key boundaries [batch + 1]; ``None`` means ``cu_seqlens``.
+            block_indices: Selected block ids ``[c_seq_len, head_kv, selected_blocks]``.
+            block_counts: Valid block count per token and KV head ``[c_seq_len, head_kv]``.
+            cu_seqlens: Request boundaries into the packed sequence ``[batch + 1]``.
+            token_indices: Request id and in-request position per token ``[c_seq_len, 2]``.
+            cu_seqlens_k: Key boundaries ``[batch + 1]``; ``None`` means ``cu_seqlens``.
 
         Returns:
-            Attention output [c_seq_len, heads, dim].
+            Attention output ``[c_seq_len, heads, dim]``.
         """
         tensors = tuple(
             None if t is None else t.contiguous()
@@ -291,16 +290,16 @@ class NSACompressedVarlenFwdOp(Op):
         """Attend each token to its request's compressed chunks.
 
         Args:
-            q: Queries, packed over the batch [c_seq_len, heads, dim_k].
-            k_cmp: Compressed keys [chunk_num, head_kv, dim_k].
-            v_cmp: Compressed values [chunk_num, head_kv, dim_v].
-            cu_seqlens: Request boundaries into the packed sequence [seq_num + 1].
-            chunk_offsets: Per-request chunk boundaries [seq_num + 1].
-            token_indices: Request id and in-request position per token [c_seq_len, 2].
+            q: Queries, packed over the batch ``[c_seq_len, heads, dim_k]``.
+            k_cmp: Compressed keys ``[chunk_num, head_kv, dim_k]``.
+            v_cmp: Compressed values ``[chunk_num, head_kv, dim_v]``.
+            cu_seqlens: Request boundaries into the packed sequence ``[seq_num + 1]``.
+            chunk_offsets: Per-request chunk boundaries ``[seq_num + 1]``.
+            token_indices: Request id and in-request position per token ``[c_seq_len, 2]``.
 
         Returns:
-            ``(o, lse)``: ``o`` ``[c_seq_len, heads, dim_v]`` in the input dtype and ``lse``
-            ``[heads, c_seq_len]`` float32.
+            o: Attention output ``[c_seq_len, heads, dim_v]`` in the input dtype.
+            lse: ``float32`` log-sum-exp ``[heads, c_seq_len]``.
         """
         tensors = (q, k_cmp, v_cmp, cu_seqlens, chunk_offsets, token_indices)
         c_seq_len, heads, dim_k = q.shape

@@ -31,9 +31,7 @@ def _chunk_call(chunk_size: int, q: torch.Tensor, v: torch.Tensor) -> DeltaNetCh
 
 
 class DeltaNetChunkFwdOp(Op):
-    """DeltaNet forward operator (ungated).
-
-    Returns the output with the chunk states and WY factors ``DeltaNetChunkBwdOp`` reads.
+    """Chunked ungated DeltaNet forward that also returns what ``DeltaNetChunkBwdOp`` reads.
 
     Layout: BHSD (batch, head, seq_len, dim), where FLA's ``chunk_delta_rule`` takes BTHD.
     """
@@ -67,26 +65,31 @@ class DeltaNetChunkFwdOp(Op):
         v: torch.Tensor,
         beta: torch.Tensor,
     ) -> tuple[torch.Tensor, ...]:
-        """Run deltanet forward.
+        """Run the chunked forward.
 
         Args:
-            q: Query tensor [B, H, S, DK].
-            k: Key tensor [B, H, S, DK].
-            v: Value tensor [B, H, S, DV].
-            beta: Beta tensor [B, H, S].
+            q: Queries ``[B, H, S, DK]``.
+            k: Keys ``[B, H, S, DK]``.
+            v: Values ``[B, H, S, DV]``.
+            beta: Delta-rule step sizes ``[B, H, S]``.
 
         Returns:
-            Tuple of (o, h, Aw, Au, w, u).
+            o: Output ``[B, H, S, DV]`` in the input dtype.
+            h: ``float32`` chunk boundary states ``[B, H, NC + 1, DK, DV]``, ``NC`` the
+                chunk count.
+            Aw: Inverse matrix ``[B, H, S, chunk_size]`` in the input dtype.
+            Au: Inverse matrix ``[B, H, S, chunk_size]`` in the input dtype.
+            w: WY vectors ``[B, H, S, DK]`` in the input dtype.
+            u: WY vectors ``[B, H, S, DV]`` in the input dtype.
         """
         kernel = self.kernel_for("deltanet_chunk_fwd", lambda: _chunk_call(self.chunk_size, q, v))
         return kernel(q, k, v, beta)
 
 
 class DeltaNetChunkBwdOp(Op):
-    """DeltaNet backward operator (ungated).
+    """Chunked ungated DeltaNet backward from the output gradient and the forward's outputs.
 
-    Computes ``(dq, dk, dv, dbeta)`` from the output gradient and what
-    ``DeltaNetChunkFwdOp`` returns.
+    Layout: BHSD (batch, head, seq_len, dim).
     """
 
     contraction_dtype_from = "q"
@@ -124,22 +127,25 @@ class DeltaNetChunkBwdOp(Op):
         w: torch.Tensor,
         u: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Run deltanet backward.
+        """Run the chunked backward.
 
         Args:
-            do: Gradient of output [B, H, S, DV].
-            q: Query tensor [B, H, S, DK].
-            k: Key tensor [B, H, S, DK].
-            v: Value tensor [B, H, S, DV].
-            beta: Beta tensor [B, H, S].
-            h: Per-chunk boundary states from forward [B, H, NC+1, DK, DV].
-            Aw: A_inv matrix from forward [B, H, S, BC].
-            Au: A_inv matrix from forward [B, H, S, BC].
-            w: WY w vectors from forward [B, H, S, DK].
-            u: WY u vectors from forward [B, H, S, DV].
+            do: Gradient of the output ``[B, H, S, DV]``.
+            q: Queries ``[B, H, S, DK]``.
+            k: Keys ``[B, H, S, DK]``.
+            v: Values ``[B, H, S, DV]``.
+            beta: Delta-rule step sizes ``[B, H, S]``.
+            h: The forward's ``float32`` chunk boundary states ``[B, H, NC + 1, DK, DV]``.
+            Aw: The forward's ``Aw`` ``[B, H, S, chunk_size]``.
+            Au: The forward's ``Au`` ``[B, H, S, chunk_size]``.
+            w: The forward's ``w`` ``[B, H, S, DK]``.
+            u: The forward's ``u`` ``[B, H, S, DV]``.
 
         Returns:
-            Tuple of (dq, dk, dv, dbeta).
+            dq: Gradient of ``q``, shaped like ``q``.
+            dk: Gradient of ``k``, shaped like ``k``.
+            dv: Gradient of ``v``, shaped like ``v``.
+            dbeta: Gradient of ``beta``, shaped like ``beta``.
         """
         inputs = (do, q, k, v, beta, h, Aw, Au, w, u)
         kernel = self.kernel_for("deltanet_chunk_bwd", lambda: _chunk_call(self.chunk_size, q, v))

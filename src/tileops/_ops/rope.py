@@ -74,10 +74,9 @@ def _yarn_find_correction_range(
 
 
 class _RotaryEmbeddingOp(Op):
-    """The rotation every RoPE op shares: cos/sin cache rows read at each token's position.
+    """Rotary position embedding (RoPE) by cos/sin cache rows read at each token's position.
 
-    A subclass gives its inverse frequencies, its cache rows and its magnitude scale. The
-    cache is computed in float32, rounded to the ``dtype`` parameter and then to the query's
+    The cache is computed in float32, rounded to the ``dtype`` parameter and then to the query's
     dtype, as vLLM's cache is.
     """
 
@@ -197,11 +196,12 @@ class _RotaryEmbeddingOp(Op):
             positions: Each token's position, ``[*S]``, ``int32`` or ``int64``, in
                 ``[0, cache rows)``.
             query: ``[*S, head_size * Hq]``, each token's heads flattened.
-            key: ``[*S, head_size * Hk]``, or None.
+            key: ``[*S, head_size * Hk]``, or ``None``.
 
         Returns:
-            ``(query_out, key_out)``, shaped as ``query`` and ``key``; ``key_out`` is None
-            where ``key`` is. In place they are ``query`` and ``key``.
+            query_out: Shaped as ``query``; ``query`` itself when ``inplace``.
+            key_out: Shaped as ``key``; ``key`` itself when ``inplace``, ``None`` when ``key``
+                is.
         """
         return self._forward(positions, query, key)
 
@@ -227,12 +227,10 @@ class RoPEFwdOp(_RotaryEmbeddingOp):
     """RoPE with standard frequencies, either rotation convention, in place when ``inplace``
     (vLLM ``RotaryEmbedding``).
 
-    ``is_neox_style`` rotates the two halves of each head's rotary columns against each
-    other; otherwise each adjacent pair rotates (GPT-J). ``inplace`` rewrites the rotary
-    columns of ``query`` and ``key`` and leaves the rest as they were, as
-    ``RotaryEmbedding.forward_cuda`` does. ``query`` and ``key`` may then be views of any
-    strides: rows of contiguous columns any stride apart are rewritten where they lie, and any
-    other layout is rotated on a contiguous copy that is copied back.
+    ``is_neox_style`` rotates the two halves of each head's rotary columns against each other;
+    otherwise each adjacent pair rotates (GPT-J). ``inplace`` rewrites the rotary columns of
+    ``query`` and ``key`` and leaves the rest, as ``RotaryEmbedding.forward_cuda`` does.
+    ``query`` and ``key`` may then be views of any strides.
 
     Positions in the cache are the caller's obligation, checked only with
     ``validate_inputs=True``; unchecked, a position outside the cache reads its nearest row,
@@ -465,19 +463,19 @@ class YaRNFwdOp(_RotaryEmbeddingOp):
 
 
 class LongRoPEFwdOp(_RotaryEmbeddingOp):
-    """LongRoPE: vLLM ``Phi3LongRoPEScaledRotaryEmbedding`` once one set of factors is chosen.
+    """LongRoPE: vLLM ``Phi3LongRoPEScaledRotaryEmbedding`` with one set of factors chosen.
 
-    Phi-3 chooses at construction its long factors and long magnitude when the serving
-    context exceeds ``original_max_position_embeddings``, else its short ones; the caller
-    passes the chosen factors as ``rescale_factors`` (None for every factor 1) and the chosen
-    magnitude as ``mscale`` (None for ``sqrt(1 + ln(scale) / ln(original))`` with
-    ``scale = max_position_embeddings / original_max_position_embeddings``, 1 where
-    ``scale <= 1``). Token n reads cache row ``positions[n] + offsets[n]``, which lies in
-    ``[0, max_position_embeddings)``, and in ``[0, original_max_position_embeddings)`` with
-    the short factors. Both bounds are the caller's obligation; ``validate_inputs=True``
-    checks ``positions`` alone against the cache, not the sum. Unchecked, a row outside the
-    cache reads its nearest row, row 0 or the last. The rotation is NeoX, and the cache dtype
-    is the query's.
+    Phi-3 takes its long factors and magnitude when the serving context exceeds
+    ``original_max_position_embeddings``, else its short ones. The caller passes the chosen factors as ``rescale_factors`` (``None`` for every factor 1)
+    and the chosen magnitude as ``mscale`` (``None`` for
+    ``sqrt(1 + ln(scale) / ln(original))``, ``scale = max_position_embeddings /
+    original_max_position_embeddings``, 1 where ``scale <= 1``). The rotation is NeoX and the
+    cache dtype is the query's.
+
+    Token ``n`` reads cache row ``positions[n] + offsets[n]``, which must lie in
+    ``[0, max_position_embeddings)``, and in ``[0, original_max_position_embeddings)`` with the
+    short factors. ``validate_inputs=True`` checks ``positions`` alone, not the sum. Unchecked,
+    a row outside the cache reads its nearest row, row 0 or the last.
     """
 
     def __init__(
@@ -505,8 +503,8 @@ class LongRoPEFwdOp(_RotaryEmbeddingOp):
             base: Frequency base.
             is_neox_style: Must be True.
             dtype: The cos/sin cache's dtype, the query's.
-            rescale_factors: ``rotary_dim // 2`` divisors of the frequencies, or None for 1.
-            mscale: Magnitude scale of cos and sin, or None for the default.
+            rescale_factors: ``rotary_dim // 2`` divisors of the frequencies, or ``None`` for 1.
+            mscale: Magnitude scale of cos and sin, or ``None`` for the default.
             validate_inputs: Check on the CPU that every position lies in the cache before
                 the kernels run; this synchronizes the device and cannot run inside CUDA
                 Graph capture.
@@ -514,7 +512,7 @@ class LongRoPEFwdOp(_RotaryEmbeddingOp):
                 for the in-tree kernels, or ``None`` to decide from the input device.
 
         Raises:
-            ValueError: A rescale factor is zero or NaN; the frequency divides by it.
+            ValueError: When a rescale factor is zero or NaN.
         """
         if rescale_factors is not None and any(f == 0 or math.isnan(f) for f in rescale_factors):
             raise ValueError("rescale_factors must be nonzero and not NaN")
@@ -557,10 +555,11 @@ class LongRoPEFwdOp(_RotaryEmbeddingOp):
             positions: Each token's position, ``[N]``, ``int32`` or ``int64``.
             query: ``[N, head_size * Hq]``, each token's heads flattened.
             key: ``[N, head_size * Hk]``; required, as Phi-3 requires it.
-            offsets: ``[N]`` added to ``positions``, or None.
+            offsets: ``[N]`` added to ``positions``, or ``None``.
 
         Returns:
-            ``(query_out, key_out)``, shaped as ``query`` and ``key``.
+            query_out: Shaped as ``query``.
+            key_out: Shaped as ``key``.
         """
         return self._forward(positions, query, key, offsets)
 
@@ -568,23 +567,17 @@ class LongRoPEFwdOp(_RotaryEmbeddingOp):
 class RoPECosSinFwdOp(Op):
     """Rotary embedding by caller-given cos and sin rows, in place when ``inplace``.
 
-    Follows ``flash_attn.layers.rotary.apply_rotary_emb``. Token ``s`` of sequence ``b``
-    reads row ``s + seqlen_offsets`` of ``cos`` and ``sin`` ``[P, Rh]`` (one offset for
-    every sequence, or one per sequence) and rotates the first ``2 * Rh`` columns of each
-    head; the rest are copied, or left as they are in place. ``interleaved`` pairs
-    ``(x[2i], x[2i + 1])``, otherwise ``(x[i], x[i + Rh])`` (NeoX). The rotation is computed
-    in float32 and rounded once to ``x``'s dtype; ``cos`` and ``sin`` may each have their own
-    dtype.
+    Follows ``flash_attn.layers.rotary.apply_rotary_emb``. Token ``s`` of a sequence reads row
+    ``s + seqlen_offsets`` of ``cos`` and ``sin`` ``[P, Rh]`` and rotates the first ``2 * Rh``
+    columns of each head; the rest are copied, or left as they are in place. ``interleaved``
+    pairs ``(x[2i], x[2i + 1])``, otherwise ``(x[i], x[i + Rh])`` (NeoX). The rotation is
+    float32, rounded once to ``x``'s dtype. Passing ``-sin`` applies the inverse rotation.
 
-    ``x`` is dense ``[B, S, H, D]``, or packed ``[Tt, H, D]`` with ``cu_seqlens``, ``s``
-    counting from each sequence's start. ``x`` may be a strided view, such as the trailing
-    columns of a wider head, which ``inplace`` rotates without a copy. Passing ``-sin``
-    applies the inverse rotation.
+    ``x`` is dense ``[B, S, H, D]``, or packed ``[Tt, H, D]`` with ``cu_seqlens``. It may be a
+    strided view, which ``inplace`` rotates without a copy.
 
-    A row inside the tables is the caller's obligation, checked for tensor offsets only with
-    ``validate_inputs=True``. Unchecked, a row outside the tables reads its nearest row, row 0
-    or the last. ``max_seqlen`` bounds the packed sequences for the caller; the rotation does
-    not read it.
+    Rows must lie inside the tables; ``validate_inputs=True`` checks tensor offsets only.
+    Unchecked, a row outside the tables reads its nearest row, row 0 or the last.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -605,12 +598,13 @@ class RoPECosSinFwdOp(Op):
         Args:
             interleaved: Rotate adjacent pairs rather than the two halves (NeoX).
             inplace: Write the rotation into ``x`` and return ``x``.
-            max_seqlen: The longest packed sequence; required with ``cu_seqlens``.
+            max_seqlen: The longest packed sequence; required with ``cu_seqlens``. The rotation
+                does not read it.
             validate_inputs: Check on the CPU that ``cu_seqlens`` starts at 0, never
                 decreases, ends at the token count and holds no sequence longer than
-                ``max_seqlen``, and that each tensor of
-                ``seqlen_offsets`` lies in ``[0, P - L]``, before the kernel runs; this
-                synchronizes the device and cannot run inside CUDA Graph capture.
+                ``max_seqlen``, and that each tensor of ``seqlen_offsets`` lies in
+                ``[0, P - L]``, before the kernel runs; this synchronizes the device and cannot
+                run inside CUDA Graph capture.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
@@ -637,10 +631,10 @@ class RoPECosSinFwdOp(Op):
 
         Args:
             x: ``[B, S, H, D]``, or ``[Tt, H, D]`` with ``cu_seqlens``; any strides.
-            cos: ``[P, Rh]``.
-            sin: ``[P, Rh]``.
+            cos: ``[P, Rh]``, in its own dtype.
+            sin: ``[P, Rh]``, in its own dtype.
             cu_seqlens: ``[B + 1]`` sequence starts of packed ``x``, ``int32`` or
-                ``int64``, or None for dense ``x``.
+                ``int64``, or ``None`` for dense ``x``.
             seqlen_offsets: The table row of each sequence's first token: an int, or
                 ``[B]`` ``int32`` or ``int64``.
 

@@ -50,16 +50,14 @@ class MoELayoutRowsRoofline:
 
 
 class MoEPrePermuteWithScalesFwdOp(Op):
-    """Materialize rank-grouped activations into a local expert layout, each row carrying the
-    scales applied to it later.
+    """Group token rows by local expert, each row carrying the scales applied to it later.
 
-    Quantized rows (``float8_e4m3fn`` among them) travel with their per-token group scales,
-    which are copied, not read, and the routing weights come back in row order, as a caller
-    scaling the rows before a second expert GEMM needs them (DeepSeek-V4-Flash
-    ``Expert.forward``). Rows an aligned layout pads with hold zero scales and weights.
+    Quantized rows (``float8_e4m3fn`` among them) carry their per-token group scales, copied
+    unchanged. The routing weights come back in row order, for a caller that scales the rows
+    before a second expert GEMM. Padding rows of an aligned layout hold zero scales and weights.
 
-    The order of rows within one expert is not guaranteed: it may differ between calls on
-    the same input, and ``inverse_indices`` names the row each route's result sits in.
+    The order of rows within one expert is unspecified and may differ between calls on the same
+    input; ``inverse_indices`` names the row each route's result sits in.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -92,27 +90,27 @@ class MoEPrePermuteWithScalesFwdOp(Op):
         hidden_scales: torch.Tensor | None = None,
         topk_weights: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        """Return ``(expert_input, layout_metadata, inverse_indices, expert_scales,
-        expert_weights)``.
+        r"""Group the rows of ``hidden_states`` by expert.
 
         Args:
-            hidden_states: Tokens, $[T \\times H]$, ``float16``, ``bfloat16`` or
+            hidden_states: Tokens, $[T \times H]$, ``float16``, ``bfloat16`` or
                 ``float8_e4m3fn``.
-            local_expert_ids: ``int32`` local expert of each route, $[T \\times K]$, each in
+            local_expert_ids: ``int32`` local expert of each route, $[T \times K]$, each in
                 ``[0, num_local_experts)``.
             hidden_scales: Scales of each token's groups of ``hidden_states``,
-                $[T \\times G]$, ``float32`` or ``float8_e8m0fnu``, or ``None``.
-            topk_weights: ``float32`` weight of each route, $[T \\times K]$, or ``None``.
+                $[T \times G]$, ``float32`` or ``float8_e8m0fnu``, or ``None``.
+            topk_weights: ``float32`` weight of each route, $[T \times K]$, or ``None``.
 
         Returns:
-            ``(expert_input, layout_metadata, inverse_indices, expert_scales,
-            expert_weights)``. ``expert_input`` is the rows grouped by expert, $[P \\times H]$,
-            in the dtype of ``hidden_states``. ``layout_metadata`` is ``int32``: $[E]$ segment
-            end rows under ``physical_psum``, $[P]$ expert ids under ``per_row``.
-            ``inverse_indices`` is ``int32``, $[T \\cdot K]$, the row each route sits in.
-            ``expert_scales``, each row's token scales, $[P \\times G]$ in the dtype of
-            ``hidden_scales``, ``None`` without them; ``expert_weights``, the ``float32``
-            weight of the route each row holds, $[P]$, ``None`` without ``topk_weights``.
+            expert_input: The rows grouped by expert, $[P \times H]$, in the dtype of
+                ``hidden_states``.
+            layout_metadata: ``int32``; $[E]$ segment end rows under ``physical_psum``, $[P]$
+                expert ids under ``per_row``.
+            inverse_indices: ``int32``, $[T \cdot K]$, the row each route sits in.
+            expert_scales: Each row's token scales, $[P \times G]$ in the dtype of
+                ``hidden_scales``; ``None`` without ``hidden_scales``.
+            expert_weights: ``float32`` weight of the route each row holds, $[P]$; ``None``
+                without ``topk_weights``.
         """
         device = hidden_states.device
         kernel = self.kernel_for(
@@ -134,37 +132,26 @@ class MoEPrePermuteWithScalesFwdOp(Op):
 
 
 class MoEGroupedGEMMFwdOp(MoELayoutRowsRoofline, Op):
-    """M-grouped GEMM over expert-materialized rows: ``out[rows of g] = a[rows of g] @ b[g]^T``.
+    """Grouped GEMM over rows grouped by expert: ``out[rows of g] = a[rows of g] @ b[g]^T``.
 
-    ``layout`` fixes how the rows of ``a`` are organised by expert and what the
-    ``layout_metadata`` tensor means; ``E`` is read off ``b``, ``M``/``N``/``K`` off
-    the operands. Accumulation is fp32; the output is written in the operand dtype
-    unless ``out_dtype`` asks for fp32.
+    ``b`` is ``[E, N, K]``. Accumulation is in float32; ``out`` is in the operand dtype unless
+    ``out_dtype`` asks for float32. An optional ``bias`` (``[E, N]``, in ``b``'s row order) is
+    added to each expert's float32 product before the activation and the cast.
 
-    With ``activation`` set, ``b`` holds the gate and up projections along ``N`` (``[E, 2 * ffn,
-    K]``) and ``out`` has ``ffn`` columns: the gated activation is fused into the GEMM's
-    epilogue. The gated activations every MoE op's ``activation`` names are defined here.
-    ``silu_and_mul`` and ``gelu_and_mul`` read ``b`` stacked, the ``ffn`` gate rows then the
-    ``ffn`` up rows, and keep ``act(gate) * up``. ``swigluoai`` (gpt-oss) reads it interleaved,
-    row ``2j`` gate ``j`` and row ``2j + 1`` up ``j``, and keeps ``g * sigmoid(1.702 * g) * (u +
-    1)`` with ``g = min(gate, 7)`` and ``u = clamp(up, -7, 7)``; the constants are fixed.
+    With ``activation`` set, ``b`` holds gate and up rows (``[E, 2 * ffn, K]``) and ``out`` has
+    ``ffn`` columns. ``silu_and_mul`` and ``gelu_and_mul`` read the ``ffn`` gate rows then the
+    ``ffn`` up rows and keep ``act(gate) * up``. ``swigluoai`` reads them interleaved (row ``2j``
+    gate ``j``, row ``2j + 1`` up ``j``) and keeps ``g * sigmoid(1.702 * g) * (u + 1)`` with
+    ``g = min(gate, 7)`` and ``u = clamp(up, -7, 7)``. Every MoE op's ``activation`` means this.
 
-    An optional ``bias`` (``[E, N]``, or ``[E, 2 * ffn]`` in ``b``'s row order when an
-    activation is fused) is added to each expert's fp32 product before the activation and
-    the cast to the output dtype.
+    | layout                      | ``a``             | ``layout_metadata``           | ``out``           |
+    | --------------------------- | ----------------- | ----------------------------- | ----------------- |
+    | contiguous · physical_psum  | ``[M, K]``        | ``[E]`` segment end rows      | ``[M, N]``        |
+    | contiguous · per_row        | ``[M, K]``        | ``[M]`` expert id per row     | ``[M, N]``        |
+    | masked                      | ``[E, max_m, K]`` | ``[E]`` valid rows per expert | ``[E, max_m, N]`` |
 
-    Per layout the operands are (``trans``-free, ``b`` is ``[E, N, K]``):
-
-    | layout                      | ``a``             | ``layout_metadata``          | ``out``           |
-    | --------------------------- | ----------------- | ---------------------------- | ----------------- |
-    | contiguous · physical_psum  | ``[M, K]``        | ``[E]`` segment end rows     | ``[M, N]``        |
-    | contiguous · per_row        | ``[M, K]``        | ``[M]`` expert id per row    | ``[M, N]``        |
-    | masked                      | ``[E, max_m, K]`` | ``[E]`` valid rows per expert| ``[E, max_m, N]`` |
-
-    Rows an aligned layout pads with, and a masked slab's rows past its valid
-    count, hold unspecified values in ``out``. The metadata's values must satisfy
-    the layout (ordering, segment ends, ranges); the op does not check them, since
-    doing so would synchronise.
+    Padding rows of an aligned layout, and a masked slab's rows past its valid count, are
+    undefined in ``out``. The metadata must satisfy the layout; it is not checked.
     """
 
     contraction_dtype_from = "D"
@@ -244,14 +231,14 @@ class MoEGroupedGEMMFwdOp(MoELayoutRowsRoofline, Op):
 
 
 class MoEPostPermuteFwdOp(Op):
-    """Restore token order and apply the declared local routing epilogue.
+    """Restore token order and apply the local routing epilogue.
+
+    Each token's weighted expert rows are reduced in float32, an optional ``residual`` (for
+    example a shared-expert output) is added, and the sum is cast once.
 
     A caller-provided ``out`` must not overlap ``expert_output``, ``topk_weights``,
-    ``inverse_indices`` or ``residual``. Overlap raises ``ValueError`` before any write;
-    disjoint views of one buffer are accepted.
-
-    A ``residual`` (for example a shared-expert output) is added to the scaled float32
-    reduction before the one cast.
+    ``inverse_indices`` or ``residual``: overlap raises ``ValueError`` before any write.
+    Disjoint views of one buffer are accepted.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -266,7 +253,7 @@ class MoEPostPermuteFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Configure inverse permutation and the exactly-once routing epilogue.
+        """Fix the layout, the routing epilogue and the output dtype.
 
         Args:
             layout: How the expert rows are materialized.
@@ -305,7 +292,7 @@ class MoEPostPermuteFwdOp(Op):
 
         Returns:
             The reduced result, $[T \\times H]$, in ``out_dtype`` or else the dtype of
-            ``expert_output``: ``out`` when given, else a new tensor.
+                ``expert_output``: ``out`` when given, else a new tensor.
         """
         masked = isinstance(self.layout, MaskedLayoutSpec)
         device = expert_output.device

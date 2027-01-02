@@ -14,13 +14,11 @@ __all__ = ["GLARecurrentFwdOp"]
 class GLARecurrentFwdOp(Op):
     """Gated Linear Attention (GLA) decode (single-step recurrence).
 
-    Computes one step of the gated linear attention recurrence:
-        S_new = diag(exp(g)) @ S + outer(k, v)
-        o     = scale * q^T @ S_new
+    Each step computes ``S_new = diag(exp(g)) @ S + outer(k, v)`` and
+    ``o = scale * q^T @ S_new``.
 
-    Layout: BHD (batch, head, dim).
-    Supports float32, float16, and bfloat16 with fp32 accumulation.
-    The read-only tensor inputs may be non-contiguous.
+    Layout: BHD (batch, head, dim). Supports float32, float16 and bfloat16 with fp32
+    accumulation. The read-only tensor inputs may be non-contiguous.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -54,14 +52,15 @@ class GLARecurrentFwdOp(Op):
         """Run one decode step.
 
         Args:
-            q: Query [B, H, DK].
-            k: Key [B, H, DK].
-            v: Value [B, H, DV].
-            g: Log-space key gate [B, H, DK].
-            state: Recurrent state [B, H, DK, DV].
+            q: Query ``[B, H, DK]``.
+            k: Key ``[B, H, DK]``.
+            v: Value ``[B, H, DV]``.
+            g: Log-space key gate ``[B, H, DK]``.
+            state: Recurrent state ``[B, H, DK, DV]``.
 
         Returns:
-            ``o`` [B, H, DV] and ``new_state`` [B, H, DK, DV].
+            o: Output ``[B, H, DV]``.
+            new_state: Updated state ``[B, H, DK, DV]``.
         """
         batch, heads, dim_k = q.shape
         return self.kernel_for(

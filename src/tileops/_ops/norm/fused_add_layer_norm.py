@@ -12,29 +12,19 @@ __all__ = ["FusedAddLayerNormFwdOp"]
 
 
 class FusedAddLayerNormFwdOp(_LayerNormFamilyOp):
-    """Fused residual addition and Layer Normalization operator.
-
-    Computes the residual sum followed by layer normalization in a single
-    fused kernel:
+    r"""Residual addition followed by Layer Normalization.
 
     $$
-    \\begin{aligned}
-    r &= x + \\mathrm{residual} \\\\
-    y &= \\frac{r - \\mathrm{E}[r]}{\\sqrt{\\mathrm{Var}[r] + \\epsilon}}
-    \\cdot w + b
-    \\end{aligned}
+    \begin{aligned}
+    r &= x + \mathrm{residual} \\
+    y &= \frac{r - \mathrm{E}[r]}{\sqrt{\mathrm{Var}[r] + \epsilon}} \cdot w + b
+    \end{aligned}
     $$
 
-    Returns dual outputs ``(y, residual_out)`` so downstream residual connections can
-    reuse the pre-norm sum without recomputation.
+    Returns ``(y, residual_out)``, where ``residual_out`` is the pre-norm sum ``r``.
 
-    Supported dtypes:
-        ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
-
-    Note:
-        Supports arbitrary leading dimensions (3-D+) via flatten/unflatten.
-        Handles non-contiguous inputs and any hidden size.
-
+    Supports ``float32``, ``float16`` and ``bfloat16``, any number of leading dimensions,
+    non-contiguous inputs and any hidden size.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -65,16 +55,16 @@ class FusedAddLayerNormFwdOp(_LayerNormFamilyOp):
 
         Args:
             x: Input tensor of shape ``(*leading, N)``.
-            residual: Residual tensor of the same shape as *x*.
+            residual: Residual tensor of the same shape as ``x``.
             weight: Affine scale of shape $[N]$.
             bias: Affine shift of shape $[N]$.
 
         Returns:
-            ``(y, residual_out)``, where *residual_out* is ``x + residual``, both of the
-            same shape as *x*.
+            y: The normalized sum, shaped like ``x``.
+            residual_out: ``x + residual``, shaped like ``x``.
 
         Raises:
-            ValueError: Dtypes or shapes disagree. Raised by the generated signature checks.
+            ValueError: When dtypes or shapes disagree.
         """
         y, residual_out = self._launch(x.shape[-1], x, residual, weight, bias)
         return y, residual_out

@@ -97,14 +97,22 @@ class Glm5NextConfig:
     def from_hf(cls, config: dict) -> Glm5NextConfig:
         """Read a ``glm5_next`` config (its ``text_config``) or a bare ``glm5_next_text`` one.
 
-        Raises ``ValueError`` on another model type and on any setting this model does not
-        compute: a quantization other than dynamic FP8 e4m3 over 128 x 128 blocks (read from
-        the top-level config, which a bare text config lacks), attention biases, an activation
-        other than SiLU, tied embeddings, a dtype other than bfloat16, no mHC, RoPE on the
-        attention, shared top-k on a sparse attention layer, an indexer that does not pool keys
-        or skips the tail, a router other than float32 sigmoid scores over one group with a
-        selection bias and renormalized weights, grouped-query attention, and KDA without a
-        forget-gate bound (``safe_gate`` false and no ``gate_lower_bound``).
+        Args:
+            config: The Hugging Face ``config.json`` contents.
+
+        Returns:
+            The model config.
+
+        Raises:
+            ValueError: On another model type and on any setting this model does not compute:
+                a quantization other than dynamic FP8 e4m3 over 128 x 128 blocks (read from the
+                top-level config, which a bare text config lacks), attention biases, an
+                activation other than SiLU, tied embeddings, a dtype other than bfloat16, no
+                mHC, RoPE on the attention, shared top-k on a sparse attention layer, an indexer
+                that does not pool keys or skips the tail, a router other than float32 sigmoid
+                scores over one group with a selection bias and renormalized weights,
+                grouped-query attention, and KDA without a forget-gate bound (``safe_gate``
+                false and no ``gate_lower_bound``).
         """
         quant = config.get("quantization_config")
         config = text_config(config, "glm5_next")
@@ -252,9 +260,19 @@ class Glm5NextVisionConfig:
 
     @classmethod
     def from_hf(cls, config: dict) -> Glm5NextVisionConfig:
-        """Read a ``glm5_next_vision`` config. Raises ``ValueError`` on another model type and
-        on any setting this encoder does not compute: an activation other than SiLU, no
-        attention and MLP biases, and RoPE other than axial."""
+        """Read a ``glm5_next_vision`` config.
+
+        Args:
+            config: The Hugging Face vision config contents.
+
+        Returns:
+            The vision encoder config.
+
+        Raises:
+            ValueError: On another model type and on any setting this encoder does not
+                compute: an activation other than SiLU, no attention and MLP biases, and RoPE
+                other than axial.
+        """
         check_model_type(config, "glm5_next_vision")
         rope = config.get("rope_parameters") or {}
         refused = {
@@ -305,8 +323,18 @@ class Glm5NextMultimodalConfig:
 
     @classmethod
     def from_hf(cls, config: dict) -> Glm5NextMultimodalConfig:
-        """Read a ``glm5_next`` config with its ``text_config`` and ``vision_config``, refusing
-        what :meth:`Glm5NextConfig.from_hf` and :meth:`Glm5NextVisionConfig.from_hf` refuse."""
+        """Read a ``glm5_next`` config with its ``text_config`` and ``vision_config``.
+
+        Args:
+            config: The Hugging Face ``config.json`` contents.
+
+        Returns:
+            The multimodal config.
+
+        Raises:
+            ValueError: On what ``Glm5NextConfig.from_hf`` and ``Glm5NextVisionConfig.from_hf``
+                refuse.
+        """
         check_model_type(config, "glm5_next")
         return cls(
             text=Glm5NextConfig.from_hf(config),

@@ -18,22 +18,18 @@ __all__ = ["MoEGroupedGateUpFP8FwdOp"]
 
 
 class MoEGroupedGateUpFP8FwdOp(_ScaledGroupedGEMMOp):
-    """The gate/up half of the routed FP8 experts of a contiguous expert layout, from FP8 rows to
-    FP8 rows.
+    """Gate/up projection, SwiGLU and FP8 quantization of routed experts' FP8 rows.
 
-    What ``MoEGroupedGEMMFP8FwdOp``, ``SiLUAndMulFwdOp(swiglu_limit=swiglu_limit)`` and
-    ``FP8QuantPerTokenGroupFwdOp(128, eps=eps)`` compute in turn: each expert's rows of ``a``
-    are projected onto its ``N / 2`` gate rows and ``N / 2`` up rows of ``b``, each 128-wide K
-    block contracted from the raw FP8 values, multiplied by its two scales and added in
-    float32; the projection rounds to bfloat16, the SwiGLU of each gate and up pair rounds to
-    bfloat16, and each 128 columns of the result are quantized under the scale of their
-    absolute maximum, floored at ``eps``, over 448. Rows an aligned layout pads with hold
-    unspecified values. The metadata is not checked, since checking would synchronise.
+    Computes what ``MoEGroupedGEMMFP8FwdOp``, ``SiLUAndMulFwdOp(swiglu_limit=swiglu_limit)``
+    and ``FP8QuantPerTokenGroupFwdOp(128, eps=eps)`` compute in turn, bit for bit. Each
+    expert's rows are projected onto its ``N / 2`` gate rows and ``N / 2`` up rows of ``b``.
+    The projection and the SwiGLU each round to bfloat16. Each 128 columns of the result are
+    quantized under their absolute maximum, floored at ``eps``, over 448.
 
-    The in-tree kernel serves contiguous layouts on SM90 and equals the three ops bit for bit.
+    Serves contiguous layouts on SM90. Padding rows are undefined. The metadata is not checked.
 
-    Accuracy: each scale is within ``2e-2`` relative of an fp32 reference's, and each code times
-    its scale within one e4m3 step of the reference's.
+    Accuracy: each scale is within ``2e-2`` relative of a float32 reference's, and each code
+    times its scale within one e4m3 step of the reference's.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -85,8 +81,8 @@ class MoEGroupedGateUpFP8FwdOp(_ScaledGroupedGEMMOp):
                 reads it.
 
         Returns:
-            ``float8_e4m3fn`` codes ``[P, N / 2]`` and their ``float32`` scales
-            ``[P, N / 256]``; the rows no expert owns are undefined.
+            codes: ``float8_e4m3fn``, ``[P, N / 2]``; the rows no expert owns are undefined.
+            scales: ``float32``, ``[P, N / 256]``.
         """
         return self._run(a, a_scale, b, b_scale, layout_metadata)
 

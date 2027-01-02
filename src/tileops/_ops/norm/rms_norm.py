@@ -15,21 +15,20 @@ __all__ = ["RMSNormFwdOp"]
 
 
 class RMSNormFwdOp(Op):
-    """Standalone Root Mean Square (RMS) Normalization operator.
+    r"""Root Mean Square (RMS) Normalization.
 
-    Follows `torch.nn.functional.rms_norm`. Computes::
+    Follows ``torch.nn.functional.rms_norm``:
 
-        y = x * rsqrt(mean(x ** 2, trailing_axes) + eps) * weight
+    $$
+    y = \frac{x}{\sqrt{\mathrm{mean}(x^2) + \epsilon}} \cdot w
+    $$
 
-    where the reduction runs over the trailing ``len(normalized_shape)`` axes. An absent
-    ``weight`` scales by one; ``eps=None`` is ``torch.finfo(torch.float32).eps``, the value
-    ``torch.nn.functional.rms_norm`` uses for float16 and bfloat16 inputs: torch takes the
-    machine epsilon of the float32 accumulation type, not of the input dtype.
-
-    ``group_size`` splits the flattened trailing axes into runs of that many elements, each
-    divided by its own root mean square, the weight still spanning all of them.
-    ``zero_centered`` scales by ``1 + weight``, as vLLM's ``GemmaRMSNorm`` does: the
-    arithmetic is float32 and the result rounds once to the input dtype.
+    The mean runs over the trailing ``len(normalized_shape)`` axes. An absent ``weight`` scales
+    by one. ``eps=None`` is ``torch.finfo(torch.float32).eps``, as torch uses for ``float16`` and
+    ``bfloat16`` inputs. ``group_size`` splits the flattened trailing axes into runs of that many
+    elements, each divided by its own root mean square; the weight still spans all of them.
+    ``zero_centered`` scales by ``1 + weight``, as vLLM's ``GemmaRMSNorm`` does: the arithmetic
+    is float32 and the result rounds once to the input dtype.
 
     Example:
         ```python linenums="1"
@@ -77,7 +76,7 @@ class RMSNormFwdOp(Op):
             weight: Affine scale of shape ``normalized_shape``, or ``None``.
 
         Returns:
-            Normalized tensor of the same shape as *x*.
+            Normalized tensor of the same shape as ``x``.
         """
         weight = None if weight is None else weight.contiguous()
         x = x.contiguous()

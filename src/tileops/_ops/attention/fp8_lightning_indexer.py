@@ -88,7 +88,7 @@ class FP8LightningIndexerFwdOp(Op):
                 float8_e4m3fn inputs. ``None`` makes the op quantize the keys.
 
         Returns:
-            ``logits``, ``(B, S, S_kv, G)``, float32.
+            Logits ``(B, S, S_kv, G)``, ``float32``.
         """
         check_scale_sign = index_k_scale is not None and not self.assume_nonnegative_scale
         if index_k_scale is None:

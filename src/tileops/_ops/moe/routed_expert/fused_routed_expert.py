@@ -29,16 +29,10 @@ class FusedMoEExpertsFwdOp(Op):
     ``output[t] = scale * sum_k w[t, k] * (down_k(act(gate_up_k(h[t]) + b_gate_up[k]))
     + b_down[k])`` over each token's routed experts ``k``, where ``scale`` is
     ``routed_scaling_factor``. Each bias joins its GEMM's result before the activation or the
-    cast; the routing weight then scales the biased down output. The biases are optional and
-    independent of each other and of the activation.
+    cast. The biases are optional and independent of each other and of the activation.
 
-    ``act`` is the gated activation ``activation`` names, and ``w_gate_up`` and
-    ``b_gate_up`` hold gate and up rows in the order it reads, both as
-    ``MoEGroupedGEMMFwdOp`` defines them.
-
-    A call with ``T * K <= 2 * E`` on ``silu_and_mul`` with no bias, ``H % 128 == 0`` and
-    ``F % 256 == 0`` runs ``IndexedExpertMLPFwdOp``; every other call runs the staged
-    pipeline.
+    ``act`` is the gated activation ``activation`` names; ``w_gate_up`` and ``b_gate_up`` hold
+    gate and up rows in the order it reads, both as ``MoEGroupedGEMMFwdOp`` defines them.
     """
 
     contraction_dtype_from = "D"
@@ -62,8 +56,8 @@ class FusedMoEExpertsFwdOp(Op):
 
         Args:
             routed_scaling_factor: Scalar applied to the final reduced output.
-            activation: Gated activation applied to gate_up: 'silu_and_mul' or
-                'gelu_and_mul' over a stacked ``w_gate_up``, 'swigluoai' over an
+            activation: Gated activation applied to gate_up: ``"silu_and_mul"`` or
+                ``"gelu_and_mul"`` over a stacked ``w_gate_up``, ``"swigluoai"`` over an
                 interleaved one.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.

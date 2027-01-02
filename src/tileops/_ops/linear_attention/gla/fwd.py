@@ -77,9 +77,9 @@ class GLAFwdOp(Op):
             cu_seqlens_cpu: The same offsets on the CPU, or ``None``. Requires ``cu_seqlens``.
 
         Returns:
-            ``(o, final_state)``. ``o`` is the output, $[B \\times S \\times H \\times V]$, in
-            the dtype of ``q``. ``final_state`` is the ``float32`` state after the last
-            token, $[N \\times H \\times K \\times V]$. $N = B$ unless ``cu_seqlens`` is given.
+            o: Output, $[B \\times S \\times H \\times V]$, in the dtype of ``q``.
+            final_state: ``float32`` state after the last token,
+                $[N \\times H \\times K \\times V]$. $N = B$ unless ``cu_seqlens`` is given.
         """
         inputs = tuple(
             tensor.contiguous() if tensor is not None else None

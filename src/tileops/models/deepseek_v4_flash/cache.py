@@ -115,6 +115,15 @@ class RequestCache:
         *,
         mtp: bool = False,
     ) -> None:
+        """Allocate the state of ``slots`` requests of up to ``max_seq_len`` tokens.
+
+        Args:
+            cfg: The model config.
+            slots: The most requests the cache holds at once.
+            max_seq_len: The most tokens a request may hold.
+            device: The device the state lives on.
+            mtp: Also hold the MTP layer's state.
+        """
         self.layers = [
             LayerState.zeros(cfg, ratio, slots, max_seq_len, device)
             for ratio in cfg.compress_ratios[: cfg.n_layers + mtp]
@@ -125,7 +134,14 @@ class RequestCache:
         self.passed: dict[int, int] = {}
 
     def allocate(self) -> int:
-        """Take the lowest free slot; raises ``RuntimeError`` when none is free."""
+        """Take the lowest free slot.
+
+        Returns:
+            The slot.
+
+        Raises:
+            RuntimeError: When no slot is free.
+        """
         free = set(range(self.slots)) - self.passed.keys()
         if not free:
             raise RuntimeError(f"all {self.slots} slots hold a request")
@@ -134,18 +150,41 @@ class RequestCache:
         return slot
 
     def free(self, slot: int) -> None:
-        """Give back ``slot``; raises ``ValueError`` unless a request holds it."""
+        """Give back ``slot``.
+
+        Args:
+            slot: A slot a request holds.
+
+        Raises:
+            ValueError: When no request holds ``slot``.
+        """
         self.check([slot])
         del self.passed[slot]
 
     def states(self, slot: int) -> list[LayerState]:
-        """Each layer's one-slot view of ``slot``, for calls that run its request alone; raises
-        ``ValueError`` unless a request holds it."""
+        """Each layer's one-slot view of ``slot``, for calls that run its request alone.
+
+        Args:
+            slot: A slot a request holds.
+
+        Returns:
+            One state per layer.
+
+        Raises:
+            ValueError: When no request holds ``slot``.
+        """
         self.check([slot])
         return [_at(layer, slot) for layer in self.layers]
 
     def check(self, slots: Sequence[int]) -> None:
-        """Raise ``ValueError`` unless a request holds each of ``slots``, no two the same."""
+        """Check that a request holds each of ``slots``, no two the same.
+
+        Args:
+            slots: The slots to check.
+
+        Raises:
+            ValueError: When a slot holds no request or is given twice.
+        """
         for slot in slots:
             if slot not in self.passed:
                 raise ValueError(f"slot {slot} holds no request")

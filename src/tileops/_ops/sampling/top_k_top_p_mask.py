@@ -17,38 +17,26 @@ __all__ = ["TopKTopPMaskFwdOp"]
 
 
 class TopKTopPMaskFwdOp(_RowSamplingOp):
-    """Top-k then top-p logit filter, either filter off when its argument is ``None``, as in
-    vLLM's ``apply_top_k_top_p``.
+    """Top-k then top-p logit filter, as in vLLM's ``apply_top_k_top_p``; ``None`` turns a filter off.
 
-    The output has the shape and dtype of ``logits``; masked logits become ``-inf`` and each
-    kept logit is passed through bit for bit. NaN ranks above every number, as ``torch.sort``
-    places it. A call with a filter runs one kernel, chosen by the filters it passes; a call
-    with neither returns a contiguous copy of ``logits``.
+    Masked logits become ``-inf``; kept logits pass through bit for bit. NaN ranks above every
+    number. With neither filter, the result is a contiguous copy of ``logits``.
 
-    ``top_k`` alone keeps the ``top_k[b]`` largest logits of row ``b``, and every logit equal
-    to the ``top_k[b]``-th largest, so a tie at the threshold keeps more than ``top_k[b]``. A
-    NaN is masked wherever the row is filtered; a row with ``top_k[b] >= V`` is returned
-    unchanged, NaNs included, as FlashInfer's ``top_k_mask_logits`` does.
+    ``top_k`` keeps the ``top_k[b]`` largest logits and every logit tied with the last one. A NaN
+    is masked wherever the row is filtered; a row with ``top_k[b] >= V`` is returned unchanged.
 
-    ``top_p`` alone keeps a token while the total probability of the tokens strictly more
-    probable than it is below ``top_p[b]``, so tokens tied at the boundary are kept together,
-    as FlashInfer's ``top_p_renorm_probs`` keeps them. ``0 <= top_p <= 1`` is the caller's
-    obligation: ``top_p = 0`` masks the row whole, and ``top_p = 1`` passes it through whole,
-    including tokens whose probability the row's float32 sum rounds away. A row whose maximum
-    is not finite has an all-NaN softmax and passes through whole. A row the kernel splits
-    across thread blocks, as a small batch's rows are, sums its weights exactly in fixed point
-    when the totals fit (fewer than 2^20 logits, and bins that fit the device's shared
-    memory), so its mask repeats from call to call.
+    ``top_p`` keeps a token while the probability of the tokens strictly more probable than it
+    is below ``top_p[b]``, keeping boundary ties together. ``top_p`` must lie in ``[0, 1]``:
+    ``0`` masks the row, ``1`` passes it through whole, including tokens whose probability the
+    row's float32 sum rounds away. A row whose maximum is not finite passes through whole. A row
+    of fewer than $2^{20}$ logits gets the same mask on every call when its probability bins
+    fit the device's shared memory.
 
-    Both run top-k first; top-p's probabilities are then the softmax over the tokens it kept,
-    with ties at either boundary kept together. ``0 < top_p < 1`` is the caller's obligation:
-    the pair has its own kernel, which does not pass a row through at ``top_p = 1`` and may
-    mask a kept token whose probability the float32 sum rounds away. A kept NaN comes back as
-    a quiet NaN rather than its own payload. A row whose largest surviving logit is NaN or
-    ``+inf`` has no finite probability to compare, so top-p removes nothing from it. The bound
-    is settled from float32 weights summed in bin order, where the reference sums them in
-    sorted order, so the two can disagree only on a token whose exclusive probability sits
-    within a few rounding steps of ``top_p``.
+    With both, top-p runs on the softmax over the tokens top-k kept, and ``0 < top_p < 1`` is
+    required; a kept token whose probability the float32 sum rounds away may be masked. A kept
+    NaN comes back as a quiet NaN. A row whose largest surviving logit is NaN or
+    ``+inf`` loses nothing to top-p. A token within a few rounding steps of the ``top_p``
+    boundary may be decided differently from the reference.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {

@@ -21,8 +21,8 @@ class PagedKVCacheGatherFwdOp(Op):
     """Copy ragged cache ranges into ``out``, optionally dequantizing FP8.
 
     FP8 values are dequantized by one FP32 multiply and rounded once to the destination
-    dtype. A non-contiguous destination uses a contiguous staging buffer and a copy back
-    into the caller's view; its previous contents are never read.
+    dtype. A non-contiguous ``out`` costs a temporary contiguous buffer and a copy back into
+    it; its previous contents are never read.
 
     The caller guarantees well-formed ``cu_seqlens`` and in-range ``block_table`` and
     ``seq_starts``, or passes ``validate_inputs=True``, which checks them on the CPU on every

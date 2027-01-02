@@ -16,15 +16,15 @@ __all__ = ["NGramHashFwdOp"]
 class NGramHashFwdOp(Op):
     """Hash n-grams and update their context in place.
 
-    Each head hashes an order from two through the multiplier count, with equal
-    heads per order. Products and sums wrap in int64, and remainders are nonnegative.
-    A previous end-of-sequence (EOS) token blocks older history; the current EOS
-    participates normally. Context stores raw tokens, oldest first.
+    Each head hashes one order from two through the multiplier count, with equal heads per
+    order. Products and sums wrap in int64; remainders are nonnegative. A previous
+    end-of-sequence (EOS) token blocks older history; the current EOS participates normally.
+    The context stores raw tokens, oldest first.
 
-    Distinct context_indices select pool rows. num_accepted_tokens selects the
-    history window starting at accepted minus one, then preserves its last N-2
-    tokens and every input token for speculative rollback. Without it, only the
-    last N-1 tokens are committed. Empty sequences leave their rows untouched.
+    Distinct ``context_indices`` select pool rows. ``num_accepted_tokens`` selects the history
+    window starting at accepted minus one, then keeps its last ``N - 2`` tokens and every input
+    token for speculative rollback. Without it, only the last ``N - 1`` tokens are committed.
+    Empty sequences leave their rows untouched.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -63,17 +63,17 @@ class NGramHashFwdOp(Op):
         """Return int64 hashed ids, updating the addressed context rows.
 
         Args:
-            input_ids: Dense [B, L] or packed [T] int64 tokens.
-            context: Int64 context pool [S, W], written in place.
-            multipliers: Int64 [N] hash multipliers.
-            primes: Positive int64 [heads] divisors.
-            offsets: Int64 [heads] embedding offsets.
-            cu_seqlens: Optional int32 [B+1] packed prefix offsets.
-            context_indices: Optional distinct int32 [B] pool row indices.
-            num_accepted_tokens: Optional int32 [B] accepted counts, at least one.
+            input_ids: Dense ``[B, L]`` or packed ``[T]`` int64 tokens.
+            context: Int64 context pool ``[S, W]``, written in place.
+            multipliers: Int64 ``[N]`` hash multipliers.
+            primes: Positive int64 ``[heads]`` divisors.
+            offsets: Int64 ``[heads]`` embedding offsets.
+            cu_seqlens: Optional int32 ``[B + 1]`` packed prefix offsets.
+            context_indices: Optional distinct int32 ``[B]`` pool row indices.
+            num_accepted_tokens: Optional int32 ``[B]`` accepted counts, at least one.
 
         Returns:
-            Ids shaped [B, L, heads] or [T, heads].
+            Ids shaped ``[B, L, heads]`` or ``[T, heads]``.
         """
         kernel = self.kernel_for(
             "ngram_hash",

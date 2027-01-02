@@ -17,24 +17,19 @@ class KDAFwdOp(_GatedDeltaRuleFwdOp):
     """Kimi Delta Attention (KDA) forward; updates a state pool in place given slot indices.
 
     ``g`` carries one log-space decay per key channel, where ``GDNFwdOp`` has one per head. A
-    precomputed ``g`` is a decay, ``g <= 0``, as both raw-gate forms produce; a positive value
-    grows the state instead and is unsupported.
+    precomputed ``g`` must be ``<= 0``; a positive value grows the state and is unsupported.
+    Raw gates use ``-exp(A_log) * softplus(g + dt_bias)``, or
+    ``lower_bound * sigmoid(exp(A_log) * (g + dt_bias))`` with ``lower_bound``; an omitted
+    ``dt_bias`` is zero.
 
-    One interface covers equal-length prefill, packed varlen and single-token decode and
-    always returns ``(o, final_state)``: an inference caller needs the state to continue the
-    recurrence. ``T == 1`` is decode rather than a separate public Op.
+    One call covers equal-length prefill, packed varlen and decode (``T == 1``) and always
+    returns ``(o, final_state)``. The in-tree kernels serve SM90 prefill and decode over a
+    64- or 128-wide square state with precomputed beta, either gate form, either state
+    layout and a state pool; only decode serves ``num_accepted_tokens``.
 
-    The in-tree implementations cover SM90 prefill and decode over a 64- or
-    128-wide square state with precomputed beta and either precomputed or raw gates.
-    Raw gates use ``-exp(A_log) * softplus(g + dt_bias)`` without a lower bound,
-    or ``lower_bound * sigmoid(exp(A_log) * (g + dt_bias))`` with one; an omitted
-    ``dt_bias`` is zero. SM90 ``bfloat16`` prefills may form their products from
-    ``bfloat16`` factors, which lose a contribution that cancels below that precision or
-    underflows; raw gates without a ``lower_bound``, or with one below ``-9``, keep it.
-    A value-major state and a state pool (``state_indices``) are served by decode and prefill;
-    ``num_accepted_tokens``, each sequence's drafts verified in turn on the pool, by decode.
-    Raw beta, other state widths and the other calls still require an external target
-    implementation.
+    SM90 ``bfloat16`` prefill may form products from ``bfloat16`` factors, losing a
+    contribution that cancels below that precision or underflows; raw gates without a
+    ``lower_bound``, or with one below ``-9``, keep it.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"kda": KDAFwdInterface}
@@ -107,10 +102,9 @@ class KDAFwdOp(_GatedDeltaRuleFwdOp):
         """Run prefill or decode and return ``(o, final_state)``.
 
         ``q``, ``k``, ``v``, ``g`` and ``beta`` may be token-strided, as the columns of a fused
-        projection are. The SM90 chunk prefill with raw gates, or in ``float16``, reads them
-        in place when each token's row is contiguous and the tokens lie a whole number of
-        16-byte vectors apart, at least a row; the one-CTA prefill and every other call and
-        layout read packed copies.
+        projection are. SM90 prefill with raw gates, or in ``float16``, may read them in place
+        when each token's row is contiguous and the token stride is a multiple of 16 bytes
+        and at least a row; other calls and layouts read packed copies.
 
         Args:
             q: Queries, $[B \\times S \\times H \\times K]$, ``float16`` or ``bfloat16``.
@@ -142,11 +136,10 @@ class KDAFwdOp(_GatedDeltaRuleFwdOp):
                 slot ``num_accepted_tokens[n] - 1``.
 
         Returns:
-            ``(o, final_state)``. ``o`` is the output,
-            $[B \\times S \\times \\mathit{HV} \\times V]$, in the dtype of ``q``.
-            ``final_state`` is the ``float32`` state after the last token, in the layout
-            ``initial_state`` takes, or the pool itself with ``state_indices``.
-            $N = B$ unless ``cu_seqlens`` is given.
+            o: Output, $[B \\times S \\times \\mathit{HV} \\times V]$, in the dtype of ``q``.
+            final_state: ``float32`` state after the last token, in the layout
+                ``initial_state`` takes, or the pool itself with ``state_indices``.
+                $N = B$ unless ``cu_seqlens`` is given.
         """
         return self._run(
             q,

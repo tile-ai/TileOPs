@@ -16,40 +16,27 @@ __all__ = ["FusedAddRMSNormPerTokenQuantFwdOp"]
 
 
 class FusedAddRMSNormPerTokenQuantFwdOp(Op):
-    """Fused residual addition, RMS normalization and dynamic per-token quantization.
-
-    One kernel computes the residual sum, both row reductions (the sum of squares and the
-    absolute maximum) and the codes:
+    r"""Residual addition, RMS normalization and dynamic per-token quantization.
 
     $$
-    \\begin{aligned}
-    r &= x + \\mathrm{residual} \\\\
-    y &= \\frac{r}{\\sqrt{\\mathrm{mean}(r^2) + \\epsilon}} \\cdot w \\\\
-    s &= \\max\\left(\\frac{\\min(\\max|y|, \\mathrm{scale\\_ub})}{q_{\\max}},
-          s_{\\min}\\right) \\\\
-    q &= \\mathrm{sat}(y \\cdot s^{-1})
-    \\end{aligned}
+    \begin{aligned}
+    r &= x + \mathrm{residual} \\
+    y &= \frac{r}{\sqrt{\mathrm{mean}(r^2) + \epsilon}} \cdot w \\
+    s &= \max\left(\frac{\min(\max|y|, \mathrm{scale\_ub})}{q_{\max}}, s_{\min}\right) \\
+    q &= \mathrm{sat}(y \cdot s^{-1})
+    \end{aligned}
     $$
 
-    It follows vLLM's ``rms_norm_dynamic_per_token_quant``: ``r`` enters the reduction in
-    float32 unrounded, ``y`` is rounded to the input dtype before and after the weight
-    multiply, $q_{\\max}$ is 448 for ``float8_e4m3fn`` and 127 for ``int8``, $s_{\\min}$ is
-    $1 / (448 \\cdot 512)$ and the float32 epsilon respectively, and ``int8`` codes round
-    half to even. ``scale_ub`` applies to ``float8_e4m3fn`` codes only, as in vLLM. A NaN is
-    skipped by the absolute maximum, and a NaN code becomes +448 in ``float8_e4m3fn`` and 0
-    in ``int8``.
+    Follows vLLM's ``rms_norm_dynamic_per_token_quant``: ``r`` enters the reduction in float32
+    unrounded and ``y`` rounds to the input dtype before and after the weight multiply.
+    $q_{\max}$ is 448 for ``float8_e4m3fn`` and 127 for ``int8``; $s_{\min}$ is
+    $1 / (448 \cdot 512)$ and the float32 epsilon respectively. ``int8`` codes round half to
+    even. ``scale_ub`` applies to ``float8_e4m3fn`` only. The absolute maximum skips NaN; a NaN
+    code becomes +448 in ``float8_e4m3fn`` and 0 in ``int8``.
 
-    The row reduction's order differs from vLLM's, so the float32 $\\mathrm{rrms}$ may differ
-    by one ulp. Then the scale may differ by up to two ulps of the input dtype, an FP8 code
-    by one representable step and an INT8 code by $\\lceil 4 \\epsilon_T \\cdot 127 \\rceil$
-    (4 for ``bfloat16``, 1 for ``float16``); ``residual_out`` is exact.
-
-    Returns ``(q, scale, residual_out)``: the codes, the float32 per-token scale shaped
-    ``(*B, 1)`` and ``input + residual`` in the input dtype.
-
-    Supported dtypes:
-        ``torch.float16``, ``torch.bfloat16`` inputs; ``torch.float8_e4m3fn``,
-        ``torch.int8`` codes.
+    Against vLLM, the scale may differ by up to two ulps of the input dtype, an FP8 code by one
+    step and an INT8 code by $\lceil 4 \epsilon_T \cdot 127 \rceil$ (4 for ``bfloat16``, 1 for
+    ``float16``); ``residual_out`` is exact. Inputs are ``float16`` or ``bfloat16``.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -88,16 +75,16 @@ class FusedAddRMSNormPerTokenQuantFwdOp(Op):
 
         Args:
             input: Input tensor of shape ``(*B, N)``.
-            residual: Residual tensor of the same shape as *input*.
+            residual: Residual tensor of the same shape as ``input``.
             weight: Affine scale of shape $[N]$.
 
         Returns:
-            ``(q, scale, residual_out)``: ``q`` shaped like *input* in ``quant_dtype``,
-            ``scale`` of shape ``(*B, 1)`` in float32 and ``residual_out``, ``input + residual``,
-            shaped and typed like *input*.
+            q: Codes shaped like ``input``, in ``quant_dtype``.
+            scale: ``float32`` per-token scale, ``(*B, 1)``.
+            residual_out: ``input + residual``, shaped and typed like ``input``.
 
         Raises:
-            ValueError: Dtypes or shapes disagree. Raised by the generated signature checks.
+            ValueError: When dtypes or shapes disagree.
         """
         kernel = self.kernel_for(
             "fused_add_rms_norm_per_token_quant",

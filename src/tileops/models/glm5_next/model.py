@@ -26,7 +26,7 @@ class Glm5NextForCausalLM(CausalLM):
     is whether the step's token closes an indexer pool and whether any pool has closed.
 
     With ``mtp``, the model also builds and loads its MTP layer and keeps each call's
-    normalized last hidden states, which :meth:`draft` reads. A continuing call of up to
+    normalized last hidden states, which ``draft`` reads. A continuing call of up to
     ``DRAFTS`` tokens then runs as decode steps do, its KDA layers keeping a state per token.
     """
 
@@ -34,8 +34,12 @@ class Glm5NextForCausalLM(CausalLM):
     _load_weights = staticmethod(load_weights)
 
     def __init__(self, config: Glm5NextConfig, *, mtp: bool = False, **options: Any) -> None:
-        """``options`` are :class:`CausalLM`'s; ``mtp`` builds the MTP layer, which the
-        config must have."""
+        """Build the model for ``config``; ``options`` are ``CausalLM``'s keywords.
+
+        Args:
+            config: The model config.
+            mtp: Build the multi-token prediction (MTP) layer, which the config must have.
+        """
         super().__init__(config, **options)
         if mtp and config.num_nextn_predict_layers != 1:
             raise ValueError(
@@ -68,7 +72,7 @@ class Glm5NextForCausalLM(CausalLM):
         super().reset()
 
     def _continue(self, input_ids: torch.Tensor, start_pos: int) -> int:
-        """Check the call as :class:`CausalLM` does, then set how many of the last incremental
+        """Check the call as ``CausalLM`` does, then set how many of the last incremental
         call's tokens the KDA states keep."""
         last = self._call
         seqlen = super()._continue(input_ids, start_pos)
@@ -164,6 +168,11 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
     _load_weights = staticmethod(load_multimodal_weights)
 
     def __init__(self, config: Glm5NextMultimodalConfig, **options: Any) -> None:
+        """Build the model and its vision encoder; ``options`` are ``CausalLM``'s keywords.
+
+        Args:
+            config: The multimodal config.
+        """
         super().__init__(config.text, **options)
         self._multimodal = config
         self._visual = VisionEncoder(config.vision, self.device)
@@ -194,9 +203,27 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
         pixel_values_videos: torch.Tensor | None = None,
         video_grid_thw: torch.Tensor | Sequence[Sequence[int]] | None = None,
     ) -> torch.Tensor:
-        """Run ``input_ids`` (``[1, S]``) from ``start_pos`` as the text model does, the
-        placeholders of this call taking the next merged tokens of the request's images and
-        videos, which the call at ``start_pos`` 0 gives."""
+        """Run ``input_ids`` from ``start_pos`` as the text model does.
+
+        The placeholders of this call take the next merged tokens of the request's images and
+        videos, which the call at ``start_pos`` 0 gives.
+
+        Args:
+            input_ids: ``[1, S]`` token ids.
+            start_pos: The position of the first token.
+            pixel_values: Image patches ``[N, patch_dim]``, or ``None``.
+            image_grid_thw: The grid of each image, ``[images, 3]``; given with
+                ``pixel_values``.
+            pixel_values_videos: Video patches, or ``None``.
+            video_grid_thw: The grid of each video; given with ``pixel_values_videos``.
+
+        Returns:
+            The float32 logits of the last token, ``[1, vocab_size]``.
+
+        Raises:
+            ValueError: When pixel values and their grid do not come together, or as the
+                class describes.
+        """
         inputs = {
             "image": (pixel_values, image_grid_thw),
             "video": (pixel_values_videos, video_grid_thw),

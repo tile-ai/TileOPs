@@ -21,7 +21,7 @@ class CausalLM(abc.ABC):
     while it runs ends the request, as it may have changed part of the decoding state.
 
     A subclass sets ``_config_type`` (with ``from_hf``), ``_load_weights``, ``_ops`` (with
-    ``argmax``) and ``_layers``, and implements :meth:`_step` and :meth:`_run`.
+    ``argmax``) and ``_layers``, and implements ``_step`` and ``_run``.
 
     With ``cuda_graph`` on a CUDA device, a decode step (one token at ``start_pos > 0``)
     replays the CUDA graph of its phase (``_phase``), which the phase's first decode step
@@ -36,12 +36,12 @@ class CausalLM(abc.ABC):
     a buffer of the subclass's that the call's graphs capture, any other call keeps its own.
     It implements ``_draft(ids, step, rows)``, the MTP layer's float32 logits ``[1,
     vocab_size]`` of the last of ``ids`` over the positions of ``step``, whose hidden states
-    are ``rows``, which :meth:`draft` runs; a draft from the first position of a call that
+    are ``rows``, which ``draft`` runs; a draft from the first position of a call that
     wrote ``_step_hidden`` replays the graph of its length and ``_draft_phase``, ``rows`` then
     left to ``_draft``. Its continuing calls of up to ``DRAFTS`` tokens, the last chosen token
     and its draft, return every token's logits from ``_run``, and the call after one may start
     after any of its tokens, rolling back the rest, the MTP layer's drafts of them included.
-    :meth:`speculate` then decodes greedily with a draft a step.
+    ``speculate`` then decodes greedily with a draft a step.
     """
 
     DRAFTS: ClassVar[int] = 2
@@ -78,8 +78,15 @@ class CausalLM(abc.ABC):
         max_seq_len: int = 4096,
         cuda_graph: bool = True,
     ) -> None:
-        """Hold ``config`` on ``device``, a device without an index meaning the current one, for
-        requests of up to ``max_seq_len`` tokens."""
+        """Hold ``config`` on ``device`` for requests of up to ``max_seq_len`` tokens.
+
+        Args:
+            config: The model config.
+            device: The device to run on; one without an index means the current one.
+            max_seq_len: The most tokens a request may hold.
+            cuda_graph: Replay continuing calls (``start_pos > 0``) of the lengths the model
+                captures from CUDA graphs on a CUDA device.
+        """
         self.config = config
         self.max_seq_len = max_seq_len
         self.device = indexed_device(device)
@@ -87,9 +94,17 @@ class CausalLM(abc.ABC):
 
     @classmethod
     def from_pretrained(cls, path: str | Path, **options: Any) -> Self:
-        """Load a Hugging Face checkpoint directory: ``config.json`` and ``safetensors``
-        shards, read with the ``tileops[models]`` extra. ``options`` are the constructor's
-        keywords."""
+        """Load a Hugging Face checkpoint directory.
+
+        Reads ``config.json`` and the ``safetensors`` shards, which needs the ``tileops[models]``
+        extra. ``options`` are the constructor's keywords.
+
+        Args:
+            path: The checkpoint directory.
+
+        Returns:
+            The model with its weights loaded.
+        """
         path = Path(path)
         with open(path / "config.json") as f:
             model = cls(cls._config_type.from_hf(json.load(f)), **options)
@@ -97,11 +112,18 @@ class CausalLM(abc.ABC):
         return model
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
-        """Fill the model from the Hugging Face checkpoint tensors ``weights`` yields, named as
-        stored, in any order: once, before the model runs. A tensor already on the model's
-        device is kept, not copied: its storage must not be overwritten or freed. Raises
-        ``ValueError`` on a tensor the model has no place for, one given twice, or one the
-        model needs and is not given."""
+        """Fill the model from Hugging Face checkpoint tensors, once, before the model runs.
+
+        A tensor already on the model's device is kept, not copied: its storage must not be
+        overwritten or freed.
+
+        Args:
+            weights: ``(name, tensor)`` pairs, named as stored, in any order.
+
+        Raises:
+            ValueError: When a tensor has no place in the model, is given twice, or is needed
+                and not given.
+        """
         self._load_weights(self, weights)
 
     def reset(self) -> None:
@@ -151,7 +173,7 @@ class CausalLM(abc.ABC):
     @abc.abstractmethod
     def _run(self, ids: torch.Tensor, step: Any) -> torch.Tensor:
         """The float32 logits ``[R, vocab_size]`` of the call of ``ids`` (``[1, S]`` on
-        ``device``) at ``step``, the last row its last token's; :meth:`forward` returns that
+        ``device``) at ``step``, the last row its last token's; ``forward`` returns that
         row."""
 
     def _check_call(self, start_pos: int, seqlen: int) -> None:
@@ -160,7 +182,7 @@ class CausalLM(abc.ABC):
         return
 
     def _keep_hidden(self, hidden: torch.Tensor) -> None:
-        """Keep the call's ``_hidden`` states, one row per token, for :meth:`draft`."""
+        """Keep the call's ``_hidden`` states, one row per token, for ``draft``."""
         start_pos, seqlen = self._call
         if start_pos and seqlen in self._graph_lengths:
             self._step_hidden[:seqlen].copy_(hidden)
@@ -177,8 +199,23 @@ class CausalLM(abc.ABC):
 
     @torch.inference_mode()
     def forward(self, input_ids: torch.Tensor, start_pos: int = 0) -> torch.Tensor:
-        """Run ``input_ids`` (``[1, S]``) from ``start_pos`` with ``device`` current; return the
-        float32 logits of its last token, ``[1, vocab_size]``."""
+        """Run one request's ``input_ids`` from ``start_pos`` with ``device`` current.
+
+        ``start_pos`` 0 starts a new request. A later call continues it at the number of tokens
+        already passed or, after an MTP model's continuing call of up to ``DRAFTS`` tokens, at
+        a position after that call's first token and before its end.
+
+        Args:
+            input_ids: ``[1, S]`` token ids, ``S >= 1``.
+            start_pos: The position of the first token.
+
+        Returns:
+            The float32 logits of the last token, ``[1, vocab_size]``.
+
+        Raises:
+            ValueError: When the batch is not 1, ``S`` is 0, the request would pass
+                ``max_seq_len``, or ``start_pos`` does not continue the request.
+        """
         return self._forward(input_ids, start_pos)[-1:]
 
     __call__ = forward
@@ -327,9 +364,9 @@ class CausalLM(abc.ABC):
         eos_token_id: int | Sequence[int] | None = None,
         **inputs: Any,
     ) -> tuple[list[int], int]:
-        """Greedily extend one prompt as :meth:`generate` does, drafting each step's next token
+        """Greedily extend one prompt as ``generate`` does, drafting each step's next token
         with the MTP layer and verifying it with the step; return the tokens, which can differ
-        from :meth:`generate`'s as an op's rounding can depend on how many tokens its call has,
+        from ``generate``'s as an op's rounding can depend on how many tokens its call has,
         and how many drafts were accepted.
 
         A step passes the last chosen token and, unless one token is left, its draft, which the

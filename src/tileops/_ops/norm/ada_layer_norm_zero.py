@@ -12,28 +12,17 @@ __all__ = ["AdaLayerNormZeroFwdOp"]
 
 
 class AdaLayerNormZeroFwdOp(_LayerNormFamilyOp):
-    """Adaptive Layer Normalization-Zero (AdaLN-Zero) operator.
-
-    Applies layer normalization with per-token adaptive scale, shift, and
-    gating:
+    r"""Adaptive Layer Normalization-Zero (AdaLN-Zero) with per-token scale, shift and gate.
 
     $$
-    y = g \\cdot \\left( s \\cdot \\frac{x - \\mathrm{E}[x]}
-    {\\sqrt{\\mathrm{Var}[x] + \\epsilon}} + d \\right)
+    y = g \cdot \left( s \cdot \frac{x - \mathrm{E}[x]}{\sqrt{\mathrm{Var}[x] + \epsilon}} + d \right)
     $$
 
-    where *s* (scale), *d* (shift), and *g* (gate) are per-token tensors of
-    shape $[M \\times N]$, pre-computed by the caller from a conditioning signal.
-    Linear projection from the conditioning input to scale/shift/gate is the
-    caller's responsibility.
+    ``s`` (scale), ``d`` (shift) and ``g`` (gate) are per-token tensors shaped like ``x``,
+    computed by the caller from a conditioning signal.
 
-    Supported dtypes:
-        ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
-
-    Note:
-        Supports arbitrary leading dimensions (3-D+) via flatten/unflatten.
-        Handles non-contiguous inputs and non-power-of-two hidden dims.
-
+    Supports ``float32``, ``float16`` and ``bfloat16``, any number of leading dimensions,
+    non-contiguous inputs and any hidden size.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -49,7 +38,7 @@ class AdaLayerNormZeroFwdOp(_LayerNormFamilyOp):
         """Build the op; shapes and dtypes arrive with each call.
 
         Args:
-            eps: Epsilon for numerical stability (manifest ``params.eps``).
+            eps: Epsilon for numerical stability.
             target: Which set of kernels serves this op — a target name, ``BUILTIN`` for the
                 in-tree kernels, or ``None`` to decide from the input device.
         """
@@ -68,9 +57,9 @@ class AdaLayerNormZeroFwdOp(_LayerNormFamilyOp):
             gate: Tensor of shape ``(*leading, N)``.
 
         Returns:
-            Tensor of the same shape as *x*.
+            Tensor of the same shape as ``x``.
 
         Raises:
-            ValueError: Dtypes or shapes disagree. Raised by the generated signature checks.
+            ValueError: When dtypes or shapes disagree.
         """
         return self._launch(x.shape[-1], x, scale, shift, gate)

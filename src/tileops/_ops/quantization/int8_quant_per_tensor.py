@@ -28,12 +28,13 @@ class INT8QuantPerTensorFwdOp(_QuantizeOp):
     }
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize ``x`` against its absolute maximum.
+        r"""Quantize ``x`` against its absolute maximum.
 
         Args:
-            x: $[M \\times K]$, ``float16``, ``bfloat16`` or ``float32``.
+            x: $[M \times K]$, ``float16``, ``bfloat16`` or ``float32``.
 
         Returns:
-            ``q`` $[M \\times K]$ in ``int8`` and ``scale`` $[1]$ in ``float32``.
+            q: $[M \times K]$ ``int8``.
+            scale: $[1]$ ``float32``.
         """
         return self._launch(x)

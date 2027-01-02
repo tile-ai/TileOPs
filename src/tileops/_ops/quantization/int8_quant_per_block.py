@@ -15,17 +15,15 @@ __all__ = ["INT8QuantPerTokenGroupFwdOp"]
 class INT8QuantPerTokenGroupFwdOp(_QuantizeOp):
     """Symmetric INT8 quantization with one scale per 128 contiguous elements along K.
 
-    Each row of ``x`` is split into blocks of 128 elements along ``K``; the last block of a
-    row holds ``K % 128`` elements when ``K`` is not a multiple of 128. A block's scale is
+    Each row of ``x`` is split into blocks of 128 elements; the last block of a row holds
+    ``K % 128`` elements when ``K`` is not a multiple of 128. A block's scale is
     ``amax(|block|) / 127`` in float32, or 1.0 for an all-zero block, and is the dequantization
     multiplier. ``q`` is each element divided by its block's scale, rounded half to even and
-    clamped to ``[-127, 127]``.
+    clamped to ``[-127, 127]``. Both are bit-equal to the torch expression.
 
-    Both are bit-equal to the torch expression.
-
-    A NaN or an infinity in a block reaches that block's ``scale`` as it does in torch; the
-    block's ``q`` is then unspecified, as it is when the block's amax is so small (below
-    about ``8.8e-44``, reachable only in float32) that its ``scale`` rounds to zero.
+    A NaN or an infinity in a block reaches its ``scale`` as in torch; the block's ``q`` is then
+    unspecified. So is ``q`` when the block's amax is below about ``8.8e-44`` (float32 only) and
+    its ``scale`` rounds to zero.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -33,13 +31,13 @@ class INT8QuantPerTokenGroupFwdOp(_QuantizeOp):
     }
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize each 128-element block of ``x`` against its own absolute maximum.
+        r"""Quantize each 128-element block of ``x`` against its own absolute maximum.
 
         Args:
-            x: $[M \\times K]$, ``float16``, ``bfloat16`` or ``float32``.
+            x: $[M \times K]$, ``float16``, ``bfloat16`` or ``float32``.
 
         Returns:
-            ``q`` $[M \\times K]$ in ``int8`` and ``scale`` $[M \\times \\lceil K / 128 \\rceil]$ in
-                ``float32``.
+            q: $[M \times K]$ ``int8``.
+            scale: $[M \times \lceil K / 128 \rceil]$ ``float32``.
         """
         return self._launch(x)

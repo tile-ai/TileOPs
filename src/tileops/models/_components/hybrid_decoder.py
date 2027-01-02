@@ -105,7 +105,7 @@ def hybrid_refusals(config: dict) -> dict[str, bool]:
 
 
 def hybrid_fields(config: dict) -> dict[str, Any]:
-    """The :class:`HybridDecoderConfig` fields, ``vocab_size`` and ``eos_token_id`` of a Hugging
+    """The ``HybridDecoderConfig`` fields, ``vocab_size`` and ``eos_token_id`` of a Hugging
     Face hybrid text ``config``."""
     rope = config["rope_parameters"]
     head_dim = config["head_dim"]
@@ -139,6 +139,11 @@ class HybridOps(GatedDeltaNetOps):
     """
 
     def __init__(self, cfg: HybridDecoderConfig) -> None:
+        """Build the ops the decoder runs.
+
+        Args:
+            cfg: The model config.
+        """
         eps = cfg.rms_norm_eps
         super().__init__(eps, cfg.linear_value_head_dim, "silu", state_v_first=True)
         self.embedding = EmbeddingFwdOp()
@@ -170,6 +175,13 @@ class HybridLayer:
     """
 
     def __init__(self, cfg: HybridDecoderConfig, layer_id: int, mlp: Any) -> None:
+        """Build layer ``layer_id`` of ``cfg`` around ``mlp``.
+
+        Args:
+            cfg: The model config.
+            layer_id: The layer's index, which selects its token mixer.
+            mlp: The layer's MLP, called as ``mlp(ops, h)``.
+        """
         self.layer_id = layer_id
         self.input_norm: torch.Tensor
         self.post_norm: torch.Tensor
@@ -216,7 +228,7 @@ def load_hybrid_layer(
 
 def load_hybrid_weights(model: HybridDecoder, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
     """Fill the text decoder from the checkpoint tensors ``weights`` yields, as
-    :func:`load_layers` does; the vision tower's and the MTP layer's are dropped."""
+    ``load_layers`` does; the vision tower's and the MTP layer's are dropped."""
     prefix = "model.language_model."
     tensors = load_layers(
         model,
@@ -230,14 +242,14 @@ def load_hybrid_weights(model: HybridDecoder, weights: Iterable[tuple[str, torch
 
 
 class HybridDecoder(CausalLM):
-    """Hybrid text decoder: embedding, :class:`HybridLayer` layers, final norm, LM head.
+    """Hybrid text decoder: embedding, ``HybridLayer`` layers, final norm, LM head.
 
-    :meth:`_hidden_states` runs the decoder over the states its caller passes. Standing alone,
+    ``_hidden_states`` runs the decoder over the states its caller passes. Standing alone,
     the model is that caller for one request: a call at ``start_pos`` 0 clears the decoding
     state; a later call continues the request with one token (a decode step) or several (a chunk
     of a chunked prefill). A subclass sets ``_config_type``, ``_ops_type``, ``_mlp_type``, which
     builds a layer's MLP from the config, and ``_load_mlp``, which fills it as
-    :func:`load_hybrid_layer` calls it.
+    ``load_hybrid_layer`` calls it.
     """
 
     _load_weights = staticmethod(load_hybrid_weights)
@@ -246,6 +258,11 @@ class HybridDecoder(CausalLM):
     _load_mlp: ClassVar[Callable[[Any, dict[str, torch.Tensor]], None]]
 
     def __init__(self, config: HybridDecoderConfig, **options: Any) -> None:
+        """Build the decoder for ``config``; ``options`` are ``CausalLM``'s keywords.
+
+        Args:
+            config: The model config.
+        """
         super().__init__(config, **options)
         self._ops = self._ops_type(config)
         self._layers = [

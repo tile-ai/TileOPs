@@ -24,7 +24,7 @@ __all__ = ["BMMFP8FwdOp", "BMMFwdOp", "BMMW8A16FwdOp"]
 
 
 class BMMFwdOp(Op):
-    """Batched dense GEMM: $d_i = a_i \\mathbin{@} b_i \\quad \\text{for } i \\in [0, B)$.
+    """Batched dense GEMM, $d_i = a_i \\mathbin{@} b_i$ for $i \\in [0, B)$.
 
     Shapes are strictly 3D: ``a`` is $[B \\times M \\times K]$, ``b`` is
     $[B \\times K \\times N]$ as in ``torch.bmm`` (no transpose flag), and ``d`` is
@@ -51,7 +51,7 @@ class BMMFwdOp(Op):
 
         Returns:
             The product, $[B \\times M \\times N]$, in the dtype of the inputs: ``out``
-            where given.
+                where given.
 
         Example:
             ```python linenums="1"
@@ -71,14 +71,14 @@ class BMMFwdOp(Op):
 
 
 class BMMFP8FwdOp(Op):
-    """Batched FP8 GEMM: ``d[i] = (a[i] @ b[i]) * a_scale * b_scale``.
+    """Batched FP8 GEMM, ``d[i] = (a[i] @ b[i]) * a_scale * b_scale``.
 
     ``trans_b`` states which axis order ``b`` arrives in: ``False``, the default, is
     ``torch.bmm``'s $[B \\times K \\times N]$; ``True`` is $[B \\times N \\times K]$.
 
     A ``b`` that does not lie K-innermost in memory, under either value of ``trans_b``, is
-    first transposed into a new buffer (one extra read and write of ``b``), because FP8
-    WGMMA reads ``b`` only K-innermost. The in-tree kernel needs $K$ to be a multiple of 32.
+    first transposed into a new buffer, one extra read and write of ``b``. The in-tree
+    kernel needs $K$ to be a multiple of 32.
     """
 
     contraction_dtype_from = "T"
@@ -191,7 +191,7 @@ class BMMFP8FwdOp(Op):
 
 
 class BMMW8A16FwdOp(Op):
-    """Batched W8A16 NT GEMM: $d_i = a_i \\mathbin{@} \\hat{w}_i^{\\top}$ for $i \\in [0, B)$.
+    """Batched W8A16 NT GEMM, $d_i = a_i \\mathbin{@} \\hat{w}_i^{\\top}$ for $i \\in [0, B)$.
 
     ``activation`` is $[B \\times M \\times K]$ bfloat16, ``weight`` $[B \\times N \\times K]$
     e4m3 codes and ``weight_scale`` one float32 per 128x128 block of each weight,

@@ -35,8 +35,8 @@ def _chunk_call(op, q: torch.Tensor, v: torch.Tensor, has_initial_state: bool) -
 class GLAChunkFwdOp(Op):
     """Gated Linear Attention (GLA) forward operator.
 
-    Chunked GLA forward: (q, k, v, g) -> (o, final_state, h). ``h`` holds the states
-    GLAChunkBwdOp reads, so a forward call's outputs feed the backward directly.
+    Chunked GLA forward returning ``(o, final_state, h)``. ``h`` holds the states
+    ``GLAChunkBwdOp`` reads, so a forward call's outputs feed the backward directly.
 
     Layout: BTHD (batch, seq_len, heads, dim). The read-only tensor inputs may be
     non-contiguous.
@@ -79,18 +79,18 @@ class GLAChunkFwdOp(Op):
         """Run GLA forward.
 
         Args:
-            q: Query tensor [B, T, H, K].
-            k: Key tensor [B, T, H, K].
-            v: Value tensor [B, T, H, V].
-            g: Log-space forget gates [B, T, H, K].
-            initial_state: Optional fp32 initial hidden state [B, H, K, V]; absent
+            q: Queries ``[B, T, H, K]``.
+            k: Keys ``[B, T, H, K]``.
+            v: Values ``[B, T, H, V]``.
+            g: Log-space forget gates ``[B, T, H, K]``.
+            initial_state: Optional fp32 initial hidden state ``[B, H, K, V]``; absent
                 starts the recurrence from zeros.
 
         Returns:
-            ``(o, final_state, h)``: ``o`` [B, T, H, V] in the input dtype; the fp32
-            ``final_state`` [B, H, K, V]; the fp32 ``h`` [B, T // chunk_size + 1, H, K, V],
-            the state entering each chunk followed by the final state, which is what
-            GLAChunkBwdOp takes as ``h``.
+            o: Output ``[B, T, H, V]`` in the input dtype.
+            final_state: fp32 final state ``[B, H, K, V]``.
+            h: fp32 states ``[B, T // chunk_size + 1, H, K, V]``, the state entering each
+                chunk followed by the final state, which ``GLAChunkBwdOp`` takes as ``h``.
         """
         kernel = self.kernel_for(
             "gla_chunk_fwd", lambda: _chunk_call(self, q, v, initial_state is not None)
@@ -101,7 +101,7 @@ class GLAChunkFwdOp(Op):
 class GLAChunkBwdOp(Op):
     """Gated Linear Attention (GLA) backward operator.
 
-    Computes ``(dq, dk, dv, dg, dinitial_state)`` from the ``h`` GLAChunkFwdOp returns.
+    Computes ``(dq, dk, dv, dg, dinitial_state)`` from the ``h`` ``GLAChunkFwdOp`` returns.
 
     Layout: BTHD (batch, seq_len, heads, dim). The read-only tensor inputs may be
     non-contiguous.
@@ -150,18 +150,21 @@ class GLAChunkBwdOp(Op):
         """Run GLA backward.
 
         Args:
-            do: Output gradient [B, T, H, V].
-            dfinal_state: Final-state gradient [B, H, K, V].
-            q: Queries [B, T, H, K].
-            k: Keys [B, T, H, K].
-            v: Values [B, T, H, V].
-            g: Log-space forget gates [B, T, H, K].
-            h: The ``h`` GLAChunkFwdOp returns [B, T // chunk_size + 1, H, K, V] (fp32).
+            do: Output gradient ``[B, T, H, V]``.
+            dfinal_state: Final-state gradient ``[B, H, K, V]``.
+            q: Queries ``[B, T, H, K]``.
+            k: Keys ``[B, T, H, K]``.
+            v: Values ``[B, T, H, V]``.
+            g: Log-space forget gates ``[B, T, H, K]``.
+            h: The fp32 ``h`` ``GLAChunkFwdOp`` returns ``[B, T // chunk_size + 1, H, K, V]``.
 
         Returns:
-            ``(dq, dk, dv, dg, dinitial_state)``, all fp32: the first four shaped like
-            ``q``, ``k``, ``v`` and ``g``; ``dinitial_state`` [B, H, K, V] is the gradient
-            of the forward's ``initial_state`` with ``has_initial_state``, else ``None``.
+            dq: fp32 gradient of ``q``, shaped like ``q``.
+            dk: fp32 gradient of ``k``, shaped like ``k``.
+            dv: fp32 gradient of ``v``, shaped like ``v``.
+            dg: fp32 gradient of ``g``, shaped like ``g``.
+            dinitial_state: fp32 gradient of the forward's ``initial_state``
+                ``[B, H, K, V]`` with ``has_initial_state``, else ``None``.
         """
         inputs = (q, k, v, g, h, do, dfinal_state)
         kernel = self.kernel_for(

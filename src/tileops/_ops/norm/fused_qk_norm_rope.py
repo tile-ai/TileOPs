@@ -19,35 +19,22 @@ __all__ = ["FusedQKNormRoPEFwdOp"]
 
 
 class FusedQKNormRoPEFwdOp(Op):
-    """RMSNorm of every q and k head of a packed projection, then RoPE, in place.
+    r"""RMSNorm of every q and k head of a packed projection, then RoPE, in place.
 
     ``qkv`` holds ``num_heads`` q heads, then ``num_kv_heads`` k heads, then as many v heads,
-    ``D`` values each. For token ``n`` and a q or k head with values ``x``:
+    ``D`` values each. A q or k head ``x`` becomes
+    $y = x / \sqrt{\mathrm{mean}(x^2) + \epsilon} \cdot w$ (``w`` is ``q_weight`` or
+    ``k_weight``; ``1 + w`` with ``zero_centered``). The first ``R`` values of ``y`` then rotate by
+    row ``positions[n]`` of ``cos_sin_cache`` (``R / 2`` cosines, then ``R / 2`` sines):
+    ``"neox"`` rotates ``(y[i], y[i + R/2])``, ``"interleaved"`` ``(y[2i], y[2i + 1])``. Values
+    past ``R`` stay normalized; v heads are untouched. Arithmetic is float32, each value rounds
+    once; the reciprocal square root is within two float32 ulp.
 
-    $$
-    y = \\frac{x}{\\sqrt{\\mathrm{mean}(x^2) + \\epsilon}} \\cdot w
-    $$
-
-    with ``w`` the head's ``q_weight`` or ``k_weight``. The first ``R`` values of ``y`` then
-    rotate by the angles of row ``positions[n]`` of ``cos_sin_cache``, whose first ``R / 2``
-    columns are cosines and last ``R / 2`` sines. ``rope_layout="neox"`` rotates the pairs
-    ``(y[i], y[i + R/2])``, ``"interleaved"`` the pairs ``(y[2i], y[2i + 1])``; values past
-    ``R`` pass through normalized. The v heads are not touched.
-
-    The arithmetic is float32 and each value rounds once to the ``qkv`` dtype. The
-    reciprocal square root is the hardware's approximate one, within two float32 units in
-    the last place.
-
-    ``zero_centered`` scales by ``1 + w`` instead of ``w``, as vLLM's ``GemmaRMSNorm`` does.
-    ``mrope_section`` gives each token three positions, temporal, height and width, in
-    ``positions`` of shape ``(3, N)``, as vLLM's ``MRotaryEmbedding`` does: of the ``R / 2``
-    rotary frequencies, the first ``mrope_section[0]`` take their angles from the temporal
-    position's cache row, the next ``mrope_section[1]`` from the height's and the rest from
-    the width's; with ``mrope_interleaved``, frequency ``i`` takes the height's when
-    ``i % 3 == 1`` and ``i < 3 * mrope_section[1]``, the width's when ``i % 3 == 2`` and
-    ``i < 3 * mrope_section[2]``, and the temporal's otherwise. The in-tree kernel serves the
-    interleaved assignment; consecutive sections raise ``OpNotAvailableError`` when a kernel
-    is selected.
+    ``mrope_section`` takes temporal, height and width positions, ``positions`` ``(3, N)``, as
+    vLLM's ``MRotaryEmbedding``. With ``mrope_interleaved``, frequency ``i`` takes the height's
+    row when ``i % 3 == 1`` and ``i < 3 * mrope_section[1]``, the width's when ``i % 3 == 2`` and
+    ``i < 3 * mrope_section[2]``, else the temporal's. Consecutive sections raise
+    ``OpNotAvailableError``.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {

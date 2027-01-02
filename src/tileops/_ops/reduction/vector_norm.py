@@ -50,7 +50,7 @@ class VectorNormFwdOp(ReduceCallOp):
         super().__init__(dim, keepdim, target=target)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Take the norm of *x* over the configured axes.
+        """Take the norm of ``x`` over the configured axes.
 
         Args:
             x: Input tensor of any rank.

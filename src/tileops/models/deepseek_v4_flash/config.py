@@ -72,12 +72,20 @@ class DeepseekV4FlashConfig:
 
     @classmethod
     def from_hf(cls, config: dict) -> DeepseekV4FlashConfig:
-        """Map a Hugging Face ``deepseek_v4`` config dict onto the official field names.
+        """Map a Hugging Face ``deepseek_v4`` config onto the official field names.
 
-        Raises ``ValueError`` on another model type and on any setting this model does not
-        compute: attention biases, more than one KV head, a gate other than SiLU, a rope
-        scaling other than YaRN, tied embeddings, a dtype other than bfloat16, routed experts
-        other than FP4, and weights other than FP8 e4m3 under UE8M0 128x128 block scales.
+        Args:
+            config: The Hugging Face ``config.json`` contents.
+
+        Returns:
+            The model config.
+
+        Raises:
+            ValueError: On another model type and on any setting this model does not compute:
+                attention biases, more than one KV head, a gate other than SiLU, a rope scaling
+                other than YaRN, tied embeddings, a dtype other than bfloat16, routed experts
+                other than FP4, and weights other than FP8 e4m3 under UE8M0 128x128 block
+                scales.
         """
         check_model_type(config, "deepseek_v4")
         rope = config["rope_scaling"]

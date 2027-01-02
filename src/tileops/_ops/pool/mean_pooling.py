@@ -14,26 +14,20 @@ __all__ = ["MeanPoolingFwdOp"]
 class MeanPoolingFwdOp(Op):
     """Chunked mean over the sequence axis of a ``[batch, seq, heads, dim]`` tensor.
 
-    Not a PyTorch pooling op, and torch has no counterpart. The sequence axis is cut into
-    chunks of ``chunk_size`` and each chunk is averaged, giving one output row per chunk.
-    Pass ``cu_seqlens`` and ``chunk_indices`` and the chunks follow the ragged sequence
-    boundaries ``cu_seqlens`` describes instead of a uniform split; ``chunk_indices`` then
-    names the ``(sequence, chunk-within-sequence)`` pair each output row belongs to, one row
-    per chunk.
+    The sequence axis is cut into chunks of ``chunk_size`` and each chunk is averaged, one
+    output row per chunk. With ``cu_seqlens`` and ``chunk_indices`` the chunks follow the ragged
+    sequence boundaries in ``cu_seqlens``; ``chunk_indices`` names the
+    ``(sequence, chunk-within-sequence)`` pair of each output row. A sequence's last chunk may be
+    shorter and is divided by the count it holds. A uniform split equals
+    ``torch.nn.functional.avg_pool1d(kernel_size=chunk_size, stride=chunk_size, ceil_mode=True)``
+    over the sequence axis. Sums accumulate in ``accum_dtype`` and are cast back to the input
+    dtype, so a ``float16`` input with ``accum_dtype=torch.float32`` does not lose the sum to
+    rounding.
 
-    A sequence's last chunk may be shorter than ``chunk_size``. It is divided by the count
-    it actually holds, so no padding is averaged in. On a uniform split that makes the op
-    equal to ``torch.nn.functional.avg_pool1d(kernel_size=chunk_size, stride=chunk_size,
-    ceil_mode=True)`` over a view with the sequence axis last. Chunk sums accumulate in
-    ``accum_dtype`` and are cast back to the input dtype at the boundary, so a ``float16``
-    input with ``accum_dtype=torch.float32`` does not lose the sum to rounding.
-
-    By default the op does not check the contents of ``cu_seqlens`` and ``chunk_indices``.
-    The kernel indexes ``cu_seqlens`` by ``chunk_indices`` and ``x`` by ``cu_seqlens``
-    without bounds checks, so an inconsistent map can cause out-of-bounds accesses or
-    incorrect results. The caller guarantees a consistent map. ``validate_inputs=True``
-    checks ``cu_seqlens`` on every call, at the cost of a device synchronization, and cannot
-    run inside CUDA Graph capture; it does not check ``chunk_indices``.
+    ``cu_seqlens`` and ``chunk_indices`` are indexed without bounds checks: an inconsistent
+    map can read out of bounds.
+    ``validate_inputs=True`` checks ``cu_seqlens`` (not ``chunk_indices``) on every call, at the
+    cost of a device synchronization, and cannot run inside CUDA Graph capture.
 
     Example:
         ```python linenums="1"
@@ -80,21 +74,20 @@ class MeanPoolingFwdOp(Op):
 
         Args:
             x: Input tensor, ``[batch, seq, heads, dim]``, dtype ``float16``, ``bfloat16``
-                or ``float32``. ``dim`` is at most 128 or a multiple of it, which is what the
-                manifest declares rather than what the kernel needs.
+                or ``float32``. ``dim`` is at most 128 or a multiple of it.
             cu_seqlens: Sequence boundaries, ``[seq_num + 1]``, dtype ``int32``. Passing it
                 selects the ragged split, and it comes with ``chunk_indices``.
             chunk_indices: One ``(sequence, chunk-within-sequence)`` pair per output chunk,
                 ``[chunks, 2]``, dtype ``int32``.
 
         Returns:
-            ``output``, ``[batch, chunks, heads, dim]``, dtype as ``x``. ``chunks`` is
-            ``ceil(seq / chunk_size)`` for a uniform split and ``chunk_indices.shape[0]`` for a
-            ragged one.
+            ``[batch, chunks, heads, dim]`` in the dtype of ``x``. ``chunks`` is
+                ``ceil(seq / chunk_size)`` for a uniform split and ``chunk_indices.shape[0]``
+                for a ragged one.
 
         Raises:
-            ValueError: With ``validate_inputs=True``, ``cu_seqlens`` does not partition the
-                sequence axis.
+            ValueError: When ``validate_inputs=True`` and ``cu_seqlens`` does not partition
+                the sequence axis.
         """
         x = x.contiguous()
         batch_size, seq_len, heads, dim = x.shape

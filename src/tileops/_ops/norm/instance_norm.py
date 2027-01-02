@@ -36,25 +36,19 @@ __all__ = ["InstanceNormFwdOp"]
 
 
 class InstanceNormFwdOp(Op):
-    """Instance Normalization forward; ``use_input_stats`` updates running statistics in place.
-
-    Computes instance normalization over spatial dimensions for each
-    ``(batch, channel)`` independently:
+    r"""Instance Normalization forward; ``use_input_stats`` updates running statistics in place.
 
     $$
-    y = \\frac{x - \\mathrm{E}[x]}{\\sqrt{\\mathrm{Var}[x] + \\epsilon}}
-    \\cdot w + b
+    y = \frac{x - \mathrm{E}[x]}{\sqrt{\mathrm{Var}[x] + \epsilon}} \cdot w + b
     $$
 
-    where the mean and variance are computed over ``*spatial`` for each sample-channel
-    pair, or read from the running statistics when ``use_input_stats=False``. An absent
-    ``weight`` scales by one and an absent ``bias`` shifts by zero. With
-    ``use_input_stats=True`` passed running statistics take the batch mean of the instance
-    means and unbiased variances with ``momentum``. As in torch, the running statistics are
-    read and updated in the input's dtype.
+    Mean and variance are computed over ``*spatial`` for each ``(batch, channel)`` pair, or read
+    from the running statistics when ``use_input_stats=False``. An absent ``weight`` scales by
+    one and an absent ``bias`` shifts by zero. With ``use_input_stats=True``, passed running
+    statistics take the batch mean of the instance means and unbiased variances with
+    ``momentum``. As in torch, the running statistics are read and updated in the input's dtype.
 
-    Supported dtypes:
-        ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
+    Supports ``float32``, ``float16`` and ``bfloat16``.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -106,7 +100,7 @@ class InstanceNormFwdOp(Op):
             bias: Affine shift of shape $[C]$ in ``input``'s dtype, or ``None``.
 
         Returns:
-            Normalized tensor of the same shape as *input*.
+            Normalized tensor of the same shape as ``input``.
         """
         batch, channels = input.shape[0], input.shape[1]
         spatial = math.prod(input.shape[2:])

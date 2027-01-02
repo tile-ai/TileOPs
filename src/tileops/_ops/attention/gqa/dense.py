@@ -21,7 +21,7 @@ __all__ = ["GQADenseFwdOp", "GQADenseWithLSEFwdOp"]
 
 
 class _GQADenseFwdOpBase(Op):
-    """The kernels and call spec :class:`GQADenseFwdOp` and :class:`GQADenseWithLSEFwdOp`
+    """The kernels and call spec ``GQADenseFwdOp`` and ``GQADenseWithLSEFwdOp``
     share; the class defaults stand for the RoPE and FP8 parameters an op leaves off."""
 
     contraction_dtype_from = "q"
@@ -107,12 +107,10 @@ class GQADenseFwdOp(_GQADenseFwdOpBase):
 
     Key $j$ is in the visible set $\mathcal V_i$ when ``is_causal`` is off or $j \le p_i$,
     and it lies within ``window_size_left`` keys left and ``window_size_right`` keys right
-    of $p_i$, ``-1`` meaning unlimited. $Q'$ and $K'$ are $Q$ and $K$ times ``q_scale`` and
-    ``k_scale`` for FP8 input, rotated under ``pos_encoding_mode="rope"`` at positions $p_i$
-    and $j$; $V'$ is $V$ times ``v_scale``. A sink is neither scaled nor capped, and the
-    in-tree kernels serve ``sinks`` on SM90, and on SM89 for FP16/BF16 prefill and decode
-    without fused RoPE for decode. Accumulation is FP32; the output takes the input dtype,
-    or ``out_dtype`` for FP8 input.
+    of $p_i$, ``-1`` meaning unlimited. $Q'$, $K'$ and $V'$ are the inputs times their FP8
+    scales, $Q'$ and $K'$ rotated under ``pos_encoding_mode="rope"`` at positions $p_i$ and
+    $j$. A sink is neither scaled nor capped. The in-tree kernels serve ``sinks`` on SM90, and on SM89 for 16-bit prefill and for
+    16-bit decode without fused RoPE. Accumulation is FP32.
     """
 
     def __init__(
@@ -215,8 +213,8 @@ class GQADenseFwdOp(_GQADenseFwdOpBase):
 
         Returns:
             Attention output, $[B \times S_q \times H \times D]$, laid out
-            like ``q`` and contiguous. Its dtype is ``out_dtype`` for FP8 input,
-            and the input dtype otherwise.
+                like ``q`` and contiguous. Its dtype is ``out_dtype`` for FP8 input,
+                and the input dtype otherwise.
 
         Raises:
             ValueError: Shapes, dtypes, devices, or optional-input
@@ -227,19 +225,19 @@ class GQADenseFwdOp(_GQADenseFwdOpBase):
 
 
 class GQADenseWithLSEFwdOp(_GQADenseFwdOpBase):
-    r"""Dense Grouped-Query Attention (GQA) forward that also returns each query row's
-    log-sum-exp, the pair :class:`GQADenseBwdOp` takes.
+    r"""Dense Grouped-Query Attention (GQA) forward that also returns each row's log-sum-exp.
 
-    It computes the output of :class:`GQADenseFwdOp` over 16-bit $Q$/$K$/$V$ with the
-    same causal mask, window, score scale and softcap, and adds
+    The pair it returns is what ``GQADenseBwdOp`` takes. It computes the output of
+    ``GQADenseFwdOp`` over 16-bit $Q$/$K$/$V$ with the same causal mask, window, score
+    scale and softcap, and adds
 
     $$
     \mathrm{lse}_{h,i} = \log \sum_{j \in \mathcal V_i} \exp(L_{h,i,j}),
     $$
 
-    the natural-log log-sum-exp of the scaled, capped and masked logits. Its reference is
-    ``flash_attn_interface._flash_attn_forward``, the forward of FlashAttention-3's
-    training path; ``softmax_scale`` is ``sm_scale`` here and ``causal`` is ``is_causal``.
+    the natural-log log-sum-exp of the scaled, capped and masked logits. It matches
+    FlashAttention-3's ``flash_attn_interface._flash_attn_forward``, with ``sm_scale`` for
+    ``softmax_scale`` and ``is_causal`` for ``causal``.
 
     The in-tree kernels serve it on SM90 for prefill ($S_q > 1$) without a window; any
     other call is refused when a kernel is selected.
@@ -293,9 +291,9 @@ class GQADenseWithLSEFwdOp(_GQADenseFwdOpBase):
             v: Values, $[B \times S_{kv} \times H_{kv} \times D]$, same dtype as ``q``.
 
         Returns:
-            ``(o, lse)``. ``o`` is the attention output, $[B \times S_q \times H \times D]$
-            in the input dtype. ``lse`` is ``float32``, $[B \times H \times S_q]$, ``-inf``
-            for a row that sees no key.
+            o: Attention output, $[B \times S_q \times H \times D]$, in the input dtype.
+            lse: ``float32`` log-sum-exp, $[B \times H \times S_q]$, ``-inf`` for a row that
+                sees no key.
 
         Raises:
             ValueError: Shapes, dtypes or devices violate the contract above, or no

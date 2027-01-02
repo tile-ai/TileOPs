@@ -58,11 +58,17 @@ class Qwen3_5MoEConfig:
 
     @classmethod
     def from_hf(cls, config: dict) -> Qwen3_5MoEConfig:
-        """Read a ``qwen3_5_moe`` config (its ``text_config``) or a bare ``qwen3_5_moe_text``
-        one.
+        """Read a ``qwen3_5_moe`` config (its ``text_config``) or a bare ``qwen3_5_moe_text`` one.
 
-        Raises ``ValueError`` on another model type and on any setting this model does not
-        compute: those :func:`hybrid_refusals` names, dense-MLP layers, and quantized weights.
+        Args:
+            config: The Hugging Face ``config.json`` contents.
+
+        Returns:
+            The model config.
+
+        Raises:
+            ValueError: On another model type and on any setting this model does not compute:
+                those ``hybrid_refusals`` names, dense-MLP layers, and quantized weights.
         """
         quant = config.get("quantization_config")
         config = text_config(config, "qwen3_5_moe")

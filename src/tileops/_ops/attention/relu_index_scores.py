@@ -50,14 +50,14 @@ class ReLUIndexScoresFwdOp(Op):
         """Score each query's visible keys.
 
         Args:
-            q: Bfloat16 queries [B, S, H, D].
-            k: Bfloat16 keys [B, N, D], shared by the H query heads.
-            starts: Int32 first key positions [B, S], between 0 and N inclusive.
-            ends: Int32 exclusive key ends [B, S], between 0 and N inclusive.
-            head_weights: Optional float32 weight of each query head [B, S, H], of either sign.
+            q: Bfloat16 queries ``[B, S, H, D]``.
+            k: Bfloat16 keys ``[B, N, D]``, shared by the H query heads.
+            starts: Int32 first key positions ``[B, S]``, between 0 and N inclusive.
+            ends: Int32 exclusive key ends ``[B, S]``, between 0 and N inclusive.
+            head_weights: Optional float32 weight of each query head ``[B, S, H]``, of either sign.
 
         Returns:
-            Float32 scores [B, S, N]; negative infinity outside each window.
+            Float32 scores ``[B, S, N]``; negative infinity outside each window.
         """
         q, k, starts, ends = (x.contiguous() for x in (q, k, starts, ends))
         if head_weights is not None:
