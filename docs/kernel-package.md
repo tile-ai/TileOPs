@@ -1,30 +1,30 @@
 # Writing a Kernel Package
 
-A kernel package serves TileOPs' ops with kernels of its own. It can live in its own repository, and TileOPs needs no change to use it. [`tests/example_kernel_package/`](../tests/example_kernel_package/) is a complete one; CI installs it from outside this repository and validates it.
+A kernel package supplies kernels for TileOPs ops. It is a separate Python package that TileOPs discovers when it is installed. [`tests/example_kernel_package/`](../tests/example_kernel_package/) is a complete example, and CI installs and validates it from outside this repository.
 
 ## Files
 
 ```
-pyproject.toml               the entry point
-acme_tileops/__init__.py     what the package registers
-acme_tileops/relu.py         a kernel
+pyproject.toml               declares the entry point
+acme_tileops/__init__.py     registers the kernels
+acme_tileops/relu.py         holds a kernel
 ```
 
 1. **Entry point**: `pyproject.toml` names the registering module in the group `tileops.backends`.
-1. **Registration**: the module calls `register_kernels(op=..., package=..., load=...)` once per op. `load` imports the kernels, so that importing TileOPs does not.
+1. **Registration**: the module calls `register_kernels(op=..., package=..., load=...)` once per op. `load` imports the kernels when an op first asks the package for them.
 1. **Kernel**: a class that inherits `tileops.authoring.Kernel` and the interface it implements.
 
-The kernels need only `tileops.backend`, `tileops.authoring` and `tileops.contracts`. [stability.md](stability.md) lists the public modules and how they may change; `tileops.contracts` may change in a minor release.
+Kernels import from `tileops.backend`, `tileops.authoring` and `tileops.contracts`. [stability.md](stability.md) lists how each may change between releases.
 
 ## From an op to a kernel
 
-1. **Find the interface.** `tileops.contracts.<family>` holds the kernel interfaces of a family, one for each place an op calls a kernel: `RMSNormFwdOp` calls `tileops.contracts.norm.RMSNormFwdInterface`. The `interfaces` attribute of the op class lists them by name.
-1. **Read the call spec.** The interface's `request` is the record of one call: its sizes, its dtype, the device. `forward` of the interface states the tensors a kernel takes and returns.
-1. **State the limits.** `devices` and `supported_archs` say where the kernel runs. `refusal(call)` returns why the kernel does not serve a call, or `None`. A call no kernel of the package serves goes to the default package, and is an error if that one does not serve it either.
-1. **Write `forward`.** `program(build)` compiles on the first launch and keeps the program. A kernel that does not use TileLang compiles and launches as it likes.
-1. **Order the kernels.** Where two kernels of the package serve one call, `preferred_over` or `general` says which one runs. Two that do not say so are an error.
+1. **Find the interface.** `tileops.contracts.<family>` holds one interface for each place an op calls a kernel. `RMSNormFwdOp` calls `tileops.contracts.norm.RMSNormFwdInterface`, and the op class lists its interfaces in `interfaces`.
+1. **Read the call spec.** The interface's `request` records one call: its sizes, dtype and device. The interface's `forward` states the tensors a kernel takes and returns.
+1. **State the limits.** `devices` and `supported_archs` say where the kernel runs. `refusal(call)` returns the reason the kernel declines a call, or `None` when it serves it. A call the package declines goes to the default package, and raises an error when that package declines it too.
+1. **Write `forward`.** `program(build)` compiles the program on the first launch and keeps it. A kernel written without TileLang compiles and launches its own way.
+1. **Order the kernels.** When two kernels of the package serve one call, `preferred_over` or `general` picks the one that runs; otherwise the call raises an error.
 
-To tune a kernel, set `autotune_configs`; `Op.request_tune()` then measures them and keeps the fastest.
+`autotune_configs` lists a kernel's tuning candidates, and `Op.request_tune()` measures them and keeps the fastest.
 
 ## Use it
 
@@ -36,7 +36,7 @@ op(x)
 op.serving_packages()  # {"acme-cuda"}
 ```
 
-`set_default_target("acme-cuda")` names the package for ops that name no target and have not been called yet. `serving_packages()` returns the packages whose kernels the op built, whether or not they ran.
+`set_default_target("acme-cuda")` applies to every op that names no target and has yet to be called. `serving_packages()` returns the packages whose kernels the op has built.
 
 ## Validate it
 
@@ -45,15 +45,13 @@ pip install 'tileops[validation]'
 python -m tileops.validation --target acme-cuda
 ```
 
-The command runs the workloads of every op the package registers, checks each result against the op's reference within the op's tolerance, and then times it. A new kernel needs no test file.
+The command runs the workloads of every op the package registers. It checks each result against the op's reference within the op's tolerance, then times it, so a new kernel needs no test file of its own. `--op <name>` selects one op, `--verify-only` skips timing, and `--help` lists the other options; pytest receives the options the command leaves unlisted.
 
-`--op <name>` validates one op, including one that calls other ops. `--verify-only` checks the results without timing. `--help` lists the rest; options it does not list go to pytest.
+Each case reports its result, its checked outputs, the packages whose kernels it built and its device time. A case passes when:
 
-Each case is listed with the result, whether its outputs were checked, the packages whose kernels it built and its device time. A case passes only if:
+- its outputs match the reference within the tolerance, with at least one output checked;
+- every kernel the op built, including one that prepares an input such as `GEMMW4A8FwdOp.repack`, belongs to the package.
 
-- the outputs match the reference within the tolerance, and at least one output was checked;
-- every kernel the op built belongs to the package, including one that prepares an input, such as `GEMMW4A8FwdOp.repack`.
+The command exits with an error when a case fails or when it selects no case.
 
-The command exits with an error when a case does not pass, and when no case was selected.
-
-A passing run does not cover strided inputs, CUDA Graph capture and replay, or whether tuning reaches the intended configuration. A package tests those itself where it supports them.
+Strided inputs, CUDA Graph capture and replay, and the configuration tuning reaches lie outside the workloads. A package that supports them tests them in its own suite.
