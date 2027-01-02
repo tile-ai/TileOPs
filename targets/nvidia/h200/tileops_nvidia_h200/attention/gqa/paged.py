@@ -190,19 +190,18 @@ def _make_tile_parts(
     def masked(key, q_pos, kv_len):
         """Whether *key* is outside what the row at *q_pos* sees.
 
+        A causal row's position is before the cache end, so its bound covers the cache end.
         A tile starts at or after key zero, so only the upper end needs a bound.
         """
-        out = key >= kv_len
-        if is_causal:
-            out = out | (key > q_pos)
+        out = key > q_pos if is_causal else key >= kv_len
         if window_size_left >= 0:
             out = out | (key < q_pos - window_size_left)
-        if window_size_right >= 0:
+        if window_size_right >= 0 and not is_causal:
             out = out | (key > q_pos + window_size_right)
         return out
 
     @T.macro
-    def apply_mask(acc_s, key0, row0, rows, align, kv_len):
+    def apply_mask(acc_s, q_pos, key0, row0, rows, align, kv_len):
         # Only cache-end or mask-boundary tiles need per-element masking. The first query
         # row sets the upper key bound; the last sets the lower bound.
         first_q = row0 // group + align
@@ -217,7 +216,7 @@ def _make_tile_parts(
         if cut:
             for i, j in T.Parallel(block_M, block_N):
                 acc_s[i, j] = T.if_then_else(
-                    masked(key0 + j, (row0 + i) // group + align, kv_len) | (row0 + i >= rows),
+                    masked(key0 + j, q_pos[i], kv_len) | (row0 + i >= rows),
                     -T.infinity(accum_dtype),
                     acc_s[i, j],
                 )
@@ -245,6 +244,7 @@ def _make_tile_parts(
         scores_scale,
         scores_sum,
         logsum,
+        q_pos,
         key0,
         row0,
         rows,
@@ -271,7 +271,7 @@ def _make_tile_parts(
                 acc_s[i, j] *= sm_scale
         if softcap > 0.0:
             apply_softcap(acc_s)
-        apply_mask(acc_s, key0, row0, rows, align, kv_len)
+        apply_mask(acc_s, q_pos, key0, row0, rows, align, kv_len)
         online_softmax(acc_s, scores_max, scores_max_prev, scores_scale, scores_sum, logsum)
         T.copy(acc_s, acc_s_cast)
         rescale(acc_o, scores_scale)
@@ -304,6 +304,7 @@ def _make_tile_parts(
         scores_scale,
         scores_sum,
         logsum,
+        q_pos,
         request,
         kv_head,
         row0,
@@ -332,10 +333,11 @@ def _make_tile_parts(
             key_start = 0
         tile0 = key_start // block_N
         span = T.max(0, T.ceildiv(key_end, block_N) - tile0)
+        # Within the table's span, so the page-table reads need no bounds guard.
+        last_key = T.min(T.max(kv_len - 1, 0), page_table.shape[1] * page_size - 1)
         if chunks is None:
             mine = span
             first = tile0
-            last_key = kv_len - 1
         else:
             # Held in registers, so the division is not inlined into every key address. The
             # max tells nvcc, and the assumption TileLang, that both are non-negative, so the
@@ -347,12 +349,10 @@ def _make_tile_parts(
             first = T.max(bounds[1], 0)
             mine = T.max(0, T.min(per_split, span - (first - tile0)))
             T.assume((per_split >= 0) & (first >= 0))
-            # Never clamps where a chunk has a key tile; it spares the table index a guard.
-            last_key = T.max(kv_len - 1, 0)
         whole = T.min(mine, T.max(0, kv_len // block_N - first)) if separate_cut else mine
         tiles = (K, V, page_table, rope_cos, rope_sin, k_shared, v_shared, request, kv_head)
         state = (q_shared, k_shared, v_shared, acc_s, acc_s_cast, acc_o, scores_max)
-        stats = (scores_max_prev, scores_scale, scores_sum, logsum)
+        stats = (scores_max_prev, scores_scale, scores_sum, logsum, q_pos)
         for t in T.Pipelined(whole, num_stages=num_stages):
             key0 = (first + t) * block_N
             load_kv(*tiles, key0, last_key, False)
@@ -510,6 +510,7 @@ def _gqa_paged_varlen_kernel(
             scores_sum = T.alloc_fragment([block_M], accum_dtype)
             logsum = T.alloc_fragment([block_M], accum_dtype)
             row_scale = T.alloc_fragment([block_M], accum_dtype)
+            q_pos = T.alloc_fragment([block_M], "int32")
             lo = T.alloc_local([1], "int32")
             hi = T.alloc_local([1], "int32")
             found = T.alloc_local([1], "int32")
@@ -528,7 +529,8 @@ def _gqa_paged_varlen_kernel(
                 #      the local buffers, and it hangs.
                 # Cleanup: read found and first_row directly once TileLang's producer sees
                 #   the written local buffers.
-                request = found[0]
+                # Clamped into the batch, so the reads it indexes need no bounds guard.
+                request = T.max(T.min(found[0], batch - 1), 0)
                 row0 = first_row[0]
                 q_start = cu_seqlens_q[request]
                 q_len = cu_seqlens_q[request + 1] - q_start
@@ -545,6 +547,9 @@ def _gqa_paged_varlen_kernel(
                 qk_descale, v_descale = descales(QS, KS, VS, request, by)
 
                 load_q(Q, rope_cos, rope_sin, q_shared, q_start, row0, rows, by, align)
+                # Each row's position, once a tile, so the per-element mask takes no quotient.
+                for i in T.Parallel(block_M):
+                    q_pos[i] = (row0 + i) // group + align
                 T.clear(acc_o)
                 T.clear(logsum)
                 T.fill(scores_max, -T.infinity(accum_dtype))
@@ -566,6 +571,7 @@ def _gqa_paged_varlen_kernel(
                     scores_scale,
                     scores_sum,
                     logsum,
+                    q_pos,
                     request,
                     by,
                     row0,
