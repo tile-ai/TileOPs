@@ -23,7 +23,15 @@ __all__ = ["MoEPrePermuteContiguousKernel"]
 _BYTE_CODES = (torch.float8_e4m3fn, torch.float8_e8m0fnu)
 # Ranking avoids a scan launch but grows quadratically; cap it at 64 to limit gather delay.
 _RANKED_ROUTES = 64
+# The routes a scan block takes; the schedule, the scan programs and the extent of
+# ``block_offsets`` agree on it.
 _SCAN_ROUTES = 512
+# From this many blocks on, a tight table is scanned by several blocks. Their prefix reads the
+# blocks in chunks of a multiple of the step, up to the largest; the schedule picks the chunk and
+# the prefix program assumes the block counts it is picked for.
+_PARALLEL_SCAN_BLOCKS = 8
+_PREFIX_CHUNK_STEP = 16
+_MAX_PREFIX_CHUNK = 64
 
 
 def _copy_dtype(dtype: torch.dtype) -> str:
@@ -176,8 +184,8 @@ def _make_parallel_tight_scan(num_experts: int):
                 running = T.alloc_local([1], "int32")
                 held = T.alloc_local([chunk], "int32")
                 chunks = T.ceildiv(blocks, chunk)
-                T.assume(blocks > max(7, chunk - 16))
-                if chunk < 64:
+                T.assume(blocks > max(_PARALLEL_SCAN_BLOCKS - 1, chunk - _PREFIX_CHUNK_STEP))
+                if chunk < _MAX_PREFIX_CHUNK:
                     T.assume(blocks <= chunk)
 
                 for i in T.serial(T.ceildiv(num_experts, prefix_threads)):
@@ -763,11 +771,12 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
         # Fewer tokens than SMs split each token's routes so the grid still covers them.
         splits = min(top_k, -(-sm_count // num_tokens))
         blocks = -(-routes // _SCAN_ROUTES)
-        if routes < 8 * _SCAN_ROUTES:
+        if routes < _PARALLEL_SCAN_BLOCKS * _SCAN_ROUTES:
             threads = min(_SCAN_ROUTES, 1 << (max(routes, num_experts) - 1).bit_length())
             passes = 1 << (blocks - 1).bit_length()
             return {"splits": splits, "scan_threads": threads, "scan_passes": passes}
-        return {"splits": splits, "prefix_chunk": min(64, -(-blocks // 16) * 16)}
+        chunk = -(-blocks // _PREFIX_CHUNK_STEP) * _PREFIX_CHUNK_STEP
+        return {"splits": splits, "prefix_chunk": min(_MAX_PREFIX_CHUNK, chunk)}
 
     def __init__(self, call: PrePermuteCall) -> None:
         super().__init__(device_index=call.device_index)
@@ -867,9 +876,9 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
     def _compile(self, cfg: dict) -> tuple:
         """The programs of config *cfg*: ``(scan, gather)``.
 
-        A tight table of at least eight blocks of routes is scanned by the three programs
-        ``(count, prefix, scatter)``; one of at most ``_RANKED_ROUTES`` routes by its gather,
-        with ``scan`` ``None``; any other table by one program.
+        A tight table of at least ``_PARALLEL_SCAN_BLOCKS`` blocks of routes is scanned by the
+        three programs ``(count, prefix, scatter)``; one of at most ``_RANKED_ROUTES`` routes by
+        its gather, with ``scan`` ``None``; any other table by one program.
         """
         dtype, vector = _copy_dtype(self.dtype), VECTOR_ACCESS_BYTES // self.dtype.itemsize
         scale_dtype = _copy_dtype(self.scale_dtype) if self.scale_groups else ""

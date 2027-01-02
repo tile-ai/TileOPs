@@ -482,9 +482,11 @@ def test_grouped_gemm_refuses_what_the_template_cannot_run(layout, activation, f
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.smoke
 @requires_run_device
-@pytest.mark.parametrize("experts", [256, 1500])
+@pytest.mark.parametrize(
+    "experts",
+    [pytest.param(256, marks=pytest.mark.smoke), pytest.param(1500, marks=pytest.mark.full)],
+)
 def test_pre_permute_compiles_once_per_schedule(
     experts: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
