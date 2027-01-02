@@ -46,7 +46,7 @@ Workloads define each op's inputs, reference and tolerance once ([layer-boundari
 
 ### Shared correctness contract
 
-- Tests, benchmarks and validation share a workload's reference, structural checks (shape, dtype, device) and tolerance. A change of operator semantics changes the workload's declaration.
+- Structural checks (shape, dtype, device) apply wherever a workload's reference does. A change of operator semantics changes the workload's declaration.
 - An implementation that returns only some of the outputs carries a workload-defined partial declaration, which names what stays unchecked. Missing evidence yields no ratio.
 - `ref_program` computes a float result at float32 or wider, never below the output's precision, and rounds once to the output dtype. It rounds an intermediate only where the op's contract stores or documents it. Integer, boolean and data-movement results are exact at their own dtype.
 - A reference out of memory records no verification. A subject failure propagates.
@@ -101,7 +101,7 @@ The default bound is per output dtype, from `reference_tolerance(dtype)`.
 
 - A benchmark takes its cases from the manifest and compares the op with at least one independent implementation where one exists. A library that cannot express the case is left out, and the file states why.
 - Every implementation preserves the shared inputs. Inputs it overwrites are private copies, restored on the measured stream outside the timed call.
-- Copies count, or are left out, for every implementation of a case alike.
+- Device copies an implementation issues as part of its work are timed for every implementation of a case or for none.
 - A timed callable launches the work attributed to it.
 
 ### Verification

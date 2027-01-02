@@ -2,7 +2,7 @@
 """Flag a direct ``KernelInterface`` subclass not named ``{Name}{Fwd|Bwd}Interface``.
 
 The direction comes after every variant word (``BatchNormTrainFwdInterface``), as in an op
-key (``docs/design/ops-design-reference.md`` § Naming Conventions).
+key (``docs/design/op-slot-rules.md`` § Naming Conventions).
 
 Default scan: ``src/tileops/contracts/``, ``targets/``.
 """

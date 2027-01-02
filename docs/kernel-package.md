@@ -54,4 +54,4 @@ Each case reports its result, its checked outputs, the packages whose kernels it
 
 The command exits with an error when a case fails or when it selects no case.
 
-Strided inputs, CUDA Graph capture and replay, and the configuration tuning reaches lie outside the workloads. A package that supports them tests them in its own suite.
+The workloads are model scenarios, so a dtype that no manifest row of the op names, strided inputs, CUDA Graph capture and replay, and the configuration tuning reaches lie outside them. A package that supports them tests them in its own suite.

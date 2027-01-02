@@ -1,5 +1,7 @@
 # Roofline
 
+How TileOPs judges a kernel against the hardware limit: what the metric means, how an op states its cost, and what each reader of that cost may assume.
+
 ## 1. Performance Model
 
 ### 1.1 Baseline Selection
@@ -24,17 +26,28 @@ Inputs:
 
 Bound type is whichever term dominates `sol_time`; a tie is memory-bound. The roofline tool computes it per workload row, and the manifest does not declare it.
 
-The metric is **algorithmic** SOL efficiency. Five statements delimit what a reading means:
+The metric is **algorithmic** SOL efficiency. These statements delimit what a reading means:
 
-1. `bytes_moved` is the algorithm's minimum traffic, counted from the call: each distinct input storage the algorithm reads counts one read, each public output one write, a `mutated` input on a branch where it is written both, a `write_only` input one write, and a declared alias one storage. An intermediate never counts, whatever stage produces it, and any other input the algorithm does not read produces no traffic.
+1. `bytes_moved` is the algorithm's minimum traffic, counted from the call:
+
+   | Tensor                                        | Counts              |
+   | --------------------------------------------- | ------------------- |
+   | an input storage the algorithm reads          | one read            |
+   | a public output                               | one write           |
+   | a `mutated` input, on a branch that writes it | one read, one write |
+   | a `write_only` input                          | one write           |
+   | an output that aliases an input               | nothing of its own  |
+   | an intermediate, or an input it does not read | nothing             |
+
 1. An input the algorithm reads in part counts the distinct elements it reads. A formula may charge the whole storage instead where the two differ by under 1% on every workload row.
+
 1. The metric is defined on a call that binds one storage per declared input, as every `workloads` row does. An aliasing call such as `add(x, x)` is priced at two operands; the metric does not describe it.
+
 1. `total_flops` follows the §1.3 counting convention, not per-instruction hardware cost; the metric does not certify an SFU-bound kernel as at its limit.
-1. The compute roof is the unit an optimal implementation would use (§1.4), not the unit the current kernel runs on.
 
 Rows the model cannot price honestly are handled three ways:
 
-- **Blank, never guessed** — timed without CUPTI, `bytes` formula yields zero, or no GPU profile matches the device.
+- **Blank, never guessed** — an input of the model is missing: a CUPTI reading, a nonzero `bytes`, or a calibrated profile section for both ceilings.
 - **Labeled latency-bound** — `sol_time` and measured time are each below their own floor: launch overhead dominates the reading. Regression detection still covers the row.
 - **Reported as a formula error, never as a fast kernel** — the row implies a rate above a *theoretical* ceiling.
 
@@ -70,7 +83,7 @@ Beyond the elementwise rule, `total_flops` is the least arithmetic of the algori
 
 ### 2.1 Output Contract
 
-Per workload, the `roofline` field yields `(flops: int, bytes: int)`. Consumers read these integers via `op.eval_roofline()` on an instantiated Op (§4.4). The compute roof is not part of the manifest field; the op declares it in code (§1.4).
+Per workload, the `roofline` field yields `(flops: int, bytes: int)`. Consumers read these integers through `op.eval_roofline()` (§4.4).
 
 ### 2.2 Formula Modes
 
@@ -89,7 +102,15 @@ An entry uses one of two modes:
 
 ## 3. Consumers
 
-Benchmarks and tests read `(flops, bytes)` through `op.eval_roofline()`, and the roofline tool reads the benchmark records (§4.2). Workloads and tests supply shapes and dtypes and define no formula. The structural oracle (§4.6) and the bytes audit (§4.5) check the values independently.
+| Reader                   | Reads                                             | Section |
+| ------------------------ | ------------------------------------------------- | ------- |
+| Validator                | the form of the field                             | §4.1    |
+| Benchmarks               | `op.eval_roofline()` and `op.roof_key()`          | §4.2    |
+| Roofline tool            | benchmark records and the GPU profile             | §4.3    |
+| Bytes audit              | the read half of `bytes`, against DRAM counters   | §4.5    |
+| Structural oracle (test) | `bytes`, against its own count from the signature | §4.6    |
+
+The formula has one source, the manifest field. The oracle counts `bytes` independently of it, and the audit holds it to measured traffic.
 
 ## 4. Consumer Specifications
 
@@ -99,25 +120,23 @@ The validator checks structure only; names and forms belong to the analysis (§4
 
 ### 4.2 Benchmark Layer
 
-- Each workload row is instantiated as [manifest.md § Workloads](manifest.md#workloads) defines, and `op.eval_roofline()` gives its `(flops, bytes)`; a benchmark never computes them itself (§4.4.3).
-- Benchmark output records raw time, `(flops, bytes)` and the roof key from `op.roof_key()` (§1.4). The roofline tool prices these records against the GPU profile in a separate step, without instantiating ops. Why: historical records are re-priced when a profile changes.
+- A benchmark never computes `(flops, bytes)` itself.
+- Its output records raw time, `(flops, bytes)` and the roof key from `op.roof_key()` (§1.4). The roofline tool prices these records against the GPU profile in a separate step, without instantiating ops. Why: historical records are re-priced when a profile changes.
 
 ### 4.3 Roofline Tool
 
 - **Anomaly.** Efficiency above the calibrated ceiling beyond the tool's noise margin means the formula or the calibration is wrong. The tool reports the row as a warning.
-- **Physics check.** A row whose implied rate (`bytes / time` or `flops / time`) exceeds the *theoretical* ceiling of its roof is physically impossible. It is reported as a formula error and fails the run's health; this is the standing guard on overestimated formulas. Exact values are checked by the structural oracle (§4.6), reads against hardware counters by the bytes audit (§4.5).
+- **Physics check.** A row whose implied rate (`bytes / time` or `flops / time`) exceeds the *theoretical* ceiling of its roof is physically impossible. It is reported as a formula error and fails the run's health; this is the standing guard on overestimated formulas. Errors too small to breach a ceiling are left to the structural oracle and the bytes audit.
 
 ### 4.4 Op Codegen
-
-Analysis and emission run for every entry, whatever its `status`.
 
 An inline entry is decided from the entry alone — no op instance, no tensor library, no device — which is what lets the validator (§4.1) ask the question wherever the manifest can be read.
 
 Analysis and emission are separate: analysis reads the entry and decides, emission writes the method from those decisions and decides nothing. Three properties follow, and each is a rule:
 
-- **Total.** Analysis accepts whatever YAML produced and never raises on it. A defect is a verdict.
+- **Total.** Analysis accepts whatever YAML produced and never raises on it. A defect is a diagnostic.
 - **Lossless.** A fact is absent, malformed or valid, and the three are distinguished. Collapsing the first two makes a missing dependency indistinguishable from a satisfied one.
-- **Accumulating.** A defect does not stop the pass. A judgment that cannot be reached for want of a fact is recorded as unreached, naming the fact.
+- **Accumulating.** A defect does not stop the pass. Only a judgment that needs the defective fact is skipped.
 
 #### 4.4.1 Generated Method
 
@@ -142,9 +161,9 @@ The read-side verdict rests on two premises:
 
 A call that breaks the second premise is exempted in the audit script, not the manifest, with a reason that comes from a measurement of the behaviour it names.
 
-`(flops, bytes)` carries no read/write split, so an audited op states its read half; an op that states none gets NO-VERDICT, which is not a pass.
+`(flops, bytes)` carries no read/write split. The read half is `bytes` less what the signature says the call writes; an op that writes a tensor only in part states that part. An op whose read half cannot be settled gets NO-VERDICT, which is not a pass.
 
-Workloads come from the manifest's own rows and cover the formula's branch signatures. Scaled-up shapes are not used: they can cross kernel-selection thresholds and audit an implementation the benchmark never runs.
+The audited calls come from the manifest's own rows, at least one for each branch of the formula they reach. Scaled-up shapes are not used: they can cross kernel-selection thresholds and audit an implementation the benchmark never runs.
 
 ### 4.6 Structural Oracle (tests)
 
@@ -167,6 +186,6 @@ Hardware parameters are theoretical values with calibration factors from one-tim
 
 Every calibration is the **envelope** over the conditions its microbenchmark measures: the maximum over them. A legitimate kernel above the ceiling widens the measured conditions.
 
-A profile may also hold a measured latency with no datasheet value, such as the busy time one more dependent kernel launch adds. A latency is stored as the median: kernel selection charges it as a typical cost.
+A profile may also hold a measured latency with no datasheet value, such as the busy time one more dependent kernel launch adds. The launch latency is stored as a median: kernel selection charges it as a typical cost.
 
 Kernel selection reads profile values only through the device facts. A device whose profile lacks a value a kernel prices a choice with keeps that kernel's unpriced default.

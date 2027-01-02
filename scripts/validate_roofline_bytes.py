@@ -85,14 +85,29 @@ def _exception(op_name: str, entry: dict, row: dict, case: dict) -> str:
     return reason if when(_call(op_name, entry, row, case).indices) else ""
 
 
-def _pick_workloads(entry: dict) -> list[tuple[dict, str]]:
-    """The entry's first six rows in order, each with its dtype case as JSON."""
-    cases = [
-        (row, json.dumps(case))
-        for row in entry.get("workloads") or []
-        for case in row.get("dtype_cases") or [{}]
-    ]
-    return cases[:6]
+def _mode(value: object) -> object:
+    """What of a parameter's *value* a formula may branch on: a flag or name itself, an ADT
+    value's constructor with its named fields, and of any other whether it is given."""
+    from tileops.manifest._values import ADTValue
+
+    if isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, ADTValue):
+        return value.kind, {f: v for f, v in value.fields.items() if isinstance(v, (bool, str))}
+    return value is None
+
+
+def _pick_workloads(op_name: str, entry: dict) -> list[tuple[dict, str]]:
+    """The first call of each branch the entry's formula may take, then its other calls in order
+    up to six in all, each a row with its dtype case as JSON."""
+    first, rest, seen = [], [], set()
+    for row in entry.get("workloads") or []:
+        for case in row.get("dtype_cases") or [{}]:
+            call = _call(op_name, entry, row, case)
+            branch = repr((call.members, {p: _mode(v) for p, v in call.params.items()}))
+            (rest if branch in seen else first).append((row, json.dumps(case)))
+            seen.add(branch)
+    return first + rest[: max(0, 6 - len(first))]
 
 
 def _declared_read_bytes(op) -> int | None:
@@ -207,7 +222,7 @@ def fully_waived(results: list[dict]) -> list[str]:
 
 def audit_one(op_name: str, entry: dict, out_dir: Path) -> list[dict]:
     results = []
-    cases = _pick_workloads(entry)
+    cases = _pick_workloads(op_name, entry)
     if not cases:
         return [{"op": op_name, "verdict": "SKIPPED", "reason": "no workloads"}]
     for row, dtype_str in cases:
