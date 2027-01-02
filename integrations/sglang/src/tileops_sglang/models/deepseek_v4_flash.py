@@ -7,10 +7,12 @@ import re
 from collections.abc import Iterable
 
 import torch
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput, extend_reads_input_logprobs
 from sglang.srt.model_executor.cuda_graph_config import Backend
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.runtime_context import get_exec, get_schedule, get_server_args
+from sglang.srt.server_args import ServerArgs
 from torch import nn
 from transformers.utils import cached_file
 
@@ -23,6 +25,57 @@ from tileops.models.deepseek_v4_flash import (
 from tileops_sglang.batch import check_batch
 
 __all__ = ["DeepseekV4ForCausalLM", "EntryClass"]
+
+_ENGINE_GROUPS = {"device", "exec.graph", "observability", "schedule", "serving"}
+
+_REFUSED = {
+    "debug_tensor_dump_input_file",
+    "debug_tensor_dump_output_folder",
+    "enable_mixed_chunk",
+    "enable_streaming_session",
+    "enable_torch_compile",
+    "forward_hooks",
+    "kv_canary",
+    "msprobe_dump_config",
+    "tokenizer_worker_num",
+}
+
+_SERVED = {
+    "context_length",
+    "disable_flashinfer_autotune",
+    "disable_radix_cache",
+    "dist_init_addr",
+    "dist_timeout",
+    "download_dir",
+    "engine_info_bootstrap_port",
+    "enable_custom_logit_processor",
+    "grammar_backend",
+    "json_model_override_args",
+    "model_loader_extra_config",
+    "nccl_port",
+    "revision",
+    "sampling_backend",
+    "trust_remote_code",
+    "weight_loader_disable_mmap",
+    "weight_loader_drop_cache_after_load",
+    "weight_loader_prefetch_checkpoints",
+    "weight_loader_prefetch_num_threads",
+}
+
+
+def _unserved(args: ServerArgs) -> dict[str, bool]:
+    """Whether ``args`` sets each of the settings that the model does not support.
+
+    SGLang groups its settings. Of the ``_ENGINE_GROUPS``, which the engine carries out itself,
+    those in ``_REFUSED`` may not be set. Of the others, which ask something of the model, only
+    those in ``_SERVED`` may.
+    """
+    unset = ServerArgs(model_path=args.model_path)
+    return {
+        name: getattr(args, name) not in (getattr(unset, name), False)
+        for name, group in ServerArgs._NS_BY_FIELD.items()
+        if (name in _REFUSED if group in _ENGINE_GROUPS else name not in _SERVED)
+    }
 
 
 class DeepseekV4ForCausalLM(nn.Module):
@@ -44,12 +97,15 @@ class DeepseekV4ForCausalLM(nn.Module):
         with open(cached_file(config.name_or_path, "config.json", revision=args.revision)) as f:
             hf_config = json.load(f)
         unit = max(hf_config["compress_ratios"])
-        refused = {
+        overrides = set(json.loads(args.json_model_override_args)) - {"num_hidden_layers"}
+        refused = _unserved(args) | {
             "a decode CUDA graph of SGLang's": graphs.decode.backend != Backend.DISABLED,
             "a prefill CUDA graph": graphs.prefill.backend != Backend.DISABLED,
             "FlashInfer autotuning": not args.disable_flashinfer_autotune,
             "the radix cache": not args.disable_radix_cache,
+            "SGLang's Rust server": envs.SGLANG_RUST_SERVER.get(),
             f"a context length that is not a multiple of {unit}": config.context_len % unit != 0,
+            f"model overrides {sorted(overrides)}": bool(overrides),
         }
         refuse(refused, "SGLang settings")
         layers = config.num_hidden_layers

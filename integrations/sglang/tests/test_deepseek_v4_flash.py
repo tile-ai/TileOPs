@@ -7,6 +7,7 @@ import pytest
 import torch
 from sglang.srt.model_executor.cuda_graph_config import Backend, CudaGraphConfig, PhaseConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
+from sglang.srt.server_args import ServerArgs
 
 from tests.models.references.deepseek_v4_flash import DEEPSEEK_V4_FLASH_CONFIG
 from tileops.models.deepseek_v4_flash import DeepseekV4FlashForCausalLM
@@ -58,8 +59,12 @@ def build(monkeypatch, tmp_path):
         graphs = CudaGraphConfig(
             decode=PhaseConfig(backend=decode), prefill=PhaseConfig(backend=prefill)
         )
-        served = {"revision": None, "disable_flashinfer_autotune": True}
-        args = SimpleNamespace(**served | {"disable_radix_cache": True} | settings)
+        served = {
+            "disable_flashinfer_autotune": True,
+            "disable_radix_cache": True,
+            "json_model_override_args": '{"num_hidden_layers": 4}',
+        }
+        args = ServerArgs(model_path="m", **served | settings)
         for name, value in {
             "get_server_args": args,
             "get_exec": SimpleNamespace(graph=SimpleNamespace(cuda_graph_config=graphs)),
@@ -166,6 +171,18 @@ def test_the_model_is_the_checkpoints_first_layers(build):
     assert served._model.loaded == names[:2]
 
 
+def test_settings_the_engine_carries_out_itself_are_served(build):
+    build(tool_call_parser="deepseekv4", mem_fraction_static=0.8, enable_lora=False)
+    assert ServerArgs._NS_BY_FIELD.keys() >= deepseek_v4_flash._REFUSED | deepseek_v4_flash._SERVED
+
+
+def test_the_rust_server_is_refused(build, monkeypatch):
+    """It does not run the tokenizer manager, where the plugin refuses requests."""
+    monkeypatch.setenv("SGLANG_RUST_SERVER", "1")
+    with pytest.raises(ValueError, match="Rust server"):
+        build()
+
+
 @pytest.mark.parametrize(
     "change, named",
     [
@@ -174,6 +191,11 @@ def test_the_model_is_the_checkpoints_first_layers(build):
         ({"disable_flashinfer_autotune": False}, "autotuning"),
         ({"disable_radix_cache": False}, "radix cache"),
         ({"context_len": 200}, "multiple of 128"),
+        ({"json_model_override_args": '{"rms_norm_eps": 1e-5}'}, "rms_norm_eps"),
+        ({"tp_size": 2}, "tp_size"),
+        ({"speculative_algorithm": "EAGLE"}, "speculative_algorithm"),
+        ({"lora_paths": ["a=b"]}, "lora_paths"),
+        ({"tokenizer_worker_num": 2}, "tokenizer_worker_num"),
     ],
 )
 def test_a_setting_the_model_would_fail_under_is_refused(build, change, named):
