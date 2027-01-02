@@ -1,4 +1,4 @@
-"""The H200 kernels behind fp8_quant calls: selection, tuning and internals."""
+"""The H200 kernels behind fp8_quant_per_token_group calls: selection, tuning and internals."""
 
 import pytest
 import torch

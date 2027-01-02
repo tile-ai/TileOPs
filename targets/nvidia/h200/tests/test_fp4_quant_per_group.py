@@ -1,4 +1,4 @@
-"""The H200 kernels behind fp4_quant calls: selection, tuning and internals."""
+"""The H200 kernels behind fp4_quant_per_group calls: selection, tuning and internals."""
 
 import pytest
 import torch

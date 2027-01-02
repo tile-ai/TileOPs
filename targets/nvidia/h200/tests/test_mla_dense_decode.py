@@ -1,4 +1,4 @@
-"""The H200 kernels behind mla_decode calls: selection, tuning and internals."""
+"""The H200 kernels behind mla_dense_decode calls: selection, tuning and internals."""
 
 import pytest
 import torch

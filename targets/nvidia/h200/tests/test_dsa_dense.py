@@ -1,4 +1,4 @@
-"""The H200 kernels behind dsa_decode calls: selection, tuning and internals."""
+"""The H200 kernels behind dsa_dense calls: selection, tuning and internals."""
 
 from unittest import mock
 

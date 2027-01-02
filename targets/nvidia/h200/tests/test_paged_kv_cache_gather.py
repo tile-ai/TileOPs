@@ -1,4 +1,4 @@
-"""The H200 kernels behind paged_cache_gather calls: selection, tuning and internals."""
+"""The H200 kernels behind paged_kv_cache_gather calls: selection, tuning and internals."""
 
 import pytest
 import torch
