@@ -85,14 +85,21 @@ def _exception(op_name: str, entry: dict, row: dict, case: dict) -> str:
     return reason if when(_call(op_name, entry, row, case).indices) else ""
 
 
-def _pick_workloads(entry: dict) -> list[tuple[dict, str]]:
-    """The entry's first six rows in order, each with its dtype case as JSON."""
-    cases = [
-        (row, json.dumps(case))
-        for row in entry.get("workloads") or []
-        for case in row.get("dtype_cases") or [{}]
-    ]
-    return cases[:6]
+def _pick_workloads(op_name: str, entry: dict) -> list[tuple[dict, str]]:
+    """Up to six calls of the entry, each a row with its dtype case as JSON: the first call of
+    each branch its formula may take, then the remaining calls in order."""
+    first, rest, seen = [], [], set()
+    for row in entry.get("workloads") or []:
+        for case in row.get("dtype_cases") or [{}]:
+            call = _call(op_name, entry, row, case)
+            # A parameter of any other type decides a branch by being given or not.
+            modes = {
+                p: v if isinstance(v, (bool, str)) else v is None for p, v in call.params.items()
+            }
+            branch = repr((call.members, modes))
+            (rest if branch in seen else first).append((row, json.dumps(case)))
+            seen.add(branch)
+    return (first + rest)[:6]
 
 
 def _declared_read_bytes(op) -> int | None:
@@ -207,7 +214,7 @@ def fully_waived(results: list[dict]) -> list[str]:
 
 def audit_one(op_name: str, entry: dict, out_dir: Path) -> list[dict]:
     results = []
-    cases = _pick_workloads(entry)
+    cases = _pick_workloads(op_name, entry)
     if not cases:
         return [{"op": op_name, "verdict": "SKIPPED", "reason": "no workloads"}]
     for row, dtype_str in cases:

@@ -90,7 +90,7 @@ _PATHS = (
     # and store the next group's columns of the same row if its slots were not masked.
     _case([3], 520, _BF16, _FULL, "groups-with-empty-slots", group_size=104),
     # 100 is no multiple of 8: 4-element accesses, 25 on 16 lanes of two, seven slots empty.
-    _case([5], 100, _BF16, _FULL, "vec-4"),
+    _case([5], 100, _BF16 | {"Wb": "bfloat16"}, _FULL, "vec-4", some=("bias", "z")),
     # 10 elements: 2-element accesses, five on 4 lanes of two.
     _case([5], 10, _BF16, _FULL, "vec-2"),
     # 7 elements: 1-element accesses.

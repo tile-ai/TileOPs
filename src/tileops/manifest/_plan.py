@@ -207,7 +207,7 @@ def roofline_plan(
     keys = {"flops", "bytes", "func"}
     if not isinstance(roofline, dict):
         return [f"roofline must be a mapping of {sorted(keys)}"], None
-    errors = [f"roofline: unknown key {k!r}" for k in sorted(set(roofline) - keys)]
+    errors = [f"roofline: unknown key {k!r}" for k in sorted(set(roofline) - keys, key=repr)]
     if ("func" in roofline) == ("flops" in roofline) or (
         "func" in roofline and "bytes" in roofline
     ):

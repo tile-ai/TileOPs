@@ -1597,9 +1597,9 @@ def install(cls: type, entry: dict, adts: dict | None = None) -> bool:
     """
     try:
         planned = entry_plan(cls.__name__, entry, load_adts() if adts is None else adts)
+        plan = _SignaturePlan(planned)
     except SignatureError:
         return False
-    plan = _SignaturePlan(planned)
     sig = plan.sig
     cls._signature = plan
     cls._check_construction = _construction_check(plan)

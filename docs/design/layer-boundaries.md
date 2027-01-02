@@ -17,7 +17,7 @@
 ### Imports
 
 - Kernels do not import ops at run time; benchmarks, workloads, models and integrations reach ops only through the public op interface.
-- The core finds every kernel package through the registry and imports none of them.
+- Only the registry loads a kernel package, the default one included. No other core module imports one.
 - A kernel package released on its own depends on the [public modules](../stability.md#public-modules). The bundled one, released in lockstep with the core, also reads the internal core modules its import lint lists.
 - The validation code calls ops through their public interface and reads the generated signature for the inputs a call writes. It imports no kernel. Running an op needs nothing of it.
 - Code under `src/tileops/` or `targets/` imports no inference engine.
@@ -73,9 +73,7 @@ Benchmarks own the choice of competitors, the ratios and the published report. T
 
 The validation code ships with TileOPs, so every kernel package is held to the same references and tolerances. It owns the cases of an op, the runner that verifies and times an implementation, and the command that validates a package. It depends on neither tests nor benchmarks.
 
-A case is validated when an output was checked, every checked output matches the reference, and the package under validation supplied every kernel the op built.
-
-→ Guide: [kernel-package.md](../kernel-package.md)
+→ Guide and pass criteria: [kernel-package.md § Validate it](../kernel-package.md#validate-it)
 
 ## Workloads layer
 
