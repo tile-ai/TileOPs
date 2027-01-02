@@ -5,6 +5,7 @@ import math
 import torch
 
 from tests.workload_test_base import check
+from tileops.validation.workloads.moe import MoEGroupedGateUpFP8Workload
 from tileops.validation.workloads.numerics import compare_outputs
 from tileops.validation.workloads.workload_base import manifest_call
 
@@ -34,6 +35,13 @@ def contiguous_call(op: str, layout: dict, sizes: list, dtype_case: dict | None 
         align = spec["alignment"]
         dims["P"] = sum(-(-size // align) * align for size in sizes)
     return manifest_call(op, dtype_case, layout=layout, E=len(sizes), sizes=sizes, **dims)
+
+
+def gate_up_workload(layout: dict, sizes: list, **dims) -> MoEGroupedGateUpFP8Workload:
+    dims = {"N": 512, "K": 512, "swiglu_limit": 10.0, "eps": 1e-4, **dims}
+    return MoEGroupedGateUpFP8Workload(
+        contiguous_call("MoEGroupedGateUpFP8FwdOp", layout, sizes, **dims)
+    )
 
 
 def check_manifest_row(op_type, workload_type, row: dict, dtype_case: dict | None = None) -> None:

@@ -171,10 +171,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           fetch-depth: 1
-          # Whole tests/ tree: the policy step existence-checks changed
+          # Both test trees: the policy step existence-checks changed
           # test files before selecting them.
           sparse-checkout: |
             tests
+            targets/nvidia/h200/tests
 
       - name: Determine GPU policy and pytest scope
         id: policy

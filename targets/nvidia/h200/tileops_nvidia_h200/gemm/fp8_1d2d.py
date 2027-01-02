@@ -957,7 +957,7 @@ def _gemm_fp8_block128_wave_kernel(
             The descriptor views ``scale_a`` as one row, so no M has to fill whole rows of it:
             TMA zero-fills the last box past the end. Its boxes are the longest TMA takes.
             """
-            length = rows * k_blocks
+            length = T.cast(rows, "int64") * k_blocks
             row = tma_2d(TMA_DTYPE_FLOAT32, scale_a.data, length, 1, length * 4, scale_a_box, 1)
             if tx == consumer_threads:
                 T.mbarrier_expect_tx(full[slot], block_m * scale_group * 4)

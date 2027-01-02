@@ -12,8 +12,8 @@
 # --deps pypi   the venv sees nothing else, tileops alone is named, and `pip check` must pass, so
 #               the wheels' declared dependencies are what a user would resolve.
 #
-# An example kernel package is then installed beside them and validated from an empty directory,
-# as its author would do it.
+# The validation extra follows, which the packaging cases import, then an example kernel package,
+# validated from an empty directory as its author would do it.
 #
 # A skipped packaging case fails the run: its family would go untested while the run reads
 # green. The work dir holds freeze.txt, env.json and packaging.xml.
@@ -218,6 +218,13 @@ report.write_text(json.dumps(env, indent=2, sort_keys=True) + "\n")
 print(json.dumps(env, indent=2, sort_keys=True))
 PY
 
+if [ "${DEPS}" = "pypi" ]; then
+  echo "=== Install the validation extra ==="
+  "${pip_install[@]}" --find-links "${DIST_DIR}" "${WHEEL}[validation]"
+  # --no-deps: its dependencies would replace the CUDA bindings torch resolved.
+  "${pip_install[@]}" --no-deps -c "${CONSTRAINTS}" cupti-python
+fi
+
 echo "=== pytest -m packaging ==="
 TEST_DIR="${WORK_DIR}/tests-copy"
 rm -rf "${TEST_DIR}"
@@ -249,11 +256,7 @@ echo "=== Validate a kernel package from outside the repository ==="
 EXAMPLE_DIR="${WORK_DIR}/example-package"
 rm -rf "${EXAMPLE_DIR}"
 cp -r "${REPO_ROOT}/tests/example_kernel_package" "${EXAMPLE_DIR}"
-if [ "${DEPS}" = "image" ]; then
-  "${pip_install[@]}" --no-deps "${EXAMPLE_DIR}"
-else
-  "${pip_install[@]}" --find-links "${DIST_DIR}" "${WHEEL}[validation]" "${EXAMPLE_DIR}"
-fi
+"${pip_install[@]}" --no-deps "${EXAMPLE_DIR}"
 mkdir -p "${WORK_DIR}/empty"
 cd "${WORK_DIR}/empty"
 "${VPY}" -m tileops.validation --target acme-cuda --junit-xml="${WORK_DIR}/validation.xml"

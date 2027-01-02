@@ -4,14 +4,10 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import CapturedGraph
-from tests.ops.block_index_prepare_helpers import block_index_workload
+from tests.ops.block_index_prepare_helpers import block_index_workload, check_block_index
 from tests.workload_test_base import check
 from tileops.attention import BlockIndexPrepareFwdOp
 from tileops.validation.workloads.workload_base import with_written_inputs
-
-
-def _check(workload, op, inputs):
-    check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
 @pytest.mark.parametrize(
@@ -32,7 +28,7 @@ def test_block_index_prepare_phases(heads, rotary, keys, positions):
     )
     inputs = workload.gen_inputs()
     inputs[4].copy_(inputs[4].new_tensor(positions))
-    _check(workload, BlockIndexPrepareFwdOp(), inputs)
+    check_block_index(workload, BlockIndexPrepareFwdOp(), inputs)
 
 
 @pytest.mark.smoke
@@ -40,7 +36,7 @@ def test_block_index_prepare_tuned():
     workload = block_index_workload()
     op = BlockIndexPrepareFwdOp()
     op.request_tune()
-    _check(workload, op, workload.gen_inputs())
+    check_block_index(workload, op, workload.gen_inputs())
 
 
 @pytest.mark.parametrize(
@@ -82,4 +78,4 @@ def test_block_index_prepare_rotary_table_dtype(dtype):
     workload = block_index_workload()
     inputs = list(workload.gen_inputs())
     inputs[5] = inputs[5].to(dtype)
-    _check(workload, BlockIndexPrepareFwdOp(), inputs)
+    check_block_index(workload, BlockIndexPrepareFwdOp(), inputs)
