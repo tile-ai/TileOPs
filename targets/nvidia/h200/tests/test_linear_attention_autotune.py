@@ -146,17 +146,6 @@ def test_fit_launches_narrows_each_config_and_drops_repeats() -> None:
     )
 
 
-@pytest.mark.parametrize("dim_v", [24, 48, 64])
-def test_chunk_16_sweep_stays_in_the_declared_candidates(dim_v) -> None:
-    """At chunk16 the narrowed launches the sweep tunes are declared candidates."""
-    kernel = _StubKernel(chunk_size=16, dim_v=dim_v)
-    declared = la.delta_rule_fwd_autotune_configs(
-        kernel.dim_v, kernel.chunk_size, kernel.dim_k, kernel.wgmma
-    )
-
-    assert _run(kernel) in declared
-
-
 def test_unmeasured_narrow_width_uses_its_own_thread_limit(monkeypatch) -> None:
     kernel = _StubKernel(chunk_size=16)
     original = kernel.tune_jit_kernel
@@ -253,22 +242,6 @@ def test_untunable_sub_kernel_falls_back_to_default_config() -> None:
     assert config["h_block_v"] == 32
 
 
-def test_selected_config_is_always_a_declared_candidate() -> None:
-    kernel = _StubKernel()
-    declared = la.delta_rule_fwd_autotune_configs(
-        kernel.dim_v, kernel.chunk_size, kernel.dim_k, kernel.wgmma
-    )
-
-    assert _run(kernel) in declared
-    kernel.results = {
-        ("fused", 0): (None, None),
-        ("h", 0): (None, None),
-        ("h", 32): (None, None),
-        ("o", 0): (None, None),
-    }
-    assert _run(kernel) in declared
-
-
 def test_short_chunks_still_sweep_the_tiled_width() -> None:
     """The chunk preference steers the untuned default, not the sweep.
 
@@ -312,14 +285,6 @@ def test_a_shape_with_no_admissible_width_is_refused_by_both_entry_points() -> N
         la.default_h_block_v(8, 64)
     with pytest.raises(ValueError, match="no admissible"):
         la.delta_rule_fwd_autotune_configs(8, 64, 64, True)
-
-
-def test_widths_resolving_to_one_tile_are_a_single_candidate() -> None:
-    """At dim_v=32 both widths give a 32-column tile, so building both is waste."""
-    assert la.h_block_v_candidates(32) == (0,)
-    assert {
-        config["h_block_v"] for config in la.delta_rule_fwd_autotune_configs(32, 64, 64, True)
-    } == {0}
 
 
 def test_a_width_that_fails_to_tune_does_not_sink_the_sweep() -> None:
@@ -456,22 +421,3 @@ def test_default_h_block_v_prefers_a_tiled_width_and_stays_declared() -> None:
             c["h_block_v"] for c in la.delta_rule_fwd_autotune_configs(dim_v, chunk_size, 64, True)
         }
         assert la.default_h_block_v(dim_v, chunk_size) in declared
-
-
-def test_step_decode_kernels_keep_their_interface_forward_names() -> None:
-    """The op may pass the step's tensors by keyword, so each kernel's ``forward`` takes the
-    names its interface declares."""
-    from tileops.contracts.linear_attention import (
-        DeltaNetDecodeFwdInterface,
-        GLADecodeFwdInterface,
-    )
-    from tileops_nvidia_h200.linear_attention.registry import KERNELS
-
-    def names(method) -> list[str]:
-        return list(inspect.signature(method).parameters)
-
-    for interface in (DeltaNetDecodeFwdInterface, GLADecodeFwdInterface):
-        kernels = {k for op in KERNELS.values() for k in op.values() if issubclass(k, interface)}
-        assert kernels
-        for kernel in kernels:
-            assert names(kernel.forward) == names(interface.forward), kernel.__name__

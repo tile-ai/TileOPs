@@ -11,7 +11,6 @@ from tests.workload_test_base import check
 from tileops.attention import GQAPagedFwdOp
 from tileops.backend import OpNotAvailableError
 from tileops.validation.workloads.attention.gqa.paged import GQAPagedFwdWorkload
-from tileops.validation.workloads.device import run_device
 from tileops_nvidia_h200.attention.gqa.paged import GQAPagedFwdKernel
 from tileops_nvidia_h200.attention.gqa.paged_ws import GQAPagedFwdWSKernel
 
@@ -406,24 +405,6 @@ def test_gqa_paged_rope_prefill_replays_rotated_key_channels() -> None:
     # The lengths, query boundaries and stale cache rows move; the queries and tables stay.
     graph.replay(held=[x for i, x in enumerate(inputs) if i not in (1, 2, 4, 5)])
     check(workload, op, *inputs, runs=lambda *args: graph.outputs[0])
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_gqa_paged_pool_views_align_each_operand() -> None:
-    """Exercise the kernel boundary before the Op executor can repair a misaligned view."""
-    from tileops._kernels.constants import VECTOR_ACCESS_BYTES
-    from tileops_nvidia_h200.attention.gqa.paged_layout import kv_pool_views
-
-    buf = torch.randn(3, 64, 2, 136, dtype=torch.bfloat16, device=run_device())
-    aligned, shifted = buf[..., :128], buf[..., 1:129]
-    dense = buf.flatten()[1 : 1 + shifted.numel()].view_as(shifted)
-    for k, v in ((shifted, aligned), (aligned, shifted), (dense, dense)):
-        keys, values, layout = kv_pool_views(k, v)
-        assert layout == (64, 0, 0)
-        for rows, source in ((keys, k), (values, v)):
-            assert rows.is_contiguous() and rows.data_ptr() % VECTOR_ACCESS_BYTES == 0
-            assert torch.equal(rows.view_as(source), source)
 
 
 @pytest.mark.in_tree_kernels

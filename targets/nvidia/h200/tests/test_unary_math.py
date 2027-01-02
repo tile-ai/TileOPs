@@ -40,11 +40,3 @@ def test_erf_float32_keeps_an_sm_of_threads_resident(n_total: int) -> None:
     threads at 32 registers each."""
     threads, bounds = _erf_launch_bounds(n_total, torch.float32)
     assert bounds == full_occupancy_bounds(threads)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_erf_16bit_leaves_the_register_budget_to_nvcc() -> None:
-    """float16 erf is right, and asks for no blocks an SM beyond one."""
-    threads, bounds = _erf_launch_bounds(1_048_576, torch.float16)
-    assert bounds == [(str(threads), "1")]

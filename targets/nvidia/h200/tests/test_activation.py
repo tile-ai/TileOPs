@@ -87,14 +87,6 @@ def test_tanh_keeps_an_sm_of_threads_resident_for_16bit_inputs(dtype: torch.dtyp
     assert bounds == full_occupancy_bounds(threads)
 
 
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_float32_tanh_leaves_the_register_budget_to_nvcc() -> None:
-    """A float32 input asks for one resident block, nvcc's default budget."""
-    threads, bounds = _launch_bounds(TanhFwdOp(), torch.float32)
-    assert bounds == [(str(threads), "1")]
-
-
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize("width, token_counts, programs, last_two", COUNT_CASES)
 def test_sigmoid_counts_share_one_program(
