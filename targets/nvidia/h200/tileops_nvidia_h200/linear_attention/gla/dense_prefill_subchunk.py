@@ -9,7 +9,8 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
-from tileops.contracts.linear_attention import GLACall, GLAFwdInterface, StateInput, dense_refusal
+from tileops.contracts.linear_attention import GLACall, GLAFwdInterface
+from tileops_nvidia_h200.linear_attention._common import StateInput, gla_dense_refusal
 from tileops_nvidia_h200.linear_attention.gla.chunk_fwd import GLATuningSweep
 from tileops_nvidia_h200.linear_attention.gla.pass_configs import PASS_CONFIGS
 from tileops_nvidia_h200.linear_attention.v_tile import GEMM_MIN_N, min_gemm_n
@@ -306,8 +307,6 @@ def gla_fwd_a_kernel(
                         T.reduce_max(spans, span, dim=0)
 
                 if bj < bi or (bj == bi and span[0] < BF16_SPLIT_EXP2_SPAN):
-                    # Below the diagonal the query block's first row makes both exponents
-                    # nonpositive, so neither factor can overflow.
                     for i, d in T.Parallel(block_c, dim_k):
                         q_gated[i, d] = T.cast(
                             T.cast(q_s[i, d], "float32")
@@ -463,7 +462,7 @@ class GLADensePrefillSubchunkKernel(GLATuningSweep, _GLADensePrefillKernel):
 
     @classmethod
     def refusal(cls, call: GLACall) -> str | None:
-        reason = dense_refusal(call)
+        reason = gla_dense_refusal(call)
         if reason is not None:
             return reason
         if call.seq_len < cls.chunk_size or call.seq_len % cls.chunk_size != 0:

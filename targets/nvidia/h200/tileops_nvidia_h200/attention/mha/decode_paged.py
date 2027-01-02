@@ -16,10 +16,11 @@ import torch
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.attention import (
-    AttentionCall,
-    MHAPagedDecodeFwdInterface,
+from tileops.contracts.attention import AttentionCall, MHAPagedDecodeFwdInterface
+from tileops_nvidia_h200.attention._common import (
     check_head_groups,
+    paged_decode_refusal,
+    tensor_core_dim_refusal,
 )
 from tileops_nvidia_h200.attention.online_softmax import (
     make_online_softmax,
@@ -54,13 +55,11 @@ def paged_decode_supply_prog(
     pool_pages: int,
     extra: dict[int, Callable[[], torch.Tensor]] | None = None,
 ) -> Callable:
-    """The autotuner's inputs for a paged decode program: each request *seqlen_kv* long, its
-    *width* table entries naming pages inside a pool of *pool_pages*.
+    """Supply valid lengths and page tables to the autotuner.
 
-    The int32 inputs are a length and a page table, not data: random values would index
-    outside the cache, so the candidates are fed values the kernel can legally follow. They
-    sit at positions 3 and 4 of the signature; *extra* maps further positions to their
-    makers.
+    Each request has *seqlen_kv* keys and *width* entries in a pool of *pool_pages* pages.
+    The int32 lengths and page tables are arguments 3 and 4; random values would index
+    outside the cache. *extra* maps further argument positions to their makers.
     """
     from tilelang.utils.tensor import get_tensor_supply as _get_tensor_supply
 
@@ -545,7 +544,7 @@ class MHADecodePagedKernel(Kernel, MHAPagedDecodeFwdInterface):
     def refusal(cls, call: AttentionCall) -> str | None:
         """Why *call* is outside the decode region, its page size, or a head dim whose
         narrowest tiles overflow the device's shared memory."""
-        reason = call.paged_decode_refusal or call.tensor_core_dim_refusal
+        reason = paged_decode_refusal(call) or tensor_core_dim_refusal(call)
         if reason is not None:
             return reason
         try:

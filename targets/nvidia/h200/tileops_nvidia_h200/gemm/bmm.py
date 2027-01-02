@@ -39,14 +39,11 @@ __all__ = [
 
 @target_cache(maxsize=64)
 def _bmm_kernel(batch: int, m: int, n: int, k: int, dtype: str = "float16") -> Callable:
-    """Pipelined batched GEMM on a ``(ceildiv(n, block_n), ceildiv(m, block_m), batch)`` grid,
-    accumulating in fp32; ``m`` and ``n`` need not be multiples of the block sizes.
+    """Build pipelined batched GEMM with fp32 accumulation and M/N tail handling.
 
-    Returns:
-        A ``@tilelang.jit`` factory; calling it with ``(block_m, block_n, block_k,
-        num_stages, threads)``, and ``a_strides`` and ``c_strides``, the element strides of
-        ``A`` and ``C`` ending in 1 or empty for contiguous storage, returns the compiled
-        ``prim_func``, which takes ``(a, b, c)``.
+    Grid: ``(ceildiv(n, block_n), ceildiv(m, block_m), batch)``.
+    The factory's ``a_strides`` and ``c_strides`` are element strides ending in 1,
+    or empty for contiguous storage. The compiled program takes ``(a, b, c)``.
     """
     accum_dtype = "float"
 
@@ -153,9 +150,8 @@ def _bmm_kernel(batch: int, m: int, n: int, k: int, dtype: str = "float16") -> C
                     )
                     T.gemm(a_smem, b_smem, c_local, policy=T.GemmWarpPolicy.FullRow)
 
-                # Epilogue: stage fp32 accum through SMEM before GMEM store.
-                # The M/N tail guard breaks coalescing off the wgmma fragment
-                # layout; SMEM->GMEM stores stay coalesced under predication.
+                # Shared staging keeps stores coalesced under the M/N tail guard;
+                # direct stores from the WGMMA fragment do not.
                 T.copy(c_local, c_smem)
                 for i, j in T.Parallel(block_m, block_n):
                     if m_start + i < m and n_start + j < n:
@@ -485,7 +481,6 @@ def _bmm_fp8_persistent_ws_kernel(
                 A_smem_bot = T.alloc_shared((num_stages, half_m, block_k), dtype)
                 B_smem = T.alloc_shared((num_stages, block_n, block_k), dtype)
 
-                # Per-WG half-tile fp32 accumulator and dtype cast staging.
                 C_local_wg0 = T.alloc_fragment((half_m, block_n), accum_dtype)
                 C_local_wg1 = T.alloc_fragment((half_m, block_n), accum_dtype)
                 C_local_cast_wg0 = T.alloc_fragment((half_m, block_n), out_dtype)
@@ -522,7 +517,6 @@ def _bmm_fp8_persistent_ws_kernel(
 
                 tx = T.get_thread_binding()
 
-                # Producer WG: tx < 128
                 if tx < 128:
                     T.dec_max_nreg(24)
 
@@ -536,13 +530,11 @@ def _bmm_fp8_persistent_ws_kernel(
                                 k_start = kk * block_k
                                 slot = gi_prod % num_stages
                                 T.barrier_wait(ab_empty[slot], ((gi_prod // num_stages) & 1) ^ 1)
-                                # Top half of A (rows ms..ms+half_m).
                                 T.tma_copy(
                                     a[bs[0], ms[0] : ms[0] + half_m, k_start : k_start + block_k],
                                     A_smem_top[slot, :, :],
                                     barrier=ab_full[slot],
                                 )
-                                # Bottom half of A (rows ms+half_m..ms+block_m).
                                 T.tma_copy(
                                     a[
                                         bs[0],
@@ -708,7 +700,6 @@ class BMMKernel(Kernel, BMMFwdInterface):
                 "num_stages": 4,
                 "threads": 64,
             }
-        # 64x64x64, stages=2, one warpgroup: the tile the manifest shapes share.
         return {
             "block_m": 64,
             "block_n": 64,
@@ -975,9 +966,6 @@ class _BMMFP8Kernel(GEMMOutputMixin, Kernel, BMMFP8FwdInterface):
     def _sm90_tile_grid(cls, m: int, n: int, k: int, *, whole_tiles: bool) -> list[dict]:
         """The SM90 tile candidates under the shared-memory budget.
 
-        Read by the persistent and the classic program, which tile the same body the
-        same way and differ only in whether a tile may leave a tail.
-
         Args:
             whole_tiles: Whether a tile must divide every extent, which the persistent
                 grid needs because its body carries no epilogue guard.
@@ -1038,19 +1026,14 @@ class _BMMFP8Kernel(GEMMOutputMixin, Kernel, BMMFP8FwdInterface):
 class BMMFP8WSKernel(_BMMFP8Kernel):
     """Three-warpgroup warp-specialized persistent FP8 BMM.
 
-    One producer warpgroup issues the TMA loads two consumer warpgroups run WGMMA over,
-    so it claims the shapes whose whole tiles fill at least one and a half persistent
-    waves; below that the specialization has nothing to hide behind.
+    One producer warpgroup loads tiles for two WGMMA consumer warpgroups.
     """
 
     supported_archs: list[int] = [90]
     preferred_over = frozenset({"bmm_fp8_persistent"})
 
-    # The tiles this kernel builds. The region, the default configuration and the
-    # autotune filter read the same tuples, so widening one cannot leave them
-    # disagreeing about what a tile can be. The region also admits ``block_m`` 256,
-    # which no config picks: a shape that only fills a wave at that width is still
-    # this kernel's, and its config falls back to 128.
+    # Shared by refusal, defaults and autotuning. Refusal also admits block_m=256,
+    # but those calls use a 128-row config.
     block_m_candidates: tuple[int, ...] = (128,)
     block_n_candidates: tuple[int, ...] = (128, 256)
     block_k_candidates: tuple[int, ...] = (64, 128)
@@ -1245,7 +1228,6 @@ class BMMFP8TransposeKernel(Kernel, BMMFP8TransposeFwdInterface):
 
     @property
     def default_config(self) -> dict:
-        # Square staging tile and the lanes that fill it.
         return {"block": 64, "threads": 128}
 
     @property

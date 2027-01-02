@@ -8,8 +8,8 @@ from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
-from tileops.contracts.attention import ATTENTION_DTYPES
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES, nonpositive_scale_refusal
 from tileops_nvidia_h200.attention.online_softmax import (
     finite_max_floor,
     make_add_partial_sums,
@@ -169,8 +169,7 @@ def _gqa_prefill_varlen_ws_kernel(
     item_tiling = GroupTiling(batch, 1)
 
     def packed_request(q_len):
-        """Whether a request of *q_len* queries packs: it needs fewer packed tiles than
-        one-head tiles; a tie keeps one head a tile."""
+        """Pack only when it needs fewer tiles than one-head tiles; ties keep one-head tiles."""
         if not packs:
             return False
         return T.ceildiv(q_len * groups, block_m) < groups * T.ceildiv(q_len, block_m)
@@ -628,8 +627,7 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def rank_requests(CuQ, CuKV, tile_cum, order, lane):
-        """Fill the claim order and its tile prefix sum: a lane ranks each of its requests
-        against every request and sums the tiles placed before it."""
+        """Fill the claim order and its tile prefix sum by ranking every pair of requests."""
         for i in T.unroll(T.ceildiv(batch, 32)):
             request_index = i * 32 + lane
             if request_index < batch:
@@ -2567,8 +2565,8 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
             return f"fuses RoPE only into a head held in one tile, got head dim {call.dim}"
         if call.is_fp8:
             return "does not serve FP8"
-        if call.nonpositive_scale_refusal is not None:
-            return call.nonpositive_scale_refusal
+        if (reason := nonpositive_scale_refusal(call)) is not None:
+            return reason
         if call.empty_kv:
             return "does not serve an empty KV sequence"
         if call.batch > cls._MAX_BATCH:

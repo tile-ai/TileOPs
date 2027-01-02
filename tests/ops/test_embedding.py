@@ -299,7 +299,7 @@ def test_embedding_rejects_float_ids() -> None:
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
 def test_embedding_refuses_max_norm() -> None:
-    """No in-tree kernel renormalizes the table in place; the op refuses before building."""
+    """No default kernel renormalizes the table in place; the op refuses before building."""
     input, weight = _workload([129], 300, 1152, "int64", "float32").gen_inputs()
     before = weight.clone()
     op = EmbeddingFwdOp(max_norm=1.0)

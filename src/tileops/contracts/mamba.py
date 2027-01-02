@@ -1,6 +1,4 @@
-"""The facts of one Mamba-2 call that its in-tree kernels select and build on, and the kernel
-interfaces their implementations inherit.
-"""
+"""Mamba, selective-scan and causal-convolution call specs and kernel interfaces."""
 
 import dataclasses
 from abc import abstractmethod
@@ -197,11 +195,10 @@ class CausalConv1dFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Convolve each sequence along the token axis and advance its dilated history.
 
-        ``s = (call.width - 1) * call.dilation`` is the history span. A sequence's first
-        outputs read preceding tokens from its first ``s`` state columns where
-        ``has_initial_state`` is set, and zeros otherwise; filter taps are spaced by
-        ``call.dilation`` tokens. Every tensor is on ``call.device`` and contiguous but
-        *x*; *conv_state* is written in place, no other input is.
+        ``s = (call.width - 1) * call.dilation`` is the history span. A sequence's first outputs
+        read preceding tokens from its first ``s`` state columns where ``has_initial_state`` is
+        set, and zeros otherwise; filter taps are spaced by ``call.dilation`` tokens. Every
+        tensor is contiguous but *x*; *conv_state* is written in place, no other input is.
 
         Args:
             x: ``(total, call.dim)`` in ``call.dtype``, the sequences packed token-major, its
@@ -243,9 +240,9 @@ class CausalConv1dUpdateFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Convolve each sequence's new tokens with its state, then shift the tokens into it.
 
-        Every tensor is on ``call.device``. The call records the layout of x and conv_state.
-        All other arguments are contiguous. Only *conv_state* is written in place.
-        ``s = (call.width - 1) * call.dilation`` is a state's history.
+        The call records the layout of x and conv_state. All other arguments are contiguous. Only
+        *conv_state* is written in place. ``s = (call.width - 1) * call.dilation`` is a state's
+        history.
 
         Args:
             x: ``(batch, call.dim)`` in ``call.dtype``, one token a sequence; ``(tokens,
@@ -279,9 +276,9 @@ class SSDChunkCouplingFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, C_mat: torch.Tensor, B_mat: torch.Tensor) -> torch.Tensor:
-        """Contract each chunk's C rows with its B rows; nothing is written in place.
+        """Contract each chunk's C rows with its B rows.
 
-        Both tensors are contiguous on ``call.device`` in ``call.dtype``.
+        Both tensors are contiguous in ``call.dtype``.
 
         Args:
             C_mat: ``(batch, seq_len, n_groups, d_state)``.
@@ -304,10 +301,10 @@ class SSDChunkCumsumFwdInterface(KernelInterface):
     def forward(
         self, dt: torch.Tensor, A: torch.Tensor, dt_bias: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Transform dt, then scan ``dt * A`` within each chunk; nothing is written in place.
+        """Transform dt, then scan ``dt * A`` within each chunk.
 
-        Every tensor is ``float32`` on ``call.device``; *dt* and *A* are contiguous, and the
-        op passes *dt_bias* as the caller gave it.
+        Every tensor is ``float32``; *dt* and *A* are contiguous, and the op passes *dt_bias* as
+        the caller gave it.
 
         Args:
             dt: ``(batch, seq_len, n_heads)`` raw step sizes.
@@ -336,9 +333,9 @@ class SSDChunkScanFwdInterface(KernelInterface):
         prev_states: torch.Tensor,
         dt: torch.Tensor,
     ) -> torch.Tensor:
-        """Add each chunk's history contribution to its causal decay; nothing is written in place.
+        """Add each chunk's history contribution to its causal decay.
 
-        Every tensor is contiguous on ``call.device``.
+        Every tensor is contiguous.
 
         Args:
             x: ``(batch, seq_len, n_heads, d_head)`` in ``call.dtype``.
@@ -366,9 +363,9 @@ class SSDChunkStateFwdInterface(KernelInterface):
         dt: torch.Tensor,
         dA_cumsum: torch.Tensor,
     ) -> torch.Tensor:
-        """Accumulate each chunk's decayed outer products; nothing is written in place.
+        """Accumulate each chunk's decayed outer products.
 
-        Every tensor is contiguous on ``call.device``.
+        Every tensor is contiguous.
 
         Args:
             x: ``(batch, seq_len, n_heads, d_head)`` in ``call.dtype``.
@@ -398,8 +395,7 @@ class SSDDecodeFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Advance the state by one token and read the output off it.
 
-        Every tensor is contiguous on ``call.device``. *state* is written in place; no other
-        input is.
+        Every tensor is contiguous. *state* is written in place; no other input is.
 
         Args:
             A: ``float32`` ``(n_heads, d_head, d_state)`` decay parameters, at most zero.
@@ -427,9 +423,9 @@ class SSDStatePassingFwdInterface(KernelInterface):
         dA_chunk_cumsum: torch.Tensor,
         initial_states: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Carry each chunk's state into the next; nothing is written in place.
+        """Carry each chunk's state into the next.
 
-        Every tensor is contiguous on ``call.device``.
+        Every tensor is contiguous.
 
         Args:
             states: ``float32`` ``(batch, num_chunks, n_heads, d_state)``.
@@ -464,7 +460,7 @@ class SelectiveScanFwdInterface(KernelInterface):
         seq_idx: torch.Tensor | None = None,
         initial_states: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Run the recurrence over the sequence axis; nothing is written in place.
+        """Run the recurrence over the sequence axis.
 
         With ``dt = softplus(delta + delta_bias)`` (no softplus without ``call.softplus``)
         and channel ``d`` in group ``g = d // (dim / groups)``::
@@ -473,8 +469,8 @@ class SelectiveScanFwdInterface(KernelInterface):
             y[d, t] = sum_n C_in[g, n, t] * h[t, n] + D_in[d] * u[d, t]
             y[d, t] *= silu(z[d, t])
 
-        ``h`` starts from ``initial_states`` or zeros, and restarts from zeros where
-        ``seq_idx`` changes. Every tensor is contiguous on ``call.device``.
+        ``h`` starts from ``initial_states`` or zeros, and restarts from zeros where ``seq_idx``
+        changes. Every tensor is contiguous.
 
         Args:
             u: ``(batch, call.dim, call.seqlen)`` in ``call.dtype``.

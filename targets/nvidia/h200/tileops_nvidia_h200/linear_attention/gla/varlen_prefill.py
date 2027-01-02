@@ -14,13 +14,9 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.linear_attention import (
-    GLACall,
-    GLAFwdInterface,
-    StateInput,
-    extents_refusal,
-)
+from tileops.contracts.linear_attention import GLACall, GLAFwdInterface
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
+from tileops_nvidia_h200.linear_attention._common import StateInput, gla_refusal
 from tileops_nvidia_h200.linear_attention.chunk_plan import packed_offsets
 from tileops_nvidia_h200.linear_attention.gla.pass_configs import PASS_CONFIGS
 from tileops_nvidia_h200.linear_attention.prefill_common import locate_chunk
@@ -206,11 +202,8 @@ def gla_varlen_state_kernel(
                 else:
                     T.clear(state)
 
-                # The chunks that lie whole inside the sequence are the pipelined walk, and
-                # the body holds no branch, which is what lets the loads for the chunks ahead
-                # issue while this one's product runs. The trip count comes from the offsets
-                # rather than from ``tile_cum``: a shared-memory read cannot stand in a loop
-                # extent.
+                # Pipeline whole chunks without branches so future loads overlap this product.
+                # Use offsets for the trip count: a shared-memory read cannot be a loop extent.
                 whole = (end - start) // CHUNK_TOKENS
                 for i_c in T.serial(whole, annotations=annotations):
                     first = start + i_c * CHUNK_TOKENS
@@ -237,8 +230,6 @@ def gla_varlen_state_kernel(
                     )
                     advance_state(keys, values, gate, last, decayed, state)
 
-                # The sequence's last chunk, where a token past the end reads as a zero key
-                # and value and repeats the last accumulated gate.
                 if start + whole * CHUNK_TOKENS < end:
                     first = start + whole * CHUNK_TOKENS
                     for i_k, i_v in T.Parallel(dim_k_part, dim_v_part):
@@ -512,8 +503,7 @@ class _GLAVarlenPrefillKernel(StateInput, Kernel, GLAFwdInterface):
 
     @classmethod
     def _stage_bytes(cls, dim_k: int, dim_v: int, elem: int) -> int:
-        """Shared memory of one prefetch stage of the walk: a chunk of the block's key and
-        value slices and of its float32 gate slice."""
+        """Shared-memory bytes per walk prefetch stage: key, value and float32 gate chunk slices."""
         k_partitions, v_partitions = cls._partitions(dim_k, dim_v)
         k, v = dim_k // k_partitions, dim_v // v_partitions
         return CHUNK_TOKENS * ((k + v) * elem + k * 4)
@@ -541,8 +531,7 @@ class _GLAVarlenPrefillKernel(StateInput, Kernel, GLAFwdInterface):
 
     @classmethod
     def entry_for(cls, call: GLACall) -> Entry:
-        """Every call is read as packed sequences, so a dense call and a packed one of the
-        same extents share one entry."""
+        """Dense and packed calls with the same extents share one entry, both read as packed."""
         return dataclasses.replace(call, varlen=False), lambda: cls(call)
 
     def __init__(self, call: GLACall) -> None:
@@ -602,7 +591,7 @@ class GLAVarlenPrefillFwdKernel(_GLAVarlenPrefillKernel):
 
         The two are the same work once the rows are read as one packed sequence each.
         """
-        reason = extents_refusal(call)
+        reason = gla_refusal(call)
         if reason is not None:
             return reason
         if not (call.varlen or (call.seq_len > 1 and call.seq_len % CHUNK_TOKENS != 0)):

@@ -50,7 +50,6 @@ def _merge_states_kernel(dim, dtype, cols, run, tail, base2):
             V: T.Tensor((rows, dim), dtype),
             S: T.Tensor((rows,), "float32"),
         ):
-            # A tail-free program covers whole tiles only, so it never reaches past the rows.
             tiles = T.ceildiv(rows, block_rows) if tail else rows // block_rows
             with T.Kernel(tiles, threads=threads) as bx:
                 values = T.alloc_fragment((block_rows, cols), dtype)

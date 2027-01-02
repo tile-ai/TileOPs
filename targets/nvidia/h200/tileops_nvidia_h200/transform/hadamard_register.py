@@ -4,10 +4,7 @@ A thread holds slots of eight contiguous elements, read with one 16-byte load ea
 elements of a slot are the A fragment of a 16 x 16 x 16 MMA whose B operand is the order-16
 Sylvester matrix, so one MMA pair transforms element bits {0, 2, 3, 4} of every slot from the
 16-bit input, exactly, accumulating in float32. Every other bit is a float32 add/subtract
-butterfly between two registers. ``HadamardWarpRowsKernel`` places whole rows of up to 512
-elements in one thread's slots and needs nothing else; ``HadamardExchangeKernel`` moves a row
-through shared memory once to reach the bits no thread held; ``HadamardBaseExchangeKernel``
-does the same for a row of base_order segments and adds the base product in each thread.
+butterfly between two registers.
 """
 
 import functools
@@ -337,7 +334,6 @@ class HadamardWarpRowsKernel(_WordRowsKernel):
 
     @property
     def default_config(self) -> dict[str, Any]:
-        # Eight slots a thread where a row fits them, and a grid of every block up to 64 an SM.
         return {"slots": max(8, self.n // 32), "ctas_per_sm": 64}
 
 

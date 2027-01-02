@@ -145,7 +145,7 @@ def _ops_verified(
 
 
 def _kernel_count() -> int | None:
-    """Kernel classes the ops of the manifest dispatch to, or None when they will not import."""
+    """Kernel classes the default package lists for the public ops, or None on a failed import."""
     try:
         import tileops
 

@@ -783,10 +783,9 @@ class FusedAddLayerNormHeldKernel(_HeldLayerNormKernel, FusedAddLayerNormFwdInte
 
 
 class LayerNormHeldKernel(_HeldLayerNormKernel, LayerNormFwdInterface):
-    """LayerNorm forward kernel holding a row, or its share of one, in registers.
+    """LayerNorm forward holding rows or row shares in registers.
 
-    See `_HeldLayerNormKernel`. Serves the rows that fit: the fragment kernel serves rows
-    that queue on every SM past a thread's registers.
+    Serves calls accepted by `_HeldLayerNormKernel`.
     """
 
     _fused = False

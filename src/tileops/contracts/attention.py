@@ -1,12 +1,8 @@
-"""The attention call specs and kernel interfaces.
-
-``AttentionCall``'s properties are the region predicates more than one kernel class
-reads. See docs/design/ops-design.md § Kernel selection.
-"""
+"""The attention call specs and kernel interfaces."""
 
 import dataclasses
 from abc import abstractmethod
-from typing import Any, ClassVar
+from typing import ClassVar
 
 import torch
 
@@ -14,7 +10,6 @@ from tileops._kernels.call_spec import CallSpec
 from tileops._kernels.kernel_base import KernelInterface
 
 __all__ = [
-    "ATTENTION_DTYPES",
     "AttentionCall",
     "BlockIndexPrepareCall",
     "BlockIndexPrepareFwdInterface",
@@ -59,26 +54,12 @@ __all__ = [
     "SparseMLADecodeFwdInterface",
     "TopKSelectCall",
     "TopKSelectFwdInterface",
-    "check_head_groups",
 ]
-
-ATTENTION_DTYPES = (torch.float16, torch.bfloat16)
-
-
-def check_head_groups(heads: int, heads_kv: int) -> None:
-    """Raise ``ValueError`` unless *heads* is a positive multiple of *heads_kv*."""
-    if heads_kv <= 0 or heads % heads_kv != 0:
-        raise ValueError(f"heads ({heads}) must be a positive multiple of heads_kv ({heads_kv})")
 
 
 @dataclasses.dataclass(frozen=True)
 class AttentionCall(CallSpec):
-    """What one attention call is, as the op knows it.
-
-    Assembled in ``forward`` from op state plus what only the call knows: the
-    element type, whether packed ranges are provably uniform, whether the inputs are
-    FP8. Mutable device metadata is read by kernels, never by this spec.
-    """
+    """One attention call. Metadata held in device tensors is not part of it; kernels read that."""
 
     dtype: torch.dtype | None = None
     batch: int = 0
@@ -112,110 +93,14 @@ class AttentionCall(CallSpec):
     return_lse: bool = False
 
     @property
-    def rope_args(self) -> dict[str, Any]:
-        """The fused-RoPE construction arguments the contiguous kernels take."""
-        return {
-            "fuse_rope": self.fuse_rope,
-            "max_position": self.max_position if self.max_position is not None else 1,
-            "rotary_dim": self.rotary_dim if self.rotary_dim is not None else 0,
-            "rope_layout": self.rope_layout,
-        }
-
-    @property
-    def contiguous_args(self) -> dict[str, Any]:
-        """The construction arguments every contiguous kernel takes, its device included."""
-        return {
-            "batch": self.batch,
-            "heads": self.heads,
-            "heads_kv": self.heads_kv,
-            "dim": self.dim,
-            "dtype": self.dtype,
-            "sm_scale": self.sm_scale,
-            "softcap": self.softcap,
-            "has_sinks": self.has_sinks,
-            "device_index": self.device_index,
-        }
-
-    @property
-    def paged_args(self) -> dict[str, Any]:
-        """The construction arguments every paged GQA kernel takes, its device excluded."""
-        return {
-            "batch": self.batch,
-            "heads": self.heads,
-            "heads_kv": self.heads_kv,
-            "dim": self.dim,
-            "page_size": self.page_size,
-            "max_pages_per_req": self.max_pages_per_req,
-            "is_causal": self.is_causal,
-            "dtype": self.dtype,
-            "query_dtype": self.query_dtype or self.dtype,
-            "per_request_kv_scale": self.per_request_kv_scale,
-            "sm_scale": self.sm_scale,
-            "softcap": self.softcap,
-        }
-
-    @property
     def whole_head_groups(self) -> bool:
-        """Whether every KV head serves the same positive number of query heads."""
+        """Whether ``heads_kv`` is positive and divides ``heads``."""
         return self.heads_kv > 0 and self.heads % self.heads_kv == 0
 
     @property
     def uses_sliding_window(self) -> bool:
         """Whether either window bound is set, which restricts what may serve the call."""
         return self.window_size_left != -1 or self.window_size_right != -1
-
-    @property
-    def dense_decode_region(self) -> bool:
-        """The contiguous decode region: one query position, no window, not FP8."""
-        return not self.is_fp8 and self.max_seqlen_q == 1 and not self.uses_sliding_window
-
-    def batch1_decode(self, dtypes: tuple[torch.dtype, ...], dims: tuple[int, ...]) -> bool:
-        """Whether this is a batch-1 call in one of *dtypes* at one of *dims*, unsoftcapped,
-        with up to 64 query heads a KV head: the batch-1 kernels' shape at their dtypes and
-        head dimensions.
-        """
-        if not (
-            self.batch == 1 and self.dtype in dtypes and self.dim in dims and self.softcap == 0.0
-        ):
-            return False
-        return self.whole_head_groups and 1 <= self.heads // self.heads_kv <= 64
-
-    @property
-    def paged_decode_refusal(self) -> str | None:
-        """Why the paged-decode kernels cannot serve this call, or ``None`` when they can.
-
-        They serve one query length shared by every request against a 16-bit cache of
-        the query's dtype, with no window, RoPE or FP8.
-        """
-        if self.max_seqlen_q < 1 or not self.is_uniform:
-            return "requires the same query length for every request"
-        if self.dtype not in ATTENTION_DTYPES:
-            return "requires float16 or bfloat16 Q"
-        if self.cache_dtype != self.dtype:
-            return "requires Q and KV to share a dtype"
-        if self.is_fp8:
-            return "does not serve FP8"
-        if self.uses_sliding_window:
-            return "does not serve sliding windows"
-        if self.has_sinks:
-            return "does not serve attention sinks"
-        if self.fuse_rope:
-            return "does not serve RoPE"
-        return None
-
-    @property
-    def tensor_core_dim_refusal(self) -> str | None:
-        """The contiguous prefill and windowed kernels step the head dimension by one MMA
-        k-slice.
-        """
-        return None if self.dim % 16 == 0 else "requires head dimension a multiple of 16"
-
-    @property
-    def nonpositive_scale_refusal(self) -> str | None:
-        """Why a kernel that needs a positive score scale cannot serve this call, or ``None``."""
-        if self.sm_scale is not None and self.sm_scale <= 0.0:
-            return f"requires a positive sm_scale, got {self.sm_scale}"
-        return None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -233,11 +118,10 @@ class MLADecodeCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class MLAPagedCall(CallSpec):
-    """One paged Multi-Head Latent Attention (MLA) decode call, as the op knows it.
+    """One paged Multi-Head Latent Attention (MLA) decode call.
 
-    The batch, the page pool and the block table's width are absent: a serving step changes
-    them, so the kernel reads them from the tensors it is handed and one build serves every
-    step of one model.
+    The batch, the page pool and the block table's width are read from the tensors, so one build
+    serves every serving step.
     """
 
     s_q: int = 0
@@ -329,10 +213,9 @@ class NSACall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class MLAVarlenCall(CallSpec):
-    """What one packed-varlen MLA prefill call is, as the op knows it.
+    """One packed-varlen MLA prefill call.
 
-    Packed totals are absent: the kernel reads them from the tensors it is
-    handed, so one built kernel serves every packing of these head shapes.
+    The packed totals are read from the tensors, so one build serves every packing.
     """
 
     batch: int = 0
@@ -347,12 +230,11 @@ class MLAVarlenCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class MLABwdCall(CallSpec):
-    """What one MLA prefill backward call is, as the op knows it.
+    """One MLA prefill backward call.
 
-    The latent is decompressed: every head has its own ``dim_qk``-wide query and key and its
-    own ``dim_v``-wide value. ``seqlen_q`` and ``seqlen_kv`` are the lengths of a fixed-length
-    call; a packed-varlen call leaves them ``0``, and the kernel reads the packing from the
-    tensors it is handed, so one built kernel serves every packing of these head shapes.
+    The latent is decompressed: every head has its own ``dim_qk``-wide query and key and its own
+    ``dim_v``-wide value. ``seqlen_q`` and ``seqlen_kv`` are the lengths of a fixed-length call;
+    a packed-varlen call leaves them ``0``, and the kernel reads the packing from the tensors.
     """
 
     batch: int = 0
@@ -383,11 +265,11 @@ class GQADenseFwdInterface(KernelInterface):
         rope_cos: torch.Tensor | None = None,
         rope_sin: torch.Tensor | None = None,
         sinks: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """Attend each query row to the keys the call's mask and window admit.
 
-        Every tensor is contiguous on ``call.device``, and nothing is written in place.
-        Q, K and V are in ``call.dtype``, or ``float8_e4m3fn`` when ``call.is_fp8``.
+        Every tensor is contiguous. Q, K and V are in ``call.dtype``, or ``float8_e4m3fn`` when
+        ``call.is_fp8``.
 
         Args:
             q: ``(batch, max_seqlen_q, heads, dim)``.
@@ -429,9 +311,10 @@ class GQAVarlenFwdInterface(KernelInterface):
         rope_sin: torch.Tensor | None = None,
         sinks: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Attend each request's queries to its own keys; nothing is written in place.
+        """Attend each request's queries to its own keys.
 
-        Every tensor is contiguous on ``call.device``; Q, K and V are in ``call.dtype``.
+        Every tensor is contiguous; Q, K and V are in ``call.dtype``, or ``float8_e4m3fn`` when
+        ``call.is_fp8``.
 
         Args:
             q: ``(total_q, heads, dim)``, requests back to back.
@@ -439,10 +322,11 @@ class GQAVarlenFwdInterface(KernelInterface):
             v: ``(total_kv, heads_kv, dim)``.
             cu_seqlens_q: ``int32`` ``(batch + 1,)`` request boundaries in ``q``.
             cu_seqlens_kv: ``int32`` ``(batch + 1,)`` request boundaries in ``k`` and ``v``.
-            q_scale: FP8 scale, passed exactly when ``call.is_fp8``; so are the other two.
+            q_scale: ``float32`` ``(batch, heads_kv)``, passed exactly when ``call.is_fp8``.
             k_scale: The same, for ``k``.
             v_scale: The same, for ``v``.
-            rope_cos: RoPE table, passed exactly when ``call.fuse_rope``.
+            rope_cos: ``(max_position, rotary_dim / 2)`` in ``call.dtype``, passed exactly when
+                ``call.fuse_rope``.
             rope_sin: The same, passed exactly when ``rope_cos`` is.
             sinks: Optional float32 ``(heads,)`` logits adding denominator-only mass.
 
@@ -474,8 +358,8 @@ class GQAPagedFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Attend each request's queries, aligned to the end of its cache.
 
-        All tensors are read-only and on ``call.device``. The query and both cache
-        tensors retain the caller's layout. All other inputs are contiguous.
+        All tensors are read-only. The query and both cache tensors retain the caller's layout.
+        All other inputs are contiguous.
 
         Args:
             q: ``(total_q, heads, dim)`` in ``call.query_dtype``, requests back to back.
@@ -521,7 +405,7 @@ class MHAPagedDecodeFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Attend each request's queries, aligned to the end of its cache.
 
-        Every tensor is contiguous on ``call.device``, and nothing is written in place.
+        Every tensor keeps the caller's layout; a kernel may require it to be contiguous.
 
         Args:
             q: ``(batch, max_seqlen_q, heads, dim)`` in ``call.dtype``.
@@ -553,9 +437,9 @@ class GQAPreprocessBwdInterface(KernelInterface):
         """Return ``delta = rowsum(o * do) * sm_scale``, the base-2 ``lse`` and a zeroed
         ``dq`` accumulator.
 
-        *o* and *do* are ``(batch, max_seqlen_q, heads, dim)``, contiguous in ``call.dtype`` on
-        ``call.device``; nothing is written in place. ``sm_scale`` is ``call.sm_scale``, or
-        ``dim ** -0.5`` when it is ``None``.
+        *o* and *do* are ``(batch, max_seqlen_q, heads, dim)`` in ``call.dtype``; *do* is
+        contiguous and *o* keeps the caller's layout, which a kernel may require to be so.
+        ``sm_scale`` is ``call.sm_scale``, or ``dim ** -0.5`` when it is ``None``.
 
         Args:
             o: The forward output.
@@ -580,8 +464,7 @@ class GQABwdInterface(KernelInterface):
     """Grouped-Query Attention (GQA) backward from the saved log-sum-exp."""
 
     request = AttentionCall
-    # The implementation adds dQ into a zeroed accumulator of its own, so the op passes
-    # ``dq_accum=None``.
+    # The implementation accumulates dQ itself, so the op passes ``dq_accum=None``.
     owns_dq_accum: ClassVar[bool] = False
     # The implementation launches as a programmatic dependent of the preprocess and waits
     # for it on the device before reading ``delta``.
@@ -600,7 +483,7 @@ class GQABwdInterface(KernelInterface):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return the gradients of *q*, *k* and *v*; ``dq_accum`` is written in place.
 
-        Every tensor is on ``call.device``, and ``do`` is contiguous.
+        ``do`` is contiguous.
 
         Args:
             q: ``(batch, max_seqlen_q, heads, dim)`` in ``call.dtype``.
@@ -632,7 +515,7 @@ class MLAPagedFwdInterface(KernelInterface):
         cache_seqlens: torch.Tensor,
         kv_scale: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Attend each request's query rows to its cache; nothing is written in place.
+        """Attend each request's query rows to its cache.
 
         Row ``s * call.heads + h`` of request ``b`` is query token ``s`` of head ``h``,
         at position ``cache_seqlens[b] - call.s_q + s``. Its keys are the request's first
@@ -668,9 +551,10 @@ class MLADecodeFwdInterface(KernelInterface):
     def forward(
         self, q: torch.Tensor, q_pe: torch.Tensor, k: torch.Tensor, k_pe: torch.Tensor
     ) -> torch.Tensor:
-        """Attend each query head to the cache; nothing is written in place.
+        """Attend each query head to the cache.
 
-        Every tensor is contiguous in ``call.dtype`` on ``call.device``.
+        Every tensor is in ``call.dtype`` and keeps the caller's layout; a kernel may require it
+        to be contiguous.
 
         Args:
             q: ``(batch, heads, dim)``.
@@ -704,8 +588,7 @@ class MLAVarlenFwdInterface(KernelInterface):
         same tokens, so ``cu_seqlens`` describes both and the causal mask sits
         on the diagonal.
 
-        Every tensor is contiguous on ``call.device``, and nothing is written in
-        place.
+        Every tensor is contiguous.
 
         Args:
             q: ``(total_tokens, heads, dim_nope + dim_pe)``.
@@ -736,14 +619,14 @@ class MLADenseBwdInterface(KernelInterface):
         do: torch.Tensor,
         lse: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return the gradients of *q*, *k* and *v*; nothing is written in place.
+        """Return the gradients of *q*, *k* and *v*.
 
         Query ``i`` sits at key position ``i + seqlen_kv - seqlen_q``; with
         ``call.is_causal`` it sees the keys at or before that position, otherwise every key.
         A query that sees no key has ``lse`` ``-inf`` and a zero gradient. The scores are
         scaled by ``call.sm_scale``, or ``dim_qk ** -0.5`` when it is ``None``.
 
-        Every tensor is contiguous on ``call.device``; all but *lse* are in ``call.dtype``.
+        Every tensor is contiguous; all but *lse* are in ``call.dtype``.
 
         Args:
             q: ``(batch, seqlen_q, heads, dim_qk)``.
@@ -776,7 +659,7 @@ class MLAVarlenBwdInterface(KernelInterface):
         cu_seqlens_q: torch.Tensor,
         cu_seqlens_kv: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return the gradients of *q*, *k* and *v*; nothing is written in place.
+        """Return the gradients of *q*, *k* and *v*.
 
         Each request attends only to its own keys. Its query ``i`` sits at key position
         ``i + kv_len - q_len``; with ``call.is_causal`` it sees the keys at or before that
@@ -784,8 +667,7 @@ class MLAVarlenBwdInterface(KernelInterface):
         ``-inf`` and a zero gradient, and a key that no query sees has a zero gradient. The
         scores are scaled by ``call.sm_scale``, or ``dim_qk ** -0.5`` when it is ``None``.
 
-        Every tensor is contiguous on ``call.device``; *q*, *k*, *v*, *o* and *do* are in
-        ``call.dtype``.
+        Every tensor is contiguous; *q*, *k*, *v*, *o* and *do* are in ``call.dtype``.
 
         Args:
             q: ``(total_q, heads, dim_qk)``, requests back to back.
@@ -816,9 +698,10 @@ class SparseMLADecodeFwdInterface(KernelInterface):
         indices: torch.Tensor,
         attn_sink: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Attend each query row to its selected rows; nothing is written in place.
+        """Attend each query row to its selected rows.
 
-        Every tensor is contiguous on ``call.device``; *q* and *kv* are in ``call.dtype``.
+        Every tensor keeps the caller's layout; a kernel may require it to be contiguous. *q* and
+        *kv* are in ``call.dtype``.
 
         Args:
             q: ``(batch, seq_len, heads, dim + tail_dim)``.
@@ -849,9 +732,9 @@ class DSAPagedFwdInterface(KernelInterface):
         indices: torch.Tensor,
         attn_sink: torch.Tensor | None = None,
     ) -> "tuple[torch.Tensor, torch.Tensor]":
-        """Attend each query row to its selected positions; nothing is written in place.
+        """Attend each query row to its selected positions.
 
-        Every tensor is contiguous on ``call.device``.
+        Every tensor is contiguous but *attn_sink*, which keeps the caller's layout.
 
         Args:
             q: ``bfloat16`` ``(batch, seq_len, heads, dim + dim_tail)``.
@@ -883,9 +766,9 @@ class NSATopKFwdInterface(KernelInterface):
         chunk_offsets: torch.Tensor,
         token_indices: torch.Tensor,
     ) -> torch.Tensor:
-        """Pick the blocks each token attends to; nothing is written in place.
+        """Pick the blocks each token attends to.
 
-        Every tensor is on ``call.device``; integer inputs are ``int32``.
+        Integer inputs are ``int32``.
 
         Args:
             q: ``(c_seq_len, heads, dim)`` in ``call.dtype``.
@@ -916,9 +799,9 @@ class NSAFwdInterface(KernelInterface):
         token_indices: torch.Tensor,
         offsets_k: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Attend each token to its selected blocks; nothing is written in place.
+        """Attend each token to its selected blocks.
 
-        Every tensor is contiguous on ``call.device``; integer inputs are ``int32``.
+        Every tensor is contiguous; integer inputs are ``int32``.
 
         Args:
             q: ``(c_seq_len, heads, dim)`` in ``call.dtype``.
@@ -951,9 +834,9 @@ class NSACompressedFwdInterface(KernelInterface):
         chunk_offsets: torch.Tensor,
         token_indices: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Attend each token to the closed chunks before it; nothing is written in place.
+        """Attend each token to the closed chunks before it.
 
-        Every tensor is on ``call.device``; integer inputs are ``int32``.
+        Integer inputs are ``int32``.
 
         Args:
             q: ``(c_seq_len, heads, dim)`` in ``call.dtype``.
@@ -988,7 +871,7 @@ class MergeAttentionStatesFwdInterface(KernelInterface):
     def forward(
         self, v_a: torch.Tensor, s_a: torch.Tensor, v_b: torch.Tensor, s_b: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Merge tensors on call.device, without modifying inputs.
+        """Merge the two partial results.
 
         Args:
             v_a: First normalized values [tokens, heads, dim], call.dtype.
@@ -1006,7 +889,7 @@ class MergeAttentionStatesFwdInterface(KernelInterface):
 class PagedKVCacheWriteCall(CallSpec):
     """The cache geometry and dtypes of one write.
 
-    The token count is a dynamic extent of the tensors, so one build serves every decode step.
+    One build serves every token count.
     """
 
     heads_kv: int = 0
@@ -1057,8 +940,8 @@ class PagedKVCacheWriteFwdInterface(KernelInterface):
         place and nothing else is: a row no token names keeps whatever it held.
 
         Args:
-            k: ``(tokens, call.heads_kv, call.dim)`` in ``call.dtype`` on ``call.device``,
-                of any layout. The row count is dynamic; a call of no tokens writes nothing.
+            k: ``(tokens, call.heads_kv, call.dim)`` in ``call.dtype``, of any layout. The row
+                count is dynamic; a call of no tokens writes nothing.
             v: The same rows of values.
             k_pages: ``(call.num_pages, call.page_size, call.heads_kv, call.dim)`` in
                 ``call.cache_dtype``, contiguous, written in place. Of the tokens with a
@@ -1079,7 +962,7 @@ class PagedKVCacheWriteFwdInterface(KernelInterface):
 class MLAKVCacheWriteCall(CallSpec):
     """The latent cache geometry, dtypes and RoPE form of one write.
 
-    The token count is a dynamic extent of the tensors, so one build serves every decode step.
+    One build serves every token count.
     """
 
     latent_dim: int = 0
@@ -1133,8 +1016,8 @@ class MLAKVCacheWriteFwdInterface(KernelInterface):
         Every row the call names is written in place and nothing else is.
 
         Args:
-            kv_c: ``(tokens, call.latent_dim)`` in ``call.dtype`` on ``call.device``,
-                contiguous. The row count is dynamic; a call of no tokens writes nothing.
+            kv_c: ``(tokens, call.latent_dim)`` in ``call.dtype``, contiguous. The row count is
+                dynamic; a call of no tokens writes nothing.
             k_pe: ``(tokens, call.rope_dim)`` in ``call.dtype``, contiguous, never modified.
             kv_cache: ``(call.num_pages, call.page_size, call.row_width)`` in
                 ``call.cache_dtype``, contiguous, written in place. A named row holds
@@ -1187,12 +1070,11 @@ class ReLUIndexScoresFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Return fresh FP32 [B, S, N] scores; inputs are read-only and contiguous.
 
-        All tensors are on call.device. q is BF16 [B, S, H, D], k BF16 [B, N, D],
-        starts/ends int32 [B, S]. For each key inside [starts[b,s], ends[b,s]),
-        sum relu(dot(q[b,s,h], k[b,n])) over h, each term times head_weights[b,s,h],
-        FP32 [B, S, H], exactly when call.weighted. Every other slot is -inf, including
-        all slots of an empty or inverted window. B/S/H/D/N are respectively the
-        call's batch/queries/heads/dim/keys. No input is mutated or aliased.
+        q is BF16 [B, S, H, D], k BF16 [B, N, D], starts/ends int32 [B, S]. For each key inside
+        [starts[b,s], ends[b,s]), sum relu(dot(q[b,s,h], k[b,n])) over h, each term times
+        head_weights[b,s,h], FP32 [B, S, H], exactly when call.weighted. Every other slot is
+        -inf, including all slots of an empty or inverted window. B/S/H/D/N are respectively the
+        call's batch/queries/heads/dim/keys.
         """
 
 
@@ -1225,16 +1107,14 @@ class FP8LightningIndexerFwdInterface(KernelInterface):
         CuSeqLenKS: torch.Tensor,
         CuSeqLenKE: torch.Tensor,
     ) -> torch.Tensor:
-        """Score each key inside its query's window; nothing is written in place.
+        """Score each key inside its query's window.
 
         The logit of query ``s`` and key ``t`` of group ``g`` sums ``Weights[s, h]`` times
         ``relu((IndexQ[s, h] . IndexK[t, g]) * IndexKScale[t, g])`` over the heads of group
-        ``g``. Where ``call.clean_logits``, a key outside ``[CuSeqLenKS[s], CuSeqLenKE[s])``
-        is set to negative infinity; otherwise its slot holds whatever the scan left.
-        Nothing is written in place, and the output aliases no input.
+        ``g``. Where ``call.clean_logits``, a key outside ``[CuSeqLenKS[s], CuSeqLenKE[s])`` is
+        set to negative infinity; otherwise its slot holds whatever the scan left.
 
-        Every tensor is on ``call.device``, contiguous and row-major in the axis order
-        given.
+        Every tensor is contiguous and row-major in the axis order given.
 
         Args:
             IndexQ: ``float8_e4m3fn``
@@ -1279,7 +1159,7 @@ class FP8LightningIndexQueryFwdInterface(KernelInterface):
         sin: torch.Tensor,
         seqlen_offsets: int | torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize each head row of *q*; nothing is written in place.
+        """Quantize each head row of *q*.
 
         Token ``s`` reads table row ``s + seqlen_offsets``. A head row rotates its trailing
         ``2 * call.rotary_half`` columns by adjacent pairs, takes the Hadamard transform scaled
@@ -1332,7 +1212,7 @@ class PagedKVCacheGatherFwdInterface(KernelInterface):
         seq_starts: torch.Tensor | None = None,
         scale: torch.Tensor | None = None,
     ) -> None:
-        """Gather on call.device; all tensors are contiguous.
+        """Gather each request's rows into *dst*; every tensor is contiguous.
 
         Args:
             dst: Write-only [total_tokens, *row_shape] in call.out_dtype; returns no tensor.
@@ -1381,7 +1261,8 @@ class GatedPoolCompressFwdInterface(KernelInterface):
         window also takes the first ``call.dim`` channels of the previous window's
         positions, its own giving the last ``call.dim``. Positions before ``start_pos[i]``
         come from the ring of slot ``state_slots[i]``, row ``p % (c * ratio)``; the call
-        writes the rows of the request's last ``c * ratio`` positions.
+        writes the rows of the request's last ``c * ratio`` positions. ``c`` is 2 with
+        ``call.overlap`` and 1 without.
 
         Args:
             kv: ``(T_q, c * call.dim)`` in ``call.dtype``, its channels contiguous and its
@@ -1432,40 +1313,36 @@ class TopKSelectFwdInterface(KernelInterface):
         offset: int | torch.Tensor = 0,
         tail: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Select each row's top ``call.topk`` keys; nothing is written in place.
+        """Select each row's top ``call.topk`` keys.
 
         Row ``(b, s, g)`` selects from ``index_score[b, s, starts[b, s]:ends[b, s], g]``. The
-        positions come back in no particular order along the ``topk`` axis, and a window
-        holding fewer than ``call.topk`` positions fills the rest with ``call.fill_value``,
+        positions come back in no particular order along the ``topk`` axis, and a window holding
+        fewer than ``call.topk`` positions fills the rest with ``call.fill_value``,
         ``call.seq_len_kv`` when that is ``None``. Each selected position comes back plus
-        ``offset``, a filled slot does not. ``call.topk`` may exceed ``call.seq_len_kv``.
-        A ``call.pool_size`` above 1 replaces selected key ``p`` by the adjacent positions
+        ``offset``, a filled slot does not. ``call.topk`` may exceed ``call.seq_len_kv``. A
+        ``call.pool_size`` above 1 replaces selected key ``p`` by the adjacent positions
         ``p * call.pool_size + c``, plus ``offset``, for ``c`` from 0 to ``call.pool_size - 1``,
         and a filled slot by as many fills, ``call.seq_len_kv * call.pool_size`` by default.
-        Nothing is written in place, and the output aliases no input.
 
         Args:
-            index_score: The scores,
-                ``(call.batch, call.seq_len, call.seq_len_kv, call.kv_group)`` in
-                ``call.dtype`` on ``call.device``, contiguous in that axis order.
-            starts: The first key of each window, ``int32``
-                ``(call.batch, call.seq_len)`` on ``call.device``, contiguous.
+            index_score: The scores, ``(call.batch, call.seq_len, call.seq_len_kv,
+                call.kv_group)`` in ``call.dtype``, contiguous in that axis order.
+            starts: The first key of each window, ``int32`` ``(call.batch, call.seq_len)``,
+                contiguous.
             ends: One past the last key of each window, in the same shape, dtype, device
                 and layout.
-            offset: Added to each selected position: an ``int``, or, when
-                ``call.offset_tensor``, an ``int32`` ``(call.batch,)`` tensor on
-                ``call.device`` holding each batch row's.
-            tail: When ``call.tail_len`` is above 0, contiguous int32 on ``call.device``
-                holding ``call.tail_len`` entries for each ``(call.batch, call.seq_len)`` row.
-                Appended unchanged after each group's selected keys, without ranking or offset.
-                With ``call.tail_align`` it is written instead from
-                ``min(roundup(n * call.pool_size, call.tail_align), call.topk * call.pool_size)``
-                for a group's ``n`` selected keys, the entries from there moved past it.
+            offset: Added to each selected position: an ``int``, or, when ``call.offset_tensor``,
+                an ``int32`` ``(call.batch,)`` tensor holding each batch row's.
+            tail: When ``call.tail_len`` is above 0, contiguous int32 holding ``call.tail_len``
+                entries for each ``(call.batch, call.seq_len)`` row. Appended unchanged after
+                each group's selected keys, without ranking or offset. With ``call.tail_align``
+                it is written instead from ``min(roundup(n * call.pool_size, call.tail_align),
+                call.topk * call.pool_size)`` for a group's ``n`` selected keys, the entries from
+                there moved past it.
 
         Returns:
-            A new contiguous ``(call.batch, call.seq_len, call.kv_group,
-            call.topk * call.pool_size + call.tail_len)`` tensor in ``call.out_dtype`` on
-            ``call.device``.
+            A new contiguous ``(call.batch, call.seq_len, call.kv_group, call.topk *
+            call.pool_size + call.tail_len)`` tensor in ``call.out_dtype``.
         """
 
 
@@ -1498,8 +1375,22 @@ class BlockIndexPrepareFwdInterface(KernelInterface):
         raw_ring: torch.Tensor,
         block_keys: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """All inputs are contiguous on call.device. BF16 q [B,H,D], raw_key [B,D],
-        weights [D], raw_ring [B,C,D], block_keys [B,N,D]; int64 positions [B] and
-        cos_sin [P,R] in call.table_dtype. Mutate only raw_ring and block_keys. Return BF16 q [B,H,D]
-        and int32 starts, ends, tail, each [B,1], with the public op's rounding contract.
+        """Append *raw_key* to the ring and the block keys, and prepare the query.
+
+        Every tensor is contiguous, bfloat16 where no dtype is given; only *raw_ring* and
+        *block_keys* are written in place. ``H``, ``D``, ``C`` are ``call.heads``, ``call.dim``,
+        ``call.ratio``.
+
+        Args:
+            q: ``[B, H, D]``.
+            raw_key: ``[B, D]``.
+            q_weight: ``[D]``.
+            k_weight: ``[D]``.
+            positions: int64 ``[B]``.
+            cos_sin: ``[P, call.rotary_dim]`` in ``call.table_dtype``, cosines then sines.
+            raw_ring: ``[B, C, D]``.
+            block_keys: ``[B, N, D]``.
+
+        Returns:
+            New ``[B, H, D]`` query, and int32 starts, ends and tail, each ``[B, 1]``.
         """

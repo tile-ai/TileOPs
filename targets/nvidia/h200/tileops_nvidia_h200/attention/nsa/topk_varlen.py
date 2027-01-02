@@ -424,7 +424,6 @@ def _nsa_topk_varlen_pool_kernel(
                     pool_scores_s[p] = -T.infinity(accum_dtype)
                     pool_indices_s[p] = 0
 
-                # step1: LSE calculation
                 for i_loop in T.Pipelined(T.ceildiv(nc, bc), num_stages=3):
                     curr_bc = T.min(bc, nc - i_loop * bc)
                     T.copy(
@@ -470,7 +469,6 @@ def _nsa_topk_varlen_pool_kernel(
                     else:
                         b_lse[i] = scores_max[i] + T.log2(logsum[i]) / LOG2E
 
-                # step2: Importance Scores alignment and streaming Top-K
                 T.sync_threads()
                 nc_topk = i_t // bs + 1
                 k_shared_topk = T.alloc_shared([bc, bk], dtype)
@@ -622,7 +620,6 @@ class NSATopKVarlenKernel(Kernel, NSATopKFwdInterface):
             chunk_offsets.to(torch.int32),
             token_indices.to(torch.int32),
         )
-        # The schedule depends on the architecture of the device the kernel is built for.
         return self.program(self._compile, self.build_target.arch)(*tensors)
 
     def _compile(self, cfg: dict, arch: int):

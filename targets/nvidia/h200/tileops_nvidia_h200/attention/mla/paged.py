@@ -3,9 +3,8 @@
 A request's keys are its cache rows, whole, and its values their first ``dim_v``
 columns. A block owns 64 query rows of one request (row ``s * heads + h``).
 
-``MLAPagedSeesawKernel`` (SM90) runs the staggered seesaw of ``mla.seesaw`` over the
-pages. ``MLAPagedFwdKernel`` serves every other call: one block of query rows walks the
-tiles in a plain loop, gathering each key row through the block table.
+``MLAPagedSeesawKernel`` runs the SM90 schedule in ``mla.seesaw``;
+``MLAPagedFwdKernel`` serves other calls.
 """
 
 import tilelang
@@ -15,11 +14,8 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    MLAPagedCall,
-    MLAPagedFwdInterface,
-)
+from tileops.contracts.attention import MLAPagedCall, MLAPagedFwdInterface
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.attention.mla.seesaw import (
     _mla_seesaw_combine_kernel,
     _mla_seesaw_paged_kernel,

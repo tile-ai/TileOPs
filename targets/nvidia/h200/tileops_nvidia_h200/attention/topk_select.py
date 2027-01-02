@@ -210,7 +210,6 @@ def _topk_select_kernel(
 
         @T.macro
         def select(index_score, index, starts, ends, offset, offsets, tail):
-            # Parallelize over seq rows by assigning one block per (batch, seq_row, kv_group).
             with T.Kernel(batch, seq_len, kv_group, threads=BLOCK_SIZE) as (bx, by, g):
                 # A full SM of threads, which holds only at 32 registers a thread.
                 T.annotate_min_blocks_per_sm(2048 // BLOCK_SIZE)
@@ -223,7 +222,6 @@ def _topk_select_kernel(
                     T.alloc_local([T.ceildiv(aligned, BLOCK_SIZE)], out_dtype) if aligned else None
                 )
                 load_tail(held, tail, bx, by, tx, aligned, BLOCK_SIZE)
-                # by is the seq row index (one block per row; no m_i loop)
                 seq_row = by
 
                 s_threshold_bin_id = T.alloc_shared([1], T.int32)
@@ -329,8 +327,6 @@ def _topk_select_kernel(
                                     FILL,
                                 )
                 else:
-                    # Stage 1: count each key's 8-bit bin.
-
                     for j in T.serial(T.ceildiv(2 * (RADIX + 2), BLOCK_SIZE)):
                         histogram_idx = j * BLOCK_SIZE + tx
                         if histogram_idx < 2 * (RADIX + 2):
@@ -410,9 +406,7 @@ def _topk_select_kernel(
                     l_new_topk = l_new_topk - s_hist[0, l_threshold_bin_id + 1]
                     T.sync_threads()
 
-                    # Collect every key above the threshold bin and stage the threshold bin's,
-                    # a word of four bins at a time: a word with none at or above the threshold
-                    # bin, most of a long row's, is passed over at once.
+                    # Test four packed bins at once; skip the word if none reaches the threshold.
                     for s in T.serial(T.ceildiv(seq_len_kv, 4 * BLOCK_SIZE)):
                         word_idx = s * BLOCK_SIZE + tx
                         if word_idx * 4 < l_end_idx and word_idx * 4 + 4 > l_start_idx:
@@ -470,10 +464,8 @@ def _topk_select_kernel(
                         s_refine[0] = T.Cast(T.uint32, l_threshold_bin_id)
                         s_refine[1] = T.Cast(T.uint32, 0)
 
-                    # The staged candidates' keys. The rounds refine only the key bits the
-                    # candidates differ in, from their smallest key: a round over bits the stage-1
-                    # bin already fixes sorts nothing. More candidates than the buffer holds refine
-                    # every key bit, counted from the window.
+                    # Refine only bits that differ from the smallest staged key; fixed bits
+                    # cannot separate candidates. Buffer overflow rescans the window for all bits.
                     if l_new_topk > 0:
                         T.ptx_wait_group(0)
                         T.sync_threads()
@@ -569,7 +561,6 @@ def _topk_select_kernel(
                             s_cnt[0] = 0
                             s_cnt[1] = 0
 
-                        # Suffix sums, as stage 1 takes them.
                         if tx < RADIX:
                             l_val = s_hist[cur, tx]
                             for i in T.unroll(5):
@@ -618,9 +609,6 @@ def _topk_select_kernel(
                                 slot < l_end_idx and slot >= l_start_idx and slot < seq_len_kv,
                                 slot < l_num_input,
                             ):
-                                # A rescan reads every key of the window and keeps those
-                                # inside the stage-1 bucket and the settled bytes; a staged
-                                # entry is inside them and carries its key.
                                 if rescan:
                                     l_cand = slot
                                     l_score = index_score[bx, seq_row, l_cand, g]
@@ -829,7 +817,6 @@ def _topk_select_regs_kernel(
         EQ = 1 << 16
 
         def pos(i, tx):
-            # The position of thread tx's key i.
             return ((i // VEC) * BLOCK_SIZE + tx) * VEC + i % VEC
 
         def bin_at(pk, i):
@@ -927,7 +914,6 @@ def _topk_select_regs_kernel(
                             l_pk[j] = l_pk[j] | (T.Cast(T.uint32, l_bin) << (16 * h))
                     T.sync_threads()
 
-                    # The threshold bin: each thread scans its BINS consecutive bins.
                     l_sum = 0
                     for i in T.unroll(BINS):
                         l_h[i] = s_hist[tx * BINS + i]
@@ -1155,7 +1141,6 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         self.offset_tensor = call.offset_tensor
         self.tail_len = call.tail_len
         self.pool_size = call.pool_size
-        # A call without a tail has none to place.
         self.tail_align = call.tail_align if call.tail_len else None
         self.dtype = call.dtype
         self.out_dtype = call.out_dtype
@@ -1215,7 +1200,6 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         from tilelang.utils.device import get_current_device
 
         seq_len_kv = self.seq_len_kv
-        # The program's symbolic dimensions.
         dims = {"batch": self.batch, "seq_len_kv": seq_len_kv}
 
         def symbol_name(value):

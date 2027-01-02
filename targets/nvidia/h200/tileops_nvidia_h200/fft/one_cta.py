@@ -346,7 +346,6 @@ def _build_packed_512(table_limit: int, real_dtype: str) -> Any:
                 lane = tx % 64
                 bb = bx * pack + tid
                 xbase = tid * 576
-                # pass 1
                 if bb < batch:
                     _read_pairs(x_pair, reg, bb, lane, 64, 8)
                     _dft(reg, 0, 8)
@@ -494,7 +493,6 @@ def _build_four_pass(n: int, real_dtype: str) -> Any:
                 reg = T.alloc_local((16, 2), real_dtype)
                 st = T.alloc_local((2,), real_dtype)
                 cw = T.alloc_local((2,), real_dtype)
-                # Scratch for the final radix-2 or radix-4 shuffle gather.
                 vals = T.alloc_local((4, 2), real_dtype)
                 s_re = T.alloc_shared((max(16 * row1, 256 * row2),), real_dtype)
                 s_im = T.alloc_shared((max(16 * row1, 256 * row2),), real_dtype)

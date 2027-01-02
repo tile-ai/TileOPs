@@ -96,9 +96,7 @@ def _conv1d_kernel(
                     for i, j in T.Parallel(block_k, block_n):
                         k_idx = k_iter * block_k + i
                         ol = bx * block_n + j
-                        # k runs over (kernel_l, c_in): one k tile then covers a single
-                        # tap across every input channel, which is one rectangle of x.
-                        # The other order splits each tap across k tiles.
+                        # k runs over (kernel_l, c_in) so each tap's channels form a rectangle of x.
                         kw = k_idx // c_in
                         ci = k_idx % c_in
                         il = ol * stride_l + kw * dilation_l - pad_left
@@ -893,8 +891,7 @@ class GroupConv1dKernel(GroupedConv, GatheredConvKernel, Conv1dFwdInterface):
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    # The m tiles this kernel builds. The default configuration and the autotune filter
-    # read the same tuple, so widening it cannot leave the two disagreeing.
+    # Shared by the default configuration and autotune filter.
     block_m_candidates: tuple[int, ...] = (16, 32, 64, 128)
 
     def init_config(self, config: dict | None = None) -> None:
@@ -947,9 +944,8 @@ class GroupConv1dKernel(GroupedConv, GatheredConvKernel, Conv1dFwdInterface):
 class DepthwiseConv1dKernel(DepthwiseConv, GroupConv1dKernel):
     """Depthwise Conv1d: one input channel per group, one output channel per group.
 
-    A different program from :class:`GroupConv1dKernel`: with a single channel per group
-    there is no contraction to tile, so each thread accumulates one output position over
-    the kernel window instead of running an implicit GEMM.
+    One channel per group leaves no channel contraction to tile, so threads accumulate
+    output positions directly over the window.
     """
 
     preferred_over = frozenset({"group_conv1d"})

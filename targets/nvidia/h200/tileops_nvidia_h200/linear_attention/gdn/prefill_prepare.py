@@ -116,7 +116,6 @@ def prefill_solve_warpgroup_tl(
                     inverse_shared[b, i, j] = T.cast(0, dtype)
                 T.gemm(k_shared, k_shared, gram_fragment, transpose_B=True, clear_accum=True)
 
-                # L = strict_lower(diag(beta) K K^T).
                 for i, j in T.Parallel(chunk_size, chunk_size):
                     lower_shared[i // blk, i % blk, j] = T.cast(
                         T.if_then_else(
@@ -723,14 +722,12 @@ def _build_prepare_h_kernel(
                     T.barrier_arrive(bar_1)
 
                     T.barrier_wait(bar_1, i_s % 2)
-                    # S = g_last * S
                     g_last_local_S[0] = T.exp2(g_shared[i_s % num_stages, block_S - 1] * LOG2E)
                     for j_k, j_v in T.Parallel(DK, DV):
                         h_fragment[j_k, j_v] *= g_last_local_S[0]
                     T.barrier_arrive(bar_2)
 
                     T.barrier_wait(bar_2, i_s % 2)
-                    # S += X^T @ Y
                     T.gemm(
                         x_shared,
                         y_shared,
@@ -772,7 +769,6 @@ def _build_prepare_h_kernel(
                     T.barrier_arrive(bar_0)
 
                     T.barrier_wait(bar_0, i_s % 2)
-                    # X = A^T @ K
                     T.gemm(
                         a_shared[i_s % num_stages, :, :],
                         k_shared[i_s % num_stages, :, :],
@@ -781,7 +777,6 @@ def _build_prepare_h_kernel(
                         clear_accum=True,
                     )
 
-                    # X = - b * X
                     for j_s, j_k in T.Parallel(block_S, DK):
                         x_fragment[j_s, j_k] *= -b_shared[i_s % num_stages, j_s]
                     T.copy(x_fragment, x_shared)
@@ -792,7 +787,6 @@ def _build_prepare_h_kernel(
                         T.copy(m_fragment_R, m_shared_R)
 
                         T.barrier_wait(bar_3, i_s % 2)
-                        # Z = K @ M
                         T.gemm(
                             k_shared[i_s % num_stages, :, :],
                             m_shared_R,
@@ -800,7 +794,6 @@ def _build_prepare_h_kernel(
                             clear_accum=True,
                         )
                         T.copy(z_fragment_R, z_shared_R)
-                        # M += X^T @ Z
                         T.gemm(
                             x_shared,
                             z_shared_R,
@@ -833,7 +826,6 @@ def _build_prepare_h_kernel(
                     T.barrier_arrive(bar_0)
 
                     T.barrier_wait(bar_0, i_s % 2)
-                    # Precompute g_last/g
                     g_last_local_Y[0] = g_shared[i_s % num_stages, block_S - 1]
                     for j_s in T.Parallel(block_S):
                         g_rev_exp_shared[j_s] = T.exp2(
@@ -843,14 +835,12 @@ def _build_prepare_h_kernel(
                     T.barrier_arrive(bar_1)
 
                     T.barrier_wait(bar_1, i_s % 2)
-                    # U = K @ S
                     T.gemm(
                         k_shared[i_s % num_stages, :, :],
                         h_shared,
                         y_fragment,
                         clear_accum=True,
                     )
-                    # Y = g_last * U - g_last/g * V
                     for j_s, j_v in T.Parallel(block_S, DV):
                         y_fragment[j_s, j_v] *= g_last_local_Y[0]
                     for j_s, j_v in T.Parallel(block_S, DV):
@@ -865,7 +855,6 @@ def _build_prepare_h_kernel(
                         T.copy(m_fragment_L, m_shared_L)
 
                         T.barrier_wait(bar_3, i_s % 2)
-                        # Z = K @ M
                         T.gemm(
                             k_shared[i_s % num_stages, :, :],
                             m_shared_L,
@@ -873,7 +862,6 @@ def _build_prepare_h_kernel(
                             clear_accum=True,
                         )
                         T.copy(z_fragment_L, z_shared_L)
-                        # M += X^T @ Z
                         T.gemm(
                             x_shared,
                             z_shared_L,

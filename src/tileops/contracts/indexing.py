@@ -1,4 +1,4 @@
-"""Call records and interfaces of the indexing kernels."""
+"""Indexing call specs and kernel interfaces."""
 
 from __future__ import annotations
 
@@ -58,9 +58,8 @@ class ConcatFwdInterface(KernelInterface):
         """Join *tensors* along ``call.dim``.
 
         Args:
-            tensors: Contiguous tensors on ``call.device`` of one rank, equal in every axis
-                but ``call.dim``. Element ``j`` has dtype ``call.dtypes[j]`` and row width
-                ``call.widths[j]``.
+            tensors: Contiguous tensors of one rank, equal in every axis but ``call.dim``.
+                Element ``j`` has dtype ``call.dtypes[j]`` and row width ``call.widths[j]``.
 
         Returns:
             A new contiguous tensor in ``call.out_dtype``: each input converted to it and
@@ -92,7 +91,7 @@ class EmbeddingFwdInterface(KernelInterface):
             weight: The table ``[V, call.dim]`` in ``call.dtype``, contiguous.
 
         Returns:
-            A new tensor ``[*input.shape, call.dim]`` in ``call.dtype`` on ``call.device``.
+            A new tensor ``[*input.shape, call.dim]`` in ``call.dtype``.
         """
 
 

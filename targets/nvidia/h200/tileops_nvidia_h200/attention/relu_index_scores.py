@@ -59,7 +59,6 @@ def _relu_index_scores_kernel(heads, dim, weighted):
                         hi = Ends[b, s]
                         if lo < hi and lo < (bn + 1) * block_n and hi > bn * block_n:
                             live = 1
-                # A wholly invisible key tile loads neither operand and does no dot products.
                 if live != 0:
                     for i, d in T.Parallel(block_q * padded_heads, padded_dim):
                         s = bq * block_q + i // padded_heads
@@ -189,8 +188,7 @@ class ReLUIndexScoresKernel(Kernel, ReLUIndexScoresFwdInterface):
         # With fewer heads a wide tile spans so many queries that its longer epilogue outweighs
         # the key reads it shares. An estimate, not a measured break-even.
         wide_min_heads = 16
-        # A small grid of wide tiles leaves SMs idle that the narrow tiles' larger grid keeps
-        # busy. Also an estimate.
+        # Estimated minimum grid to avoid leaving SMs idle with wide tiles.
         wide_min_tiles = self.build_target.sm_count * 3 // 4
         # Only SM90 sums a query's heads in the same order in both programs; on SM80-89 the wide
         # tile would change the rounding.

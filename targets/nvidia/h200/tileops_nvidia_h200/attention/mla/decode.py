@@ -8,12 +8,9 @@ import torch
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, chain_cuda_postproc, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    MLADecodeCall,
-    MLADecodeFwdInterface,
-)
+from tileops.contracts.attention import MLADecodeCall, MLADecodeFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.attention.mla.seesaw import (
     _mla_seesaw_combine_kernel,
     _mla_seesaw_dense_kernel,
@@ -165,8 +162,7 @@ def _mla_decode_ws_kernel(batch, heads, kv_head_num, seqlen_kv, dim, pe_dim, dty
             for r in T.serial(block_N // 16):
                 kv_index = tile_start + r * 16 + (tx - 256) // 8
                 if ragged:
-                    # Zero, not stale: the row's softmax weight is zero, and zero
-                    # times a NaN an earlier kernel left in shared memory is NaN.
+                    # Zero masked rows so their zero weights cannot propagate stale NaNs.
                     if kv_index < kv_end:
                         load_row(KV, K_pe, kv_l, kv_r, k_tail, bid, cur_kv_head, r, kv_index, tx)
                     else:
@@ -682,8 +678,7 @@ class MLADecodeWSKernel(Kernel, MLADecodeFwdInterface):
 
     def forward(self, q: torch.Tensor, q_pe: torch.Tensor, k: torch.Tensor, k_pe: torch.Tensor):
         if self.seqlen_kv == 0:
-            # No keys: the softmax normalizer is zero, so the program would divide 0 by 0.
-            # Attention over no keys is the empty sum, as torch's reference returns.
+            # Return the empty sum; launching with no keys would divide 0 by 0.
             return torch.zeros(
                 (self.batch, self.heads, self.dim), dtype=self.dtype, device=q.device
             )

@@ -482,17 +482,10 @@ def _concat_widen_kernel(f16, evict_last):
 
 
 class ConcatKernel(Kernel, ConcatFwdInterface):
-    """Each input copied into its columns of the output rows, converted on the way.
+    """Concatenate inputs along one axis, converting to the output dtype.
 
-    Viewed as ``[rows, total]``, the output takes input ``j`` at the columns after the
-    previous inputs'. A vector is the most elements, up to 16 bytes of the widest dtype, that
-    divide every input's row width. Three programs, chosen in `forward`:
-
-    - `_concat_widen_kernel`: 16-bit inputs widened into float32, past one resident wave.
-    - `_concat_flat_kernel`: unconverted 16-byte vectors into rows that end inside a line,
-      past one resident wave.
-    - `_concat_kernel`: otherwise; a CTA copies one column tile of one input row, ``_SLOTS``
-      inputs a launch.
+    The output is viewed as ``[rows, total]``. A vector is the most elements, up to 16 bytes
+    of the widest dtype, that divide every input's row width.
     """
 
     # Vectors a thread of the flat program copies by default, one CTA width apart, so the
@@ -689,8 +682,7 @@ class ConcatKernel(Kernel, ConcatFwdInterface):
                     return seconds + on_sm * target.cta_interval
 
                 def crowded(per: list[int]) -> bool:
-                    # Held at once past 7/8 of every SM's thread slots. The share is calibrated
-                    # with `slots()` against off-benchmark calls, not a hardware limit.
+                    # Avoid launches near full thread occupancy; 7/8 is a heuristic limit.
                     count = ctas(per)
                     return count <= target.sm_count * slots(per) and count > 7 / 8 * wave
 

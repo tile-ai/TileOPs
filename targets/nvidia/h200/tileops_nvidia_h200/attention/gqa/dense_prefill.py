@@ -2,6 +2,7 @@ import torch
 
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
+from tileops_nvidia_h200.attention._common import rope_args, tensor_core_dim_refusal
 from tileops_nvidia_h200.attention.gqa.dense_rope import dense_qk_rope_builder
 from tileops_nvidia_h200.attention.gqa.prefill_varlen import (
     _gqa_prefill_varlen_fwd_kernel,
@@ -55,8 +56,8 @@ class GQADensePrefillFwdKernel(Kernel, GQADenseFwdInterface):
             return "serves prefill"
         if call.is_fp8 and call.dim != 128:
             return "native FP8 prefill requires head dimension 128"
-        if call.tensor_core_dim_refusal is not None:
-            return call.tensor_core_dim_refusal
+        if (reason := tensor_core_dim_refusal(call)) is not None:
+            return reason
         plan = _plan(call)
         if plan is None:
             return "no prefill tile fits the device shared-memory budget"
@@ -125,7 +126,7 @@ class GQADensePrefillFwdKernel(Kernel, GQADenseFwdInterface):
             dtype="float8_e4m3fn" if call.is_fp8 else self.dtype_str,
             rope_dtype=self.dtype_str,
             out_dtype=self.dtype_str if call.is_fp8 else None,
-            **call.rope_args,
+            **rope_args(call),
         )
         self.init_config(None)
 

@@ -7,12 +7,9 @@ import torch
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    AttentionCall,
-    GQABwdInterface,
-)
+from tileops.contracts.attention import AttentionCall, GQABwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.attention.gqa.bwd import _GQABwdBase
 from tileops_nvidia_h200.attention.ws_schedule import claim_work, release_work
 from tileops_nvidia_h200.tiling import one_wave_divisor
@@ -52,9 +49,8 @@ def _gqa_bwd_ws_kernel(
     n_ed = seq_len // block_n
     # Bytes of one f32 half tile a warpgroup stages.
     half_bytes = dq_rows * dq_row * 4
-    # Bytes of the shared zero block the next launch's dQ accumulator is cleared from, and
-    # how many such chunks this launch's CTA zeroes per tile it expects to run, so the
-    # stores spread over the launch instead of crowding its first tiles' loads.
+    # Zero the next launch's dQ accumulator in 512-byte chunks, spread across this launch
+    # to avoid crowding the first tiles' loads.
     zero_bytes = 512
     ctas = min(num_ctas, n_tiles)
     zero_chunks = batch * heads * seq_len * dim * 4 // zero_bytes
@@ -75,13 +71,10 @@ def _gqa_bwd_ws_kernel(
     )
     def _gqa_bwd_ws_func() -> Callable:
         def _dq_slot(i, j):
-            """Where element ``(i, j)`` of a warpgroup's ``[block_n, dim // 2]`` dQ half sits in
-            its f32 accumulator tile.
+            """Map ``(i, j)`` of a warpgroup's ``[block_n, dim // 2]`` dQ half to f32 storage.
 
-            Each warp stores four consecutive f32 of the WGMMA accumulator per thread, 512
-            contiguous bytes per instruction, so the store to shared memory is free of bank
-            conflicts. Returns ``(row, col)`` of a ``[block_n * dim // 2 // dq_row, dq_row]``
-            tile.
+            Return ``(row, col)`` in ``[block_n * dim // 2 // dq_row, dq_row]``. Four consecutive
+            f32 per thread give each warp 512 contiguous bytes per store without bank conflicts.
             """
             lane = (i % 8) * 4 + (j % 8) // 2
             return (i // 16) * 8 + j // 8, lane * 4 + ((i % 16) // 8) * 2 + j % 2
@@ -452,8 +445,6 @@ def _gqa_bwd_ws_kernel(
                                 dkv_cnt[kvt] = 0
                         T.sync_threads(barrier_id=2, arrive_count=256)
                         if last_s[0] != 0:
-                            # The last chunk reads the sums back into its accumulators, leaves
-                            # the global ones zeroed and writes dV and dK out.
                             reload_dkv(w, 0, dv_acc, dkv_g, kvt)
                             reload_dkv(w, 1, dk_acc, dkv_g, kvt)
                             write_dkv(dv_acc, dk_acc, dk, dv, b, rows, hk)
@@ -778,7 +769,6 @@ class GQABwdWSKernel(_GQABwdBase, GQABwdInterface):
     supported_archs: list[int] = [90]
     # dQ goes into one of two accumulators of its own; each launch zeroes the other.
     owns_dq_accum = True
-    # The producer waits for the preprocess grid only before its first delta load.
     waits_for_preprocess = True
     # The head dim the WGMMA tiles and the accumulator layout are written for.
     _HEAD_DIM = 128

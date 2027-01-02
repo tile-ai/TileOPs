@@ -1,9 +1,4 @@
-"""Average pooling over an NCL row, each thread's windows read into registers.
-
-A thread takes the outputs one 16-byte load of the row covers, or two such loads, and
-reads the few elements their windows reach past each load on either side; no block
-stages the row in shared memory.
-"""
+"""Average pooling over NCL rows using registers."""
 
 from typing import ClassVar
 
@@ -134,8 +129,6 @@ def _avg_pool1d_register_kernel(spec: AvgPoolWindow, dtype: str):
                 else:
                     begin = (T.cast(group, position_dtype) * outputs + e) * stride_l - pad_l
                     divisor = T.min(begin + kernel_l, hi) - T.max(begin, lo)
-                    # A whole window divides by the constant; only a window cut by the
-                    # row's edge takes the division by a computed divisor.
                     means[v, e] = T.cast(
                         T.if_then_else(
                             divisor == kernel_l,
@@ -201,8 +194,6 @@ def _avg_pool1d_register_kernel(spec: AvgPoolWindow, dtype: str):
 def _launch(call: AvgPoolCall) -> dict:
     """The block width, the grid and the runs a thread for *call* on its device."""
     window = AvgPoolWindow.of(call)
-    # A group of outputs a run, ``groups`` a row; ``runs`` runs a thread, ``lanes``
-    # threads in all.
     _, outputs = _run(call.dtype.itemsize, call.stride[0])
     groups = window.out[0] // outputs
     units = window.rows * groups

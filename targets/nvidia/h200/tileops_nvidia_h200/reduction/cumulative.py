@@ -125,21 +125,18 @@ def _row_scan_kernel(
     threads: int,
     chunk_len: int | None = None,
 ):
-    """Build an inclusive prefix scan of each row, one block a ``threads * chunk_len``-column
-    segment of it (the whole row without *chunk_len*).
+    """Build an inclusive row scan with one block per ``threads * chunk_len``-column segment.
 
-    A block stages its segment in shared memory at the input dtype, scans each thread's chunk in
-    fp32, scans the chunk totals across warps, and writes back through a tile at the output dtype
-    so the store coalesces. A row of several segments also adds the totals
-    :func:`_segment_totals_kernel` gave the segments before its own. Columns past *N* read as the
-    identity and are not written.
+    Without *chunk_len*, one block scans the whole row. Input and output tiles use their
+    respective dtypes for coalesced access; thread chunks and their totals scan in fp32.
+    Multi-segment rows require ``_segment_totals_kernel`` first to supply preceding totals.
+    Columns past *N* read as the identity and are not written.
 
     Args:
-        M: Rows to scan.
-        N: Length of the scanned axis. Without *chunk_len* it equals the padded width the caller
-            allocated for and is divisible by *threads*.
-        threads: Threads a block: :func:`_row_scan_threads` for a whole row.
-        chunk_len: Elements a thread scans, for a row cut into segments.
+        N: Scanned length. Without *chunk_len*, this is the caller's padded width and
+            must be divisible by *threads*.
+        threads: Threads per block; use ``_row_scan_threads`` for a whole row.
+        chunk_len: Elements per thread for segmented rows.
     """
     if chunk_len is None:
         chunk_len = N // threads
@@ -153,7 +150,6 @@ def _row_scan_kernel(
     out_pad = _row_scan_pad(chunk_len, getattr(torch, out_dtype).itemsize)
     vec = _chunk_vec(chunk_len, dtype)
     out_vec = _chunk_vec(chunk_len, out_dtype)
-    # Shuffle steps to scan one warp's lanes, and the warps a block holds.
     n_steps = WARP_SHUFFLE_STAGES
     n_warps = max(threads // WARP_LANES, 1)
     identity, combine = _identity_and_combine(op_kind)
@@ -190,8 +186,6 @@ def _row_scan_kernel(
                     staged[i, j] = x[row, base + i * chunk_len + j]
             T.sync_threads()
 
-            # A thread reads and writes its own chunk a vector at a time, up to 16
-            # bytes an access instead of one element.
             running[0] = T.cast(identity, "float32")
             for v in T.unroll(chunk_len // vec):
                 for i in T.vectorized(vec):
@@ -218,9 +212,7 @@ def _row_scan_kernel(
                 )
             T.sync_threads()
 
-            # One more shuffle turns the inclusive scan into the exclusive one a
-            # chunk needs. Subtracting the thread's own total would do it for sum
-            # and not for prod; a shuffle holds for any combine.
+            # A shuffle makes the scan exclusive for both sum and product.
             before[0] = T.shfl_up(running[0], 1)
             before[0] = T.if_then_else(tx % WARP_LANES == 0, T.cast(identity, "float32"), before[0])
             ahead[0] = T.cast(identity, "float32")
@@ -527,12 +519,10 @@ class CumulativeRowScanKernel(_CumulativeKernelBase, CumsumFwdInterface, Cumprod
 
 
 class CumulativeParallelScanKernel(_CumulativeKernelBase, CumsumFwdInterface, CumprodFwdInterface):
-    """A two-launch scan of a few long rows cut into segments: every segment's total, then each
-    segment's scan seeded with the totals ahead of it in its row.
+    """Two-launch cumsum/cumprod for fewer than 128 rows longer than 8192 elements.
 
-    Serves ``m < 128`` rows longer than 8192 that one block cannot stage, and the rows
-    :meth:`segments_row` moves off the whole-row scan. A block is 128 threads; a thread's chunk is
-    the longest of 16, 8 and 4 elements that still gives every SM three blocks.
+    Serves rows the whole-row scan does not take, including those moved by ``segments_row``.
+    Use 128-thread blocks and the longest chunk of 16, 8 or 4 elements giving three blocks per SM.
     """
 
     def __init__(self, call: CumulativeCall):
@@ -723,8 +713,7 @@ class CumsumClusterScanKernel(_CumulativeKernelBase, CumsumFwdInterface):
 
 
 class CumulativeKernel(_CumulativeKernelBase, CumsumFwdInterface, CumprodFwdInterface):
-    """The general scan: ``block_m`` rows a block, each walked serially over ``block_n``
-    tiles staged through shared memory with the running accumulator carried across."""
+    """General cumsum/cumprod using shared tiles and a running accumulator across tiles."""
 
     general = True
     # Columns padding each row of a shared tile against the bank conflicts of 16-bit staging;

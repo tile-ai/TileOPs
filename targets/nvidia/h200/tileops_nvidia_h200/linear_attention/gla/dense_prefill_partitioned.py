@@ -10,7 +10,8 @@ from tilelang import language as T
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
-from tileops.contracts.linear_attention import GLACall, dense_refusal
+from tileops.contracts.linear_attention import GLACall
+from tileops_nvidia_h200.linear_attention._common import gla_dense_refusal
 from tileops_nvidia_h200.linear_attention.gla.dense_prefill_subchunk import (
     _GLADensePrefillKernel,
     gla_fwd_a_kernel,
@@ -394,7 +395,7 @@ class GLADensePrefillPartitionedKernel(_GLADensePrefillKernel):
         fit = cls._PARTITION_FITS.get(call.calibration)
         if fit is None:
             return "has no partition fit for this board"
-        reason = dense_refusal(call)
+        reason = gla_dense_refusal(call)
         if reason is not None:
             return reason
         if call.dim_k != fit.dim:

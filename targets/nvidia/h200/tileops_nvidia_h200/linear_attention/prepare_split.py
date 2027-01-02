@@ -74,7 +74,6 @@ def _gate_program(
     def build():
         @T.macro
         def walk(g, gc, head, bos, rows, raw_tile, out, running, log_rate, offset, full):
-            # Each channel adds its tokens left to right in FP32, one register block at a time.
             for s in T.serial(BT // SUB):
                 base = s * SUB
                 for t, c in T.Parallel(SUB, K):
@@ -131,7 +130,6 @@ def _gate_program(
                     for c in T.Parallel(K):
                         offset[c] = bias[head * K + c] if has_bias else T.float32(0)
                 T.clear(running)
-                # Full chunks take the predicate-free walk.
                 if rows == BT:
                     walk(g, gc, head, bos, rows, raw_tile, out, running, log_rate, offset, True)
                 else:
@@ -617,14 +615,10 @@ def _offdiagonal_program(
     accum = "float32"
     tiling = GroupTiling(num_seqs, BT)
     chunks = grid_chunks or tiling.tile_upper_bound(total_tokens)
-    # Spreading a chunk over more CTAs runs shorter chains side by side, but each extra CTA
-    # repeats the setup and barriers, which pays off only on small grids:
-    # - "split", below 256: each row block gets its own CTA, whose warp pairs split the
-    #   block's columns; four pairs up to 96 chunk CTAs, two above;
-    # - "walk", from 2048: one 64-thread CTA walks the chunk's row blocks;
-    # - "concurrent", between: one 128-thread CTA forms all three blocks' right factors in
-    #   one load phase and barrier, then one warp pair takes block 3 and the other blocks
-    #   2 and 1.
+    # Small grids split row blocks across CTAs to overlap chains despite repeated setup
+    # and barriers. Large grids walk the blocks. Between them, one CTA stages all three
+    # blocks' factors in one load phase and barrier, with one warp pair for block 3 and
+    # one for blocks 2 and 1.
     grid = chunks * HV
     mode = "split" if grid < 256 else ("concurrent" if grid < 2048 else "walk")
     threads = 64 if mode == "walk" else (256 if grid <= 96 else 128)

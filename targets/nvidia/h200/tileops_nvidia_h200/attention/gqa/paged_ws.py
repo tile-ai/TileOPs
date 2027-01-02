@@ -10,13 +10,15 @@ from tilelang.layout import make_swizzled_layout
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES, WGMMA_ROWS
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    AttentionCall,
-    GQAPagedFwdInterface,
-    check_head_groups,
-)
+from tileops.contracts.attention import AttentionCall, GQAPagedFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.attention._common import (
+    ATTENTION_DTYPES,
+    check_head_groups,
+    nonpositive_scale_refusal,
+    paged_args,
+    rope_args,
+)
 from tileops_nvidia_h200.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
 from tileops_nvidia_h200.attention.gqa.paged_rope_prepare import _gqa_paged_rope_prepare_kernel
 from tileops_nvidia_h200.attention.online_softmax import (
@@ -445,9 +447,8 @@ def _gqa_paged_ws_kernel(
                 T.mbarrier_arrive(kready[s])
                 T.mbarrier_wait_parity(vfree[s], ((n // stages) % 2) ^ 1)
                 if key0 + block_n > kv_len:
-                    # NaN or infinity in a stale V row would survive its zero weight in the
-                    # value sum, so the tile lands on a barrier of the producer's own and
-                    # its stale rows are zeroed before the consumers are released.
+                    # Zero stale V rows on a producer-only barrier before releasing consumers:
+                    # NaN and infinity survive a zero attention weight.
                     load_tile(V, Vs, s, vcut, 0, rows, cv)
                     T.mbarrier_arrive(vcut[0])
                     T.mbarrier_wait_parity(vcut[0], cuts % 2)
@@ -686,7 +687,6 @@ def _gqa_paged_ws_kernel(
                     done,
                 )
             else:
-                # Key tile 0: QK and softmax only.
                 s0 = done % stages
                 T.sync_threads(my_bar, turn)
                 T.mbarrier_wait_parity(kready[s0], (done // stages) % 2)
@@ -803,7 +803,6 @@ def _gqa_paged_ws_kernel(
                 # Every QK is done, so the producer may reload Q.
                 T.mbarrier_arrive(qfree[served % q_slots])
 
-                # PV of the last tile.
                 svp = (done + eff - 1) % stages
                 for i, j in T.Parallel(half, dim):
                     acc_o[i, j] *= alpha[i]
@@ -1013,10 +1012,11 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
 
     @staticmethod
     def block_n_for(page_size: int, dim: int) -> int | None:
-        """The widest key tile up to 128 rows that is part of one page or a run of whole
-        pages, a multiple of the 16 rows one WGMMA step reduces over; ``None`` when none is.
-        At dimension 256 a tile holds at most 64 rows, so the query tile and two stages of key
-        and value tiles fit shared memory. A tile of whole pages wins over a wider tile of boxes
+        """Choose the widest key tile up to 128 rows within one page or spanning whole pages.
+
+        Tiles must be multiples of WGMMA's 16-row contraction; return ``None`` if none fits.
+        D256 caps tiles at 64 rows so Q and two K/V stages fit shared memory.
+        A tile of whole pages wins over a wider tile of boxes
         cut from pages, which cost the producer a table read and a TMA copy each.
         """
         widest = 128 if dim <= 128 else 64
@@ -1105,8 +1105,8 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
             call.fuse_rope or call.uses_sliding_window or call.has_sinks
         ):
             return "serves flat query rows over one KV head without RoPE, windows or sinks"
-        if call.nonpositive_scale_refusal is not None:
-            return call.nonpositive_scale_refusal
+        if (reason := nonpositive_scale_refusal(call)) is not None:
+            return reason
         if call.page_size <= 0 or cls.block_n_for(call.page_size, call.dim) is None:
             return "requires a page size that is a multiple of 16 rows"
         if not call.fuse_rope and call.uses_sliding_window:
@@ -1142,12 +1142,12 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
         these call facts; the device index is in the identity, as the SM count is."""
         index = call.device_index
         args = dict(
-            **call.paged_args,
+            **paged_args(call),
             cache_dtype=call.cache_dtype or call.dtype,
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
             has_sinks=call.has_sinks,
-            **call.rope_args,
+            **rope_args(call),
         )
         return (*args.values(), index), lambda: cls(**args, device_index=index)
 
@@ -1307,11 +1307,11 @@ class GQAPagedFwdWSKernel(Kernel, GQAPagedFwdInterface):
         return CompiledProgram(attention), CompiledProgram(prepare)
 
     def _query_rows(self, q: torch.Tensor) -> tuple[torch.Tensor, int | None]:
-        """*q* and the elements between two of its tokens, ``None`` where they lie back to
-        back. Q is read in place when each token's heads are packed and the tokens lie apart
-        by a whole number of 16-byte vectors, at least a row, as the columns of a wider
-        projection do; RoPE preparation and flat rows read a packed copy, as does any other
-        layout."""
+        """Return Q and its token stride in elements, or ``None`` for packed tokens.
+
+        Read Q in place when heads are packed and token strides are at least a row and
+        multiples of 16 bytes. RoPE preparation, flat rows and other layouts use a packed copy.
+        """
         row = self.heads * self.dim
         stride = q.stride(0) if q.shape[0] > 1 else row
         if (

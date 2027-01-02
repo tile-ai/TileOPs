@@ -7,10 +7,13 @@ import torch
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel, dynamic_extent_supply
-from tileops.contracts.attention import (
-    AttentionCall,
-    GQADenseFwdInterface,
+from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
+from tileops_nvidia_h200.attention._common import (
+    batch1_decode,
     check_head_groups,
+    contiguous_args,
+    dense_decode_region,
+    rope_args,
 )
 from tileops_nvidia_h200.attention.gqa.decode_common import (
     allocate_partials,
@@ -421,7 +424,6 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
     supported_archs: list[int] = [80, 89, 90]
     # The implementation behind the specialised ones for this key.
     general: bool = True
-    # The split counts the autotune sweep offers.
     _SPLIT_CANDIDATES = (1, 2, 4, 8, 16, 32)
     # The architectures whose programs fold attention sinks into the softmax.
     _SINK_ARCHS = (89, 90)
@@ -442,7 +444,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         """The contiguous decode region and the limits the program builds within."""
         if call.return_lse:
             return "does not return the log-sum-exp"
-        if not call.dense_decode_region:
+        if not dense_decode_region(call):
             return "does not serve this call"
         if call.has_sinks and call.arch not in cls._SINK_ARCHS:
             return "attention sinks require SM89 or SM90"
@@ -472,7 +474,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
     @classmethod
     def entry_for(cls, call: AttentionCall) -> Entry:
         """The cache length is taken at runtime: what it compiles for is its split tier."""
-        args = dict(**call.contiguous_args, seq_len_kv=call.seqlen_kv, **call.rope_args)
+        args = dict(**contiguous_args(call), seq_len_kv=call.seqlen_kv, **rope_args(call))
         identity = (*(v for k, v in args.items() if k != "seq_len_kv"), *cls.split_tier(call))
         return identity, lambda: cls(**args)
 
@@ -572,8 +574,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
                 rope_layout,
                 has_sinks=self.has_sinks,
             )
-        # Forward shrinks the tuned num_split to the runtime KV extent instead of gating
-        # dispatch on it; autotune times each candidate on the program forward launches.
+        # Forward clamps splits to the runtime K/V length instead of gating dispatch on it.
         self.kernel = self.split_jit
         self.init_config(config)
 
@@ -603,11 +604,10 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         return wide if self._fits(wide, split=False) else narrow
 
     def _shared_bytes(self, config: dict, *, split: bool) -> int:
-        """Shared memory one program allocates for *config*: the query rows, a K and a V
-        tile per stage and, in the no-split program, the output rows.
+        """Return shared-memory bytes for query rows, staged K/V tiles and output rows.
 
-        The split program stages its output rows in the query rows' space; the no-split count
-        includes them, so it never undercounts.
+        The split program reuses the query rows for output; the no-split count includes
+        separate output rows to avoid undercounting.
         """
         rows = config["block_H"] + 2 * config["num_stages"] * config["block_N"]
         if not split:
@@ -679,12 +679,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         ]
 
     def autotune(self, warmup: int = 25, rep: int = 50) -> None:
-        """Time each candidate on the program forward launches for it, and keep the fastest.
-
-        A candidate whose split count falls to one runs the no-split program; every other
-        candidate runs the split program, or with fused RoPE the warp-specialized one, at
-        the split count forward launches.
-        """
+        """Keep the fastest candidate, timing the program and split count forward would use."""
         jits = {"no_split": self.no_split_jit, "split": self.split_jit, "ws_rope": self.ws_rope_jit}
         programs: dict[str, list[dict]] = {program: [] for program in jits}
         for config in self.tuning_candidates(self.autotune_configs):
@@ -727,7 +722,6 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         num_split = self._launch_split(self.config, k.shape[1])
         program = self.program(self._compile, num_split, sinks is not None)
 
-        # Dispatch: no-split for sequences too short to give each split a tile
         if num_split == 1:
             if self.fuse_rope:
                 output = program(Q, k, v, rope_cos, rope_sin, sinks if self.has_sinks else Q)
@@ -744,7 +738,6 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
             )
             return output.unsqueeze(1)
 
-        # Split path: the kernel partitions KV tiles from the runtime extent
         glse = torch.empty(
             (self.batch, self.heads, num_split), dtype=torch.float32, device=Q.device
         )
@@ -755,8 +748,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         return output.unsqueeze(1)
 
     def _compile(self, cfg: dict, num_split: int, with_sinks: bool):
-        """The program forward launches for *cfg* at *num_split* splits; *with_sinks* says
-        whether the call passes sinks, which the programs without RoPE are built for."""
+        """Compile the launch program, specializing non-RoPE programs on sink presence."""
         program, params = self._launched_program(cfg, num_split)
         if program == "ws_rope":
             return self.ws_rope_jit(**params)
@@ -789,7 +781,7 @@ def dense_decode_program(call: AttentionCall) -> str | None:
     if call.max_seqlen_q > 1:
         return "ws" if call.max_seqlen_q <= 64 and not call.fuse_rope else None
     if call.fuse_rope:
-        if call.batch1_decode((torch.float16,), (128,)):
+        if batch1_decode(call, (torch.float16,), (128,)):
             return "batch1"
         return "split" if call.dim == 128 else None
     head_block = GQADecodeSplitKernel.HEAD_BLOCK
@@ -810,7 +802,6 @@ class GQADecodeSplitKernel(GQADecodeKernel):
     :func:`dense_decode_program` names ``"split"``."""
 
     general: bool = False
-    # The region is fitted to SM90.
     supported_archs: list[int] = [90]
     preferred_over = frozenset({"gqa_dense_decode_ws"})
     # The program's 64-row block of a KV head's group, its base key tile and its key parts,

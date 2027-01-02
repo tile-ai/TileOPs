@@ -1,7 +1,7 @@
-"""The reduction kernel interfaces and the call specs they take.
+"""Reduction call specs and kernel interfaces.
 
-An op's reduction kind picks its interface. Kinds share one where every implementation
-serves all of them; the call spec's ``op_kind`` then says which one a build computes.
+Reduction kinds share an interface where every implementation serves all of them; the call spec's
+``op_kind`` names the one a build computes.
 """
 
 from __future__ import annotations
@@ -34,37 +34,7 @@ __all__ = [
     "VarMeanFwdInterface",
     "VarianceFwdInterface",
     "VectorNormFwdInterface",
-    "edge_axis_split",
-    "edge_extents",
 ]
-
-
-def edge_axis_split(ndim: int, axes: tuple[int, ...]) -> tuple[int, int]:
-    """Split *axes* into ``(leading, trailing)`` counts when they hug both edges.
-
-    Returns ``(0, 0)`` unless *axes* is a non-empty prefix plus a non-empty
-    suffix with at least one kept axis in between — the layout an edge-axis
-    reduction handles without permuting the tensor.
-    """
-    k = 0
-    while k < len(axes) and axes[k] == k:
-        k += 1
-    j = len(axes) - k
-    if k == 0 or j == 0:
-        return (0, 0)
-    if tuple(axes[k:]) != tuple(range(ndim - j, ndim)):
-        return (0, 0)
-    if k + j >= ndim:
-        return (0, 0)
-    return (k, j)
-
-
-def edge_extents(shape: tuple[int, ...], k: int, j: int) -> tuple[int, int, int]:
-    """The ``(lead, kept, trail)`` extents of *shape* around a *k*-axis prefix and a *j*-axis
-    suffix.
-    """
-    end = len(shape) - j
-    return math.prod(shape[:k]), math.prod(shape[k:end]), math.prod(shape[end:])
 
 
 @dataclasses.dataclass(frozen=True)
@@ -95,12 +65,6 @@ class LogicalReduceCall(_AxesCall):
     op_kind: str = ""
     dtype: torch.dtype = torch.float16
 
-    @property
-    def edge_kept(self) -> int:
-        """The kept extent between a reduced prefix and suffix of axes, or 0 for other layouts."""
-        k, j = edge_axis_split(len(self.shape), self.axes)
-        return edge_extents(self.shape, k, j)[1] if k else 0
-
 
 @dataclasses.dataclass(frozen=True)
 class LogSumExpCall(_AxesCall):
@@ -111,7 +75,7 @@ class LogSumExpCall(_AxesCall):
 
 @dataclasses.dataclass(frozen=True)
 class SoftmaxCall(CallSpec):
-    """A softmax or log_softmax call: the input as the manifest declares it.
+    """A softmax or log_softmax call.
 
     ``axis`` is the normalized axis, non-negative; ``dtype`` is the input's as the kernel
     reads it and ``out_dtype`` the output's.
@@ -153,7 +117,7 @@ class ReduceCall(_AxesCall):
 
 @dataclasses.dataclass(frozen=True)
 class ArgreduceCall(_AxesCall):
-    """An argmax or argmin call: the input's shape and dtype, the axes it reduces.
+    """An argmax or argmin call.
 
     ``axes`` is one axis, or every axis for the index into the flattened input.
     """
@@ -169,7 +133,7 @@ class ArgreduceCall(_AxesCall):
 
 @dataclasses.dataclass(frozen=True)
 class CumulativeCall(CallSpec):
-    """A cumsum or cumprod call: the input's shape and dtype, and the axis it scans.
+    """A cumsum or cumprod call.
 
     ``dtype`` is the input's as the kernel reads it and ``out_dtype`` the output's.
     """
@@ -198,10 +162,10 @@ class ReduceFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Reduce ``call.axes`` of *x*; nothing is written in place.
+        """Reduce ``call.axes`` of *x*.
 
         Args:
-            x: Contiguous ``call.shape`` in ``call.dtype`` on ``call.device``.
+            x: Contiguous ``call.shape`` in ``call.dtype``.
 
         Returns:
             A new tensor shaped as ``call.axes`` and ``call.keepdim`` leave it, in
@@ -216,10 +180,10 @@ class ProdFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Multiply along ``call.axes`` of *x*; nothing is written in place.
+        """Multiply along ``call.axes`` of *x*.
 
         Args:
-            x: Contiguous ``call.shape`` in ``call.dtype`` on ``call.device``.
+            x: Contiguous ``call.shape`` in ``call.dtype``.
 
         Returns:
             A new tensor shaped as ``call.axes`` and ``call.keepdim`` leave it, in
@@ -237,7 +201,7 @@ class VectorNormFwdInterface(KernelInterface):
         """Norm ``call.axes`` of *x*; a NaN in a reduced run yields NaN.
 
         Args:
-            x: Contiguous ``call.shape`` in ``call.dtype`` on ``call.device``.
+            x: Contiguous ``call.shape`` in ``call.dtype``.
 
         Returns:
             A new tensor shaped as ``call.axes`` and ``call.keepdim`` leave it, in
@@ -252,10 +216,10 @@ class VarianceFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Take the statistic over ``call.axes`` of *x*; nothing is written in place.
+        """Take the statistic over ``call.axes`` of *x*.
 
         Args:
-            x: Contiguous ``call.shape`` in ``call.dtype`` on ``call.device``.
+            x: Contiguous ``call.shape`` in ``call.dtype``.
 
         Returns:
             A new tensor in ``call.dtype`` shaped as ``call.axes`` and ``call.keepdim`` leave it.
@@ -269,10 +233,10 @@ class VarMeanFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Take both statistics over ``call.axes`` of *x*; nothing is written in place.
+        """Take both statistics over ``call.axes`` of *x*.
 
         Args:
-            x: Contiguous ``call.shape`` in ``call.dtype`` on ``call.device``.
+            x: Contiguous ``call.shape`` in ``call.dtype``.
 
         Returns:
             New ``(var, mean)`` in ``call.dtype``, each shaped as ``call.axes`` and
@@ -290,7 +254,7 @@ class ArgreduceFwdInterface(KernelInterface):
         """Index the extremum of *x*: the first one, a NaN outranking every number.
 
         Args:
-            x: Contiguous ``call.shape`` in ``call.dtype`` on ``call.device``.
+            x: Contiguous ``call.shape`` in ``call.dtype``.
 
         Returns:
             New ``int64`` indices into the reduced extent, shaped as ``call.axes`` and
@@ -339,10 +303,10 @@ class CumsumFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Scan ``call.axis`` of *x*; nothing is written in place.
+        """Scan ``call.axis`` of *x*.
 
         Args:
-            x: Contiguous ``call.shape`` in ``call.dtype`` on ``call.device``.
+            x: Contiguous ``call.shape`` in ``call.dtype``.
 
         Returns:
             A new ``call.shape`` tensor in ``call.out_dtype``.
@@ -356,10 +320,10 @@ class CumprodFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Scan ``call.axis`` of *x*; nothing is written in place.
+        """Scan ``call.axis`` of *x*.
 
         Args:
-            x: Contiguous ``call.shape`` in ``call.dtype`` on ``call.device``.
+            x: Contiguous ``call.shape`` in ``call.dtype``.
 
         Returns:
             A new ``call.shape`` tensor in ``call.out_dtype``.
@@ -373,10 +337,10 @@ class SoftmaxFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Normalize ``call.axis`` of *x*; nothing is written in place.
+        """Normalize ``call.axis`` of *x*.
 
         Args:
-            x: Contiguous ``call.shape`` in ``call.dtype`` on ``call.device``.
+            x: Contiguous ``call.shape`` in ``call.dtype``.
 
         Returns:
             A new ``call.shape`` tensor in ``call.out_dtype``.
@@ -393,7 +357,7 @@ class LogSumExpFwdInterface(KernelInterface):
         """Reduce ``call.axes`` of *x*; an all ``-inf`` run yields ``-inf``, a ``+inf`` ``+inf``.
 
         Args:
-            x: Contiguous ``call.shape`` in ``call.dtype`` on ``call.device``.
+            x: Contiguous ``call.shape`` in ``call.dtype``.
 
         Returns:
             A new tensor in ``call.dtype`` shaped as ``call.axes`` and ``call.keepdim`` leave it.

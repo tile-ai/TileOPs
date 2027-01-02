@@ -7,6 +7,7 @@ import torch
 
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.linear_attention import KDACall, KDAFwdInterface
+from tileops_nvidia_h200.linear_attention._common import kda_refusal
 from tileops_nvidia_h200.linear_attention.channel_gate import raw_gate_arguments
 from tileops_nvidia_h200.linear_attention.delta_decode import decode_launch
 from tileops_nvidia_h200.linear_attention.kda.decode_program import decode_program
@@ -25,7 +26,7 @@ class KDARecurrentDecodeFwdKernel(Kernel, KDAFwdInterface):
     @classmethod
     def refusal(cls, call: KDACall) -> str | None:
         """Why this kernel does not serve *call*, or ``None`` when it does."""
-        chunked = call.chunk_refusal
+        chunked = kda_refusal(call)
         if chunked is not None:
             return chunked
         if call.rollback:

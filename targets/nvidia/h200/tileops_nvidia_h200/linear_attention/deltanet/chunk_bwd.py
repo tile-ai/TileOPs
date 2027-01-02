@@ -15,11 +15,8 @@ import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
-from tileops.contracts.linear_attention import (
-    DeltaNetChunkBwdInterface,
-    DeltaNetChunkCall,
-    head_count_refusal,
-)
+from tileops.contracts.linear_attention import DeltaNetChunkBwdInterface, DeltaNetChunkCall
+from tileops_nvidia_h200.linear_attention._common import head_count_refusal
 from tileops_nvidia_h200.linear_attention.deltanet.autotune import tune_program
 from tileops_nvidia_h200.linear_attention.deltanet.compute_w_u_bwd import compute_w_u_bwd_tl
 from tileops_nvidia_h200.linear_attention.deltanet.walk import (
@@ -56,8 +53,7 @@ def _bwd_parallel_tl(
 ):
     """Parallel per-chunk backward gradients.
 
-    Grid: (num_chunks, batch, head) -- fully parallel across chunks.
-    Computes everything that does NOT depend on dh_buf from other chunks.
+    Grid: (num_chunks, batch, head). No dependency on other chunks' dh_buf.
 
     Outputs: dq, dk_partial, du_partial, v_new, dh_local and the walk's per-chunk operator
     -(w^T k).
@@ -88,7 +84,6 @@ def _bwd_parallel_tl(
             w: T.Tensor([batch, head, seq_len, dim_k], dtype),
             u: T.Tensor([batch, head, seq_len, dim_v], dtype),
             S: T.Tensor([batch, head, num_chunks + 1, dim_k, dim_v], accum_dtype),
-            # Outputs
             dq: T.Tensor([batch, head, seq_len, dim_k], dtype),
             dk_partial: T.Tensor([batch, head, seq_len, dim_k], dtype),
             du_partial: T.Tensor([batch, head, seq_len, dim_v], dtype),
@@ -125,7 +120,6 @@ def _bwd_parallel_tl(
                 T.copy(w[bid, hid, tid * block_C : (tid + 1) * block_C, :], w_c, disable_tma=True)
                 T.copy(u[bid, hid, tid * block_C : (tid + 1) * block_C, :], u_c, disable_tma=True)
                 T.copy(S[bid, hid, tid, :, :], h_c, disable_tma=True)
-                # Recompute the values consumed by the backward recurrence.
                 T.clear(ws_frag)
                 T.gemm(w_c, h_c, ws_frag)
                 for i, j in T.Parallel(block_C, dim_v):
@@ -138,12 +132,10 @@ def _bwd_parallel_tl(
                 )
 
                 T.copy(do[bid, hid, tid * block_C : (tid + 1) * block_C, :], do_c, disable_tma=True)
-                # d_v_new_c = attn^T @ do_c (partial du)
                 T.clear(d_v_new_frag)
                 T.gemm(attn, do_c, d_v_new_frag, transpose_A=True)
                 T.copy(d_v_new_frag, d_v_new_c)
 
-                # d_attn = do_c @ v_new_c^T (causal masked)
                 T.clear(d_attn_frag)
                 T.gemm(do_c, v_new_c, d_attn_frag, transpose_B=True)
                 for i, j in T.Parallel(block_C, block_C):
@@ -160,7 +152,6 @@ def _bwd_parallel_tl(
                 T.copy(
                     k[bid, hid, tid * block_C : (tid + 1) * block_C, :], k_late, disable_tma=True
                 )
-                # dq/dk from d_attn
                 T.gemm(d_attn, k_late, d_q_c_frag)
                 T.copy(
                     d_q_c_frag,
@@ -177,7 +168,6 @@ def _bwd_parallel_tl(
                 )
 
                 T.clear(dh_frag)
-                # dh from q: q^T @ do
                 T.gemm(q_late, do_c, dh_frag, transpose_A=True)
 
                 w_late = T.alloc_shared([block_C, dim_k], dtype)

@@ -16,12 +16,8 @@ import torch
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    MLABwdCall,
-    MLADenseBwdInterface,
-    MLAVarlenBwdInterface,
-)
+from tileops.contracts.attention import MLABwdCall, MLADenseBwdInterface, MLAVarlenBwdInterface
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
 
 __all__ = ["MLADenseBwdKernel", "MLAVarlenBwdKernel"]

@@ -13,7 +13,7 @@ ALLOW = "lint: import-boundary" + " allow:"
 
 @pytest.fixture
 def src(tmp_path: Path) -> Path:
-    """A root whose ``src/tileops`` holds a module, a package and a private module."""
+    """A root with core modules under ``src/tileops`` and a kernel package under ``targets/``."""
     pkg = tmp_path / "src" / "tileops"
     for directory in ("_kernels/elementwise", "_kernels/gemm", "manifest", "trace"):
         (pkg / directory).mkdir(parents=True)

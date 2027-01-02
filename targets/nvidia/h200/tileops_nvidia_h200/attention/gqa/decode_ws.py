@@ -14,10 +14,11 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.attention import (
-    AttentionCall,
-    GQADenseFwdInterface,
+from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
+from tileops_nvidia_h200.attention._common import (
     check_head_groups,
+    contiguous_args,
+    dense_decode_region,
 )
 from tileops_nvidia_h200.attention.gqa.decode import GQADecodeKernel, dense_decode_program
 from tileops_nvidia_h200.attention.gqa.decode_common import (
@@ -441,7 +442,7 @@ class GQADecodeWSKernel(Kernel, GQADenseFwdInterface):
         builds for."""
         if call.return_lse:
             return "does not return the log-sum-exp"
-        if not (call.dense_decode_region or dense_decode_program(call) == "ws"):
+        if not (dense_decode_region(call) or dense_decode_program(call) == "ws"):
             return "does not serve this call"
         if call.fuse_rope:
             return "does not fuse RoPE"
@@ -459,7 +460,7 @@ class GQADecodeWSKernel(Kernel, GQADenseFwdInterface):
         """The cache length is taken at runtime; the split count follows it per call."""
         # One query position sees every key, so only several positions compile the mask.
         args = dict(
-            **call.contiguous_args,
+            **contiguous_args(call),
             seq_len_q=call.max_seqlen_q,
             is_causal=call.is_causal and call.max_seqlen_q > 1,
         )

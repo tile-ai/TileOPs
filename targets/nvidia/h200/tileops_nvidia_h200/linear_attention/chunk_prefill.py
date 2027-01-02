@@ -1,5 +1,4 @@
-"""The chunked prefill shared by GDN, ungated DeltaNet and KDA: the gate cumsum, the block
-solve, the chunk preparation and the scan, planned to the device's shared memory."""
+"""GDN, ungated DeltaNet and KDA chunked prefill sized to the device's shared memory."""
 
 import torch
 
@@ -92,7 +91,6 @@ def launch_programs(
     dtype = Kernel.dtype_to_str(call.dtype)
     gate = solve = None
     if gate_mode == "head":
-        # Accumulates a head gate within each chunk.
         gate = CompiledProgram(
             prefill_chunk_local_cumsum_bthd_tl(
                 total,
@@ -104,7 +102,6 @@ def launch_programs(
             )
         )
     if gate_mode != "channel":
-        # Forms each chunk's inverse ahead of a head-gate or ungated scan.
         solve = CompiledProgram(
             prefill_blocksolve_A_bthd_tl(
                 total,
@@ -258,11 +255,9 @@ def _walk_grid(call, num_sequences):
 def _walk_sorts(call, num_sequences):
     """Whether the state walk of unequal packed lengths runs its sequences longest first.
 
-    Past one wave, a walk launched late finishes late: packed sequences launch their walks
-    sequence by sequence, longest first, in an order sorted on the device, so the longest
-    walks start in the first wave. Within one wave every walk starts at once, and one sequence
-    leaves no order to choose; both keep the interleaved order, as do equal lengths. Like the
-    walk's crossovers, the order is set for the SM90 walk.
+    Sorting on the device starts the longest walks in the first wave. SM90 packed calls with
+    multiple sequences and waves use sequence-major order; other calls and equal lengths
+    stay interleaved.
     """
     _, ctas = _walk_grid(call, num_sequences)
     return call.arch == 90 and call.varlen and num_sequences > 1 and ctas > call.sm_count

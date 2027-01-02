@@ -1,9 +1,4 @@
-"""What the sampling kernels that walk a row a tile at a time share.
-
-The two masks that settle a row's maximum before masking it share their launch plan, their
-read of a row, their masked write and their kernel base; the two draws share the barrier that meets a split
-row's totals, the lane sums and the warp fold that picks the entry a draw lands on.
-"""
+"""Shared row tiling, masking, and draw descent for sampling kernels."""
 
 from types import SimpleNamespace
 from typing import ClassVar
@@ -355,8 +350,7 @@ def mask_tiles(
 
 
 class RowMaskKernel(Kernel):
-    """A mask that settles a row's maximum before masking it: the offset limit of its
-    ``_THREADS``-wide blocks, and its tiles held in registers and in shared memory."""
+    """Share offset limits and on-chip tiles for masks that first settle the row maximum."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
     general: ClassVar[bool] = True

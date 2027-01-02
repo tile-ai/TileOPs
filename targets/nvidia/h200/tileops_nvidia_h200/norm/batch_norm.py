@@ -45,14 +45,10 @@ class _TiledPath:
         max_block_l = 512
         configs: list[dict] = []
 
-        # One tile per channel: the whole channel is the tile.
         if persistent_max_l >= L:
             configs += [{"block_l": L, "threads": t} for t in reduce_threads if L % t == 0]
 
-        # Several tiles per channel. block_l need not be a power of two, only
-        # the thread count must, so 448 is available at L=3136 where 512 is not.
-        # No pair repeats: threads separates these, and the entry above has
-        # block_l == L, which this loop excludes.
+        # Only the thread count must be a power of two; block_l need not be.
         for threads in reduce_threads:
             for k in range(max_block_l // threads, 0, -1):
                 block_l = threads * k
@@ -84,7 +80,6 @@ class _SplitPath:
 
     @property
     def default_config(self) -> dict:
-        # The untuned block width is the tiled path's untuned one.
         return {
             "splits": self.splits,
             "threads": _TiledPath.for_length(self.L)[0]["threads"],
@@ -138,7 +133,6 @@ class _BatchNormKernel(Kernel):
         for num_per_thread in (vector >> k for k in range(vector.bit_length())):
             if call.spatial % num_per_thread:
                 continue
-            # Halve the block while the channel would leave half of it empty.
             threads = cls._HOLDING_BLOCK_THREADS
             while threads > 32 and threads * num_per_thread >= L * 2:
                 threads //= 2

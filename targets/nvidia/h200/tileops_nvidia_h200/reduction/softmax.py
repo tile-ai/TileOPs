@@ -1,13 +1,9 @@
-"""Softmax / log-softmax forward kernels.
-
-  - softmax:     y[i,j] = exp(x[i,j] - max_i) / sum_i(exp(x[i,j] - max_i))
-  - log_softmax: y[i,j] = x[i,j] - max_i - log(sum_i(exp(x[i,j] - max_i)))
+"""Softmax / log-softmax forward kernels with ``-inf`` padding for unaligned rows.
 
 Three implementations, each stating the calls it serves over a :class:`SoftmaxCall`: a split
 across blocks for a handful of long rows, resident CTAs streaming the other rows no
 shared-memory tile holds, and the row kernel for rows one tile holds; ``softmax_on_chip``
-adds a cluster kernel for rows of 32768 elements or more on SM90. A row off the alignment
-loads ``-inf`` past its end.
+adds a cluster kernel for rows of 32768 elements or more on SM90.
 """
 
 import math
@@ -54,15 +50,11 @@ __all__ = [
 
 @target_cache(maxsize=32)
 def _softmax_streaming_kernel(M, N, op_kind, dtype, out_dtype, ctas, ctas_per_sm, held_bytes):
-    """Build the two-pass softmax/log_softmax for rows no CTA holds on chip.
+    """Build two-pass softmax/log_softmax for rows no CTA holds on chip.
 
-    ``ctas`` resident CTAs walk the rows in turn. The first pass reads a row in tiles of
-    ``threads * accesses`` vectors and folds each thread's running ``(max, sum)`` with the
-    online recurrence; the pairs then fold across the warp by shuffles and across warps
-    through shared memory. The second pass reads the row again from the far end, where
-    the tiles read last are likeliest still in L2, and writes the result. The first
-    tiles of a row, as many whole ones as ``held_bytes`` of shared memory take, are kept
-    from the first pass, so the second reads them from shared memory instead.
+    Resident CTAs reuse an online fp32 ``(max, sum)`` reduction over ``threads * accesses``
+    vectors per tile. Keep the first whole tiles within *held_bytes* in shared memory.
+    Read remaining tiles backwards on the second pass to reuse the most recent L2 lines.
     """
     itemsize = getattr(torch, dtype).itemsize
     vec = math.gcd(N, VECTOR_ACCESS_BYTES // itemsize)
@@ -275,7 +267,6 @@ def _softmax_kernel_single(M: int, N: int, op_kind: str, dtype: str, out_dtype: 
 
                 if _stages_row:
                     if _needs_pad:
-                        # Element-wise load, masked for padding columns and the row tail.
                         for i in T.serial(block_m):
                             for j in T.Parallel(N_padded):
                                 staged[i, j] = T.if_then_else(
@@ -310,7 +301,6 @@ def _softmax_kernel_single(M: int, N: int, op_kind: str, dtype: str, out_dtype: 
                 T.reduce_sum(x_f32, row_sum, dim=1)
 
                 if op_kind == "softmax":
-                    # One reciprocal per row, then a multiply per element.
                     for i in T.Parallel(block_m):
                         row_scale[i] = 1.0 / row_sum[i]
                     for i in T.serial(block_m):
@@ -339,13 +329,10 @@ def _softmax_kernel_single(M: int, N: int, op_kind: str, dtype: str, out_dtype: 
 def _softmax_split_finalize_kernel(
     M: int, N: int, op_kind: str, dtype: str, out_dtype: str, seg_n: int, threads: int
 ):
-    """Fold per-segment ``(max, sum)`` and write one normalized segment per block.
+    """Fold segment ``(max, sum)`` pairs and write one normalized segment per block.
 
-    The statistics are folded across the block, and the row's scale -- a
-    reciprocal for softmax, a log for log_softmax -- is taken once before the
-    block walks its segment, as in ``_softmax_kernel_single``: a per-thread
-    serial fold costs ``num_segs`` dependent exponentials in every lane, and a
-    divide or a log inside the element loop is paid once per element.
+    A block-wide fold avoids per-lane chains of dependent exponentials. Compute the
+    reciprocal or log once per block to avoid repeating it per element.
     """
     num_segs = ceil_div(N, seg_n)
     fold = make_block_split_fold(num_segs, threads)
@@ -398,12 +385,10 @@ def _softmax_split_finalize_kernel(
 def _softmax_fused_split_kernel(
     M: int, N: int, op_kind: str, dtype: str, out_dtype: str, seg_n: int, threads: int
 ):
-    """Normalize a few long rows in one kernel, reading each row once: a block keeps its segment in
-    registers across a grid barrier (:meth:`fused_split_threads` says the grid can take one) and
-    rescales it by ``exp(seg_max - row_max)``.
+    """Normalize long rows in one read, keeping segments in registers across a grid barrier.
 
-    A segment of only ``-inf`` holds zeros, so it contributes nothing; an all -inf row still
-    reads NaN, as torch's.
+    ``fused_split_threads`` must admit the grid. Rescale by ``exp(seg_max - row_max)``.
+    An all -inf row returns NaN.
     """
     num_segs = ceil_div(N, seg_n)
     fold = make_block_split_fold(num_segs, threads)
@@ -437,11 +422,7 @@ def _softmax_fused_split_kernel(
                     )
                 T.fill(seg_m, -T.infinity("float32"))
                 T.reduce_max(held, seg_m, dim=1, clear=False)
-                # A segment of only -inf shifts by zero instead of by its own
-                # -inf, which would leave every lane the NaN of exp(-inf - -inf).
-                # Shifting by zero leaves exp(-inf) = 0, so the segment sums to
-                # zero and contributes nothing; the test is the row's, so it is
-                # taken once here rather than at every element.
+                # Shift an all -inf segment by zero so it contributes 0, not NaN.
                 shift[0] = T.if_then_else(
                     seg_m[0] == -T.infinity("float32"), T.cast(0.0, "float32"), seg_m[0]
                 )
@@ -554,13 +535,10 @@ class PlannedSoftmaxKernel(_SoftmaxKernelBase):
 
 
 class SoftmaxSplitKernel(_SoftmaxKernelBase):
-    """Softmax / log-softmax of a handful of long rows, split into segments across blocks.
+    """Softmax / log-softmax for long rows with a nonzero ``split_seg_n``.
 
-    Where the grid is co-resident and a segment fits twice in registers, one kernel
-    keeps each segment in registers across a grid barrier and reads the row once;
-    otherwise one launch writes each segment's fp32 ``(max, sum)``, shared with
-    logsumexp, and a second folds them and normalizes one segment per block. Serves the
-    calls with a :meth:`split_seg_n`.
+    Use a fused launch only if ``fused_split_threads`` admits the co-resident grid;
+    otherwise compute fp32 segment statistics and normalize in a second launch.
     """
 
     @classmethod
@@ -579,8 +557,7 @@ class SoftmaxSplitKernel(_SoftmaxKernelBase):
         return restore_same_shape(y, self.call.shape, (self.call.axis,))
 
     def _launcher(self, cfg: dict) -> Callable:
-        """What one launch runs on the rows: the fused split with its statistics, or the
-        partials and the finalize."""
+        """Compile the fused split or the partials and finalize launches."""
         call = self.call
         seg_n = self.split_seg_n(call)
         num_segs = ceil_div(call.n, seg_n)
@@ -616,12 +593,7 @@ class SoftmaxSplitKernel(_SoftmaxKernelBase):
 
 
 class SoftmaxStreamingKernel(_SoftmaxKernelBase):
-    """Softmax / log-softmax of rows no shared-memory tile holds, from resident CTAs.
-
-    Resident CTAs walk the rows in turn; each row is read twice, the second time from
-    the far end, except its first tiles, which wait in shared memory between the passes.
-    Serves the rows no shared-memory tile holds, except those :class:`SoftmaxSplitKernel`
-    splits.
+    """Softmax / log-softmax for rows that fit no shared tile and are not handled by the split.
 
     A tile is 16384 elements, four 16-byte vectors a thread: 512 threads of a 16-bit
     dtype, 1024 of fp32. Each SM is given 1024 threads, which leaves every thread 64
@@ -660,8 +632,7 @@ class SoftmaxStreamingKernel(_SoftmaxKernelBase):
 
     @property
     def autotune_configs(self) -> list[dict]:
-        """The default alone: tuning repeats one candidate back to back, which reads the
-        row out of L2 and ranks a schedule this kernel never runs as."""
+        """Use only the default: repeated tuning reads from L2, unlike this kernel's schedule."""
         return [self.default_config]
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -671,12 +642,10 @@ class SoftmaxStreamingKernel(_SoftmaxKernelBase):
 
 
 class SoftmaxKernel(SoftmaxFamilyRowKernel, _SoftmaxKernelBase):
-    """Softmax / log-softmax of rows one shared-memory tile holds, ``block_m`` rows a block.
+    """General softmax / log-softmax for rows fitting one shared-memory tile.
 
-    The general implementation: it runs where no specialised one applies. A softmax row
-    of whole thread-wide vectors, one a block, is held in registers (``_held_row``); every
-    other row is normalized from its tile, and non-aligned N is masked inside the kernel.
-    Tunes ``block_m`` and ``threads``.
+    Tunes ``block_m`` and ``threads``. ``_softmax_kernel_single`` selects register
+    or shared storage.
     """
 
     @classmethod

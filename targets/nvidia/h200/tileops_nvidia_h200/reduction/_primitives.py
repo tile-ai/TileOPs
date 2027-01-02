@@ -1,9 +1,7 @@
-"""Shared reduction primitives: launch planning, shared-memory arithmetic, the row layout the
-reduction kernels build on, and the engine reducing an ``(A, B)`` buffer down its rows.
+"""Shared reduction layouts, launch planning and row-folding primitives.
 
-A reduction kernel reduces the trailing axis of an ``(M, N)`` buffer; permuting and
-flattening the op's tensor to it is the kernel's business. ``axes`` is the sorted tuple of
-non-negative axes the reduction runs over.
+Kernels reduce the trailing axis of an ``(M, N)`` buffer and handle input permutation
+and flattening themselves. ``axes`` is a sorted tuple of non-negative reduction axes.
 """
 
 import functools
@@ -299,12 +297,10 @@ class BlockConfigPlanner:
         return widest(self.smem_budget - self.workspace_bytes)
 
     def tile_n_candidates(self, block_m: int, threads: int) -> list[int]:
-        """Return buildable tile widths to time for this pair, widest first.
+        """Return buildable tile widths, widest first, or an empty list if none fit.
 
-        The widest is regularly beaten by a narrower tile trading one global
-        pass for a better shared-memory stride, so the next tile counts follow
-        it.  Only widths `reject_tile_n` accepts: the widest tile that fits shared memory
-        need not divide across the block.  Empty when the pair can build no tile at all.
+        Narrower tiles can improve shared-memory stride. ``reject_tile_n`` also checks that
+        the width divides across the block; fitting shared memory alone is insufficient.
         """
         try:
             default = self.tiled_tile_n(block_m, threads)
@@ -474,16 +470,13 @@ def tune_by_forward(
     rep: int = 10,
     forward=None,
 ) -> None:
-    """Set ``kernel.config`` to the candidate with the lowest :func:`candidate_busy_ms`, or to
-    ``default_config`` where the kernel declares no candidates.
+    """Choose the lowest ``candidate_busy_ms`` config, or the default if there are no candidates.
 
     Args:
-        kernel: The kernel whose ``config`` is being chosen.
-        probe_inputs: What to call with.
         warmup: Untimed calls per candidate.
         rep: Timed calls per candidate.
-        forward: What to call; defaults to ``kernel.forward``. A kernel that reshapes inside
-            ``forward`` passes its row-level entry point, so the permute is not timed.
+        forward: Callable receiving *probe_inputs*, defaulting to ``kernel.forward``.
+            Pass a row-level entry point to exclude input permutation from timing.
     """
     call = kernel.forward if forward is None else forward
     configs = kernel.autotune_configs
@@ -583,12 +576,9 @@ class RowTiledAutotuneMixin:
         return self._planner.tile_n_for(block_m, max(AUTOTUNE_THREADS))
 
     def _tile_n_candidates(self) -> list[int]:
-        """Candidate tile_n values for autotuning, descending, at most ``_MAX_TILE_N_CANDIDATES``
-        (each distinct value is a recompilation).
+        """Return at most ``_MAX_TILE_N_CANDIDATES`` widths, descending; each requires a rebuild.
 
-        ``[0]`` where the heuristic tile_n is 0 (one tile): tuning varies block_m and threads only.
-        Otherwise the heuristic tile_n and those block_m 2 and 4 give, with a half step aligned to
-        ``ALIGNMENT`` where those add nothing.
+        ``[0]`` means the heuristic needs one tile, so only ``block_m`` and ``threads`` are tuned.
         """
         default_tn = self._tile_n_for_block_m(1)
         if default_tn == 0:
@@ -1243,3 +1233,30 @@ def fold_rows_kernel(
         return main
 
     return _func
+
+
+def edge_axis_split(ndim: int, axes: tuple[int, ...]) -> tuple[int, int]:
+    """Split *axes* into ``(leading, trailing)`` counts when they hug both edges.
+
+    Returns ``(0, 0)`` unless *axes* is a non-empty prefix plus a non-empty suffix with at least
+    one kept axis in between.
+    """
+    k = 0
+    while k < len(axes) and axes[k] == k:
+        k += 1
+    j = len(axes) - k
+    if k == 0 or j == 0:
+        return (0, 0)
+    if tuple(axes[k:]) != tuple(range(ndim - j, ndim)):
+        return (0, 0)
+    if k + j >= ndim:
+        return (0, 0)
+    return (k, j)
+
+
+def edge_extents(shape: tuple[int, ...], k: int, j: int) -> tuple[int, int, int]:
+    """The ``(lead, kept, trail)`` extents of *shape* around a *k*-axis prefix and a *j*-axis
+    suffix.
+    """
+    end = len(shape) - j
+    return prod(shape[:k]), prod(shape[k:end]), prod(shape[end:])

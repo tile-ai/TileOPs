@@ -1459,7 +1459,6 @@ def _gqa_dense_persistent_d128_kernel(
     def attention(Q, K, V, O, Sinks, Lse):
         num_q_tiles = T.ceildiv(seq_len_q, block_M)
         num_tiles = num_q_tiles * H * B
-        # Work item ``i`` is part ``i / num_tiles`` of tile ``i % num_tiles``.
         num_items = num_tiles * num_splits
         with T.Kernel(T.min(num_ctas, num_items), threads=384) as cta:
             tiles_of_cta = tiles_of_cta_count(cta, num_items)

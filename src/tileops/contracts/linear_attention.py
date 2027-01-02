@@ -1,5 +1,5 @@
-"""The facts of one DeltaNet, Gated DeltaNet (GDN) or Gated Linear Attention (GLA) call that its
-in-tree kernels select and build on, and the kernel interfaces their implementations inherit.
+"""Linear-attention call specs and kernel interfaces: DeltaNet, Gated DeltaNet (GDN), Kimi Delta
+Attention (KDA) and Gated Linear Attention (GLA).
 """
 
 import dataclasses
@@ -29,60 +29,7 @@ __all__ = [
     "GLAFwdInterface",
     "KDACall",
     "KDAFwdInterface",
-    "StateInput",
-    "dense_refusal",
-    "extents_refusal",
-    "head_count_refusal",
-    "square_state_refusal",
-    "unsupported_refusal",
 ]
-
-
-def head_count_refusal(*counts: int) -> str | None:
-    """Why no in-tree linear-attention kernel serves these head counts, or ``None``.
-
-    An odd count above one is declined: no model splits its state that way.
-    """
-    for count in counts:
-        if count != 1 and count % 2:
-            return f"requires an even head count or a single head, got {count}"
-    return None
-
-
-def square_state_refusal(call: CallSpec) -> str | None:
-    """Why no in-tree linear-attention kernel serves this state's width, or ``None``: each
-    serves a square state 64 or 128 wide.
-    """
-    if call.dim_k != call.dim_v or call.dim_k not in (64, 128):
-        return "does not support K and V other than matching 64 or 128"
-    return None
-
-
-def unsupported_refusal(*pairs: tuple[str, bool]) -> str | None:
-    """``"does not support "`` and the name of each ``(name, present)`` pair that is present,
-    or ``None`` when none is.
-    """
-    unsupported = [name for name, present in pairs if present]
-    if unsupported:
-        return "does not support " + ", ".join(unsupported)
-    return None
-
-
-class StateInput:
-    """A kernel built to read ``initial_state`` exactly when ``has_initial_state``; a build
-    that reads none is handed the one-element float32 ``_unread`` its constructor makes.
-    """
-
-    has_initial_state: bool
-    _unread: torch.Tensor
-
-    def _state_in(self, initial_state: torch.Tensor | None) -> torch.Tensor:
-        """The state the build's launches read: the caller's, or one they never read."""
-        if not self.has_initial_state:
-            return self._unread
-        if initial_state is None:
-            raise ValueError("the build reads initial_state, but the call passed none")
-        return initial_state
 
 
 @dataclasses.dataclass(frozen=True)
@@ -155,7 +102,7 @@ class GLADecodeCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class GDNCall(CallSpec):
-    """One GDN inference call, with the recurrence semantics the op fixed.
+    """One GDN inference call.
 
     ``pooled`` is whether ``state_indices`` maps each sequence to its slots of a state
     pool, and ``rollback`` whether ``num_accepted_tokens`` is passed with a slot a token;
@@ -188,8 +135,8 @@ class GDNCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class KDACall(CallSpec):
-    """One Kimi Delta Attention (KDA) call, with the recurrence semantics the op fixed: the
-    gated delta rule with one log-space decay per key channel.
+    """One Kimi Delta Attention (KDA) call, the gated delta rule with one log-space decay per key
+    channel.
     """
 
     batch: int = 0
@@ -217,26 +164,6 @@ class KDACall(CallSpec):
     rollback: bool = False
     drafts: int = 0
 
-    @property
-    def chunk_refusal(self) -> str | None:
-        """Why no in-tree Kimi Delta Attention program serves this call, or ``None``.
-
-        Every implementation asks this first, then refuses the lengths, widths and state
-        layouts it does not serve.
-        """
-        reason = unsupported_refusal(
-            ("use_beta_sigmoid_in_kernel=True", self.beta_sigmoid),
-            ("allow_neg_eigval=True", self.allow_neg_eigval),
-        ) or head_count_refusal(self.heads, self.value_heads)
-        if reason is not None:
-            return reason
-        if self.value_heads % self.heads != 0:
-            return f"requires HV a multiple of H, got {self.value_heads} and {self.heads}"
-        # The chunk-local half stages the value tile in the buffers it sized for a
-        # key tile, so the two widths have to agree, as they do in every model that
-        # runs this recurrence.
-        return square_state_refusal(self)
-
 
 class DeltaNetChunkFwdInterface(KernelInterface):
     """Chunked ungated delta rule, forward, keeping what the backward reads."""
@@ -246,11 +173,10 @@ class DeltaNetChunkFwdInterface(KernelInterface):
     @abstractmethod
     def forward(
         self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, beta: torch.Tensor
-    ) -> tuple[torch.Tensor, ...]:
-        """Run the chunked recurrence; nothing is written in place.
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Run the chunked recurrence.
 
-        Every tensor is on ``call.device`` in ``call.dtype``, in BHSD layout; the op passes
-        them as the caller gave them, so an implementation reads their strides.
+        Every tensor is in ``call.dtype``, in BHSD layout, with any strides.
 
         Args:
             q: ``(batch, heads, seq_len, dim_k)``.
@@ -286,11 +212,10 @@ class DeltaNetChunkBwdInterface(KernelInterface):
         w: torch.Tensor,
         u: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Propagate *do* back through the chunked recurrence; nothing is written in place.
+        """Propagate *do* back through the chunked recurrence.
 
-        Every tensor is on ``call.device`` in BHSD layout, in ``call.dtype`` but the
-        ``float32`` *S*; the last five are what the forward returned. The op passes them as
-        the caller gave them, so an implementation reads their strides.
+        Every tensor is in BHSD layout, in ``call.dtype`` but the ``float32`` *S*; the last five
+        are what the forward returned. Each may have any strides.
 
         Args:
             do: ``(batch, heads, seq_len, dim_v)`` gradient of the output.
@@ -323,10 +248,9 @@ class DeltaNetDecodeFwdInterface(KernelInterface):
         beta: torch.Tensor,
         state: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Advance the state by one token and read the output off it; nothing is written in place.
+        """Advance the state by one token and read the output off it.
 
-        Every tensor is on ``call.device`` in ``call.dtype``, in BHD layout; the op passes
-        them as the caller gave them, so an implementation reads their strides.
+        Every tensor is in ``call.dtype``, in BHD layout, with any strides.
 
         Args:
             q: ``(batch, heads, dim_k)``.
@@ -359,21 +283,24 @@ class DeltaNetFwdInterface(KernelInterface):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run the recurrence from *initial_state* over the call's sequence.
 
-        Every tensor is contiguous on ``call.device`` but ``cu_seqlens_cpu``, and nothing is
-        written in place. ``beta`` already carries the transformed update strength.
+        Every tensor is contiguous but ``cu_seqlens_cpu``. ``beta`` already carries the
+        transformed update strength.
 
         Args:
             q: ``(batch, seq_len, heads, dim_k)`` in ``call.dtype``.
             k: ``(batch, seq_len, heads, dim_k)`` in ``call.dtype``.
             v: ``(batch, seq_len, heads, dim_v)`` in ``call.dtype``.
             beta: ``(batch, seq_len, heads)`` in ``call.dtype``.
-            initial_state: ``float32`` ``(batch, heads, dim_k, dim_v)``, or ``None`` for zero.
-            cu_seqlens: ``int64`` packed sequence offsets, passed exactly when ``call.varlen``.
+            initial_state: ``float32`` ``(call.num_sequences, heads, dim_k, dim_v)``, or ``None``
+                for zero.
+            cu_seqlens: ``int64`` packed sequence offsets, passed exactly when ``call.varlen``;
+                *batch* is then 1.
             cu_seqlens_cpu: The same offsets on the CPU, or ``None``.
 
         Returns:
             New ``(o, final_state)``: ``o`` shaped like *v* in ``call.dtype``, and the
-            ``float32`` ``(batch, heads, dim_k, dim_v)`` state after the last step.
+            ``float32`` ``(call.num_sequences, heads, dim_k, dim_v)`` state after each
+            sequence's last step.
         """
 
 
@@ -391,10 +318,9 @@ class GLAChunkFwdInterface(KernelInterface):
         g: torch.Tensor,
         initial_state: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Run the chunked gated recurrence; nothing is written in place.
+        """Run the chunked gated recurrence.
 
-        Every tensor is on ``call.device`` in BTHD layout; the op passes them as the caller
-        gave them, so an implementation reads their strides.
+        Every tensor is in BTHD layout, with any strides.
 
         Args:
             q: ``(batch, seq_len, heads, dim_k)`` in ``call.dtype``.
@@ -428,11 +354,10 @@ class GLAChunkBwdInterface(KernelInterface):
         do: torch.Tensor,
         dht: torch.Tensor,
         has_initial_state: bool = False,
-    ) -> tuple[torch.Tensor | None, ...]:
-        """Propagate *do* and *dht* back through the recurrence; nothing is written in place.
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Propagate *do* and *dht* back through the recurrence.
 
-        Every tensor is on ``call.device`` in BTHD layout; the op passes them as the caller
-        gave them, so an implementation reads their strides.
+        Every tensor is in BTHD layout, with any strides.
 
         Args:
             q: ``(batch, seq_len, heads, dim_k)`` in ``call.dtype``.
@@ -466,10 +391,9 @@ class GLADecodeFwdInterface(KernelInterface):
         gk: torch.Tensor,
         state: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Advance the state by one token and read the output off it; nothing is written in place.
+        """Advance the state by one token and read the output off it.
 
-        Every tensor is on ``call.device`` in ``call.dtype``, in BHD layout; the op passes
-        them as the caller gave them, so an implementation reads their strides.
+        Every tensor is in ``call.dtype``, in BHD layout, with any strides.
 
         Args:
             q: ``(batch, heads, dim_k)``.
@@ -524,23 +448,23 @@ class GDNFwdInterface(KernelInterface):
             beta: ``(batch, seq_len, value_heads)`` in ``call.dtype``.
             initial_state: ``float32`` ``(n, value_heads, dim_k, dim_v)``, value-major
                 ``(n, value_heads, dim_v, dim_k)`` when ``call.state_v_first``, or ``None``
-                for zero. A pool has one row per physical slot. Otherwise ``n`` is the
-                batch size or the packed sequence count under ``call.varlen``.
+                for zero. ``n`` is the slots of the pool when ``call.pooled``, otherwise
+                ``call.num_sequences``.
             cu_seqlens: ``int64`` packed sequence offsets, passed exactly when ``call.varlen``.
             cu_seqlens_cpu: The same offsets on the CPU, or ``None``.
             A_log: ``float32`` ``(value_heads,)``, passed exactly when ``call.gate_in_kernel``.
             dt_bias: ``float32`` ``(value_heads,)``, passed exactly when ``call.gate_in_kernel``.
-            state_indices: ``int32`` ``(n,)``, passed exactly when ``call.pooled``: sequence
-                ``i`` starts from ``initial_state[state_indices[i]]`` and its final state is
-                written back there. *initial_state* is then a pool of states, one a slot, the
+            state_indices: ``int32`` ``(call.num_sequences,)``, passed exactly when ``call.pooled``:
+                sequence ``i`` starts from ``initial_state[state_indices[i]]`` and its final state
+                is written back there. *initial_state* is then a pool of states, one a slot, the
                 slots other than -1 distinct across the call. Under ``call.rollback`` it is
-                ``(n, L)``, one slot a token: the state after token ``t`` of sequence ``i`` is
-                written to ``initial_state[state_indices[i, t]]``, a sequence holding at most
-                ``L`` tokens. A slot of -1 is never written; a sequence starting from
-                it has unspecified outputs and leaves unspecified states in its other slots.
-            num_accepted_tokens: ``int32`` ``(n,)``, passed exactly when ``call.rollback``:
-                sequence ``i`` starts from ``initial_state[state_indices[i, a - 1]]``, ``a`` its
-                entry, at least 1 and at most ``L``.
+                ``(call.num_sequences, L)``, one slot a token: the state after token ``t`` of
+                sequence ``i`` is written to ``initial_state[state_indices[i, t]]``, a sequence
+                holding at most ``L`` tokens. A slot of -1 is never written; a sequence starting
+                from it has unspecified outputs and leaves unspecified states in its other slots.
+            num_accepted_tokens: ``int32`` ``(call.num_sequences,)``, passed exactly when
+                ``call.rollback``: sequence ``i`` starts from ``initial_state[state_indices[i, a -
+                1]]``, ``a`` its entry, at least 1 and at most ``L``.
             out: Optional contiguous destination shaped like *v*.
             has_initial_state: Optional pooled prefill mask. False skips reading a slot.
 
@@ -589,8 +513,8 @@ class KDAFwdInterface(KernelInterface):
             beta: ``(batch, seq_len, value_heads)`` in ``call.dtype``.
             initial_state: ``float32`` ``(n, value_heads, dim_k, dim_v)``,
                 value-major ``(n, value_heads, dim_v, dim_k)`` when
-                ``call.state_v_first``, or ``None`` for zero. ``n`` is the batch
-                size, or the packed sequence count under ``call.varlen``.
+                ``call.state_v_first``, or ``None`` for zero. ``n`` is the slots of
+                the pool when ``call.pooled``, otherwise ``call.sequences``.
             cu_seqlens: ``int64`` packed sequence offsets, passed exactly when
                 ``call.varlen``.
             cu_seqlens_cpu: The same offsets on the CPU, or ``None``.
@@ -640,36 +564,21 @@ class GLAFwdInterface(KernelInterface):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run the recurrence from *initial_state* over the call's sequence.
 
-        Every tensor is contiguous on ``call.device`` but ``cu_seqlens_cpu``, and nothing
-        is written in place.
+        Every tensor is contiguous but ``cu_seqlens_cpu``.
 
         Args:
             q: ``(batch, seq_len, heads, dim_k)`` in ``call.dtype``.
             k: ``(batch, seq_len, heads, dim_k)`` in ``call.dtype``.
             v: ``(batch, seq_len, heads, dim_v)`` in ``call.dtype``.
             g: ``(batch, seq_len, heads, dim_k)`` log-space gate in ``call.dtype``.
-            initial_state: ``float32`` ``(batch, heads, dim_k, dim_v)``, or ``None`` for zero.
-            cu_seqlens: ``int64`` packed sequence offsets, passed exactly when ``call.varlen``.
+            initial_state: ``float32`` ``(call.num_sequences, heads, dim_k, dim_v)``, or ``None``
+                for zero.
+            cu_seqlens: ``int64`` packed sequence offsets, passed exactly when ``call.varlen``;
+                *batch* is then 1.
             cu_seqlens_cpu: The same offsets on the CPU, or ``None``.
 
         Returns:
             New ``(o, final_state)``: ``o`` shaped like *v* in ``call.dtype``, and the
-            ``float32`` ``(batch, heads, dim_k, dim_v)`` state after the last step.
+            ``float32`` ``(call.num_sequences, heads, dim_k, dim_v)`` state after each
+            sequence's last step.
         """
-
-
-def dense_refusal(call: GLACall) -> str | None:
-    """Why *call* is not a dense (not packed) call with K = V in {64, 128} in fp16 or bf16."""
-    if call.varlen:
-        return "serves a dense call, not a packed one"
-    return extents_refusal(call)
-
-
-def extents_refusal(call: GLACall) -> str | None:
-    """Why the in-tree GLA kernels do not compile *call*'s head count, widths and dtype."""
-    reason = head_count_refusal(call.heads) or square_state_refusal(call)
-    if reason is not None:
-        return reason
-    if call.dtype not in (torch.float16, torch.bfloat16):
-        return f"requires float16 or bfloat16, got {call.dtype}"
-    return None

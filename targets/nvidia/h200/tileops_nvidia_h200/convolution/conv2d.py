@@ -424,9 +424,7 @@ def _conv2d_depthwise_kernel(
 ):
     """Build the depthwise Conv2d program: one input channel feeds one output channel.
 
-    The grouped kernel reaches this shape with a GEMM whose M is the group's one output
-    channel, so a tile of ``block_m`` rows carries one useful row. This one multiplies and
-    accumulates directly instead, the way the Conv1d depthwise path does.
+    Accumulate directly because a grouped GEMM tile would have only one useful row.
     """
     accum_dtype = "float"
     out_hw = out_h * out_w
@@ -836,7 +834,6 @@ class Conv2dSymmetricKernel(Kernel, Conv2dFwdInterface):
             "enable_rasterization": True,
         }
         if self.build_target.arch == 90 and self.dtype in (torch.float16, torch.bfloat16):
-            # The wide tile for large channel counts.
             wide_m, wide_n, wide_k, wide_stages = 128, 256, 64, 3
             if self.c_out <= 64:
                 tile = {
@@ -1034,8 +1031,7 @@ class GroupConv2dKernel(GroupedConv, _GatheredConv2dKernel):
 
 
 class DepthwiseConv2dKernel(DepthwiseConv, GroupConv2dKernel):
-    """Depthwise Conv2d: one input and one output channel per group, accumulated directly
-    over the window instead of through an implicit GEMM."""
+    """Depthwise Conv2d with one input and output channel per group, accumulated directly."""
 
     preferred_over = frozenset({"group_conv2d"})
 
@@ -1165,9 +1161,7 @@ class DepthwiseConv2dWarpKernel(LaunchForward, Kernel, Conv2dFwdInterface):
 class Conv2d1x1Kernel(Kernel, Conv2dFwdInterface):
     """Dense 1x1 Conv2d, which lowers to a pointwise GEMM over the channel axis.
 
-    A 1x1 window is symmetric, so this region nests inside
-    :class:`Conv2dSymmetricKernel`'s wherever the channel count admits it; the
-    pointwise program has no window to gather and wins there.
+    Preferred over ``Conv2dSymmetricKernel`` where both apply because no window needs gathering.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -1219,9 +1213,8 @@ class Conv2d1x1Kernel(Kernel, Conv2dFwdInterface):
 
     @property
     def autotune_configs(self) -> list[dict]:
-        # A 32-wide n tile, which the rest of the family does not reach: the block
-        # count is C_out * H * W / (block_m * block_n), and a pointwise row over a
-        # small map has no other way to fill the device.
+        # A 32-wide n tile increases the block count on small maps:
+        # C_out * H * W / (block_m * block_n).
         return conv_autotune_configs(
             self.dtype,
             self.build_target.smem_budget,

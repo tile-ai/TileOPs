@@ -75,27 +75,27 @@ The generated signature check is the only dtype gate, and every eager call is he
 
 **`refusal(call)` states the calls an implementation serves.** It returns `None` for a call the implementation serves and names the limit it hits otherwise; an override that narrows a base class ends with `super().refusal(call)`. An op checks no implementation's limits, and the signature holds only what the algorithm requires ([manifest.md § Refinements](manifest.md#refinements)). Why: each implementation answers for itself.
 
-**Precedence picks among the available implementations that serve the call.** `general` is below every other, and `preferred_over` names the implementations one wins over, transitively and acyclically; no winner is an error, several an ambiguity. Why: a declared relation composes implementations unaware of each other, where order or numeric priority cannot.
+**Precedence picks among the available implementations that serve the call.** `general` is below every other, and `preferred_over` names the implementations one wins over, transitively and acyclically; several winners are an error, and with none the next package is asked. Why: a declared relation composes implementations unaware of each other, where order or numeric priority cannot.
 
 **An entry is what `entry_for` builds, shared by build identity.** Dispatch memoization is bounded independently of build reuse. Tuning acts on the entry. Why: repeated calls need one lookup, while changing call facts must not grow dispatch state without bound.
 
 **Build reuse is scoped to compatible targets.** Cache identity includes the device type and build-relevant device facts. Compilation and tuning use the intended device even when another device is current.
 
-**Adding a kernel takes two hooks.** List the implementation in its family's registry, then state `refusal`, adding `preferred_over` only where it overlaps another non-general implementation. Undeclared, an implementation is available on the CUDA devices of every architecture, serves every call and has no precedence. Why: a single-implementation op only inherits its interface.
+**A kernel is listed in its family's registry.** It states `refusal` where it does not serve every call, and `preferred_over` where it overlaps another non-general implementation. Undeclared, an implementation is available on the CUDA devices of every architecture, serves every call and has no precedence. Why: a single-implementation op only inherits its interface.
 
-**A kernel package provides the kernels of kernel interfaces.** It registers a function per op that returns its kernels by key, and the built-in kernels are the default package. A call asks the package `target=` names first and the default one for what that package does not serve; `preferred_over` and `general` hold within one package. A package nobody names takes no call. Why: a package is written without knowing another's keys, and installing one must not change which kernel runs.
+**A kernel package provides the kernels of kernel interfaces.** It registers a function per op that returns its kernels by key, and the built-in kernels are the default package. A call asks the package `target=` names first and the default one for what that package does not serve; `preferred_over` and `general` hold within one package. A package other than the default one takes no call unless named. Why: a package is written without knowing another's keys, and installing one must not change which kernel runs.
 
 ### Target boundary
 
 **A target replaces the whole op.** A target that registers a builder for an op serves every call of it, and its kernel is called with the tensors its builder was described with. The op's own body is the in-tree implementation and does not run for a target.
 
-**A test adds an implementation under a new key**, never over an in-tree one. Why: each key has one implementation, so what selects a key is declared in one place.
+**A test adds an implementation under a new key**, never over an existing one. Why: each key has one implementation, so what selects a key is declared in one place.
 
-**The call device is decided once.** The generated check places the call. Selection reads that device's facts; the build and tuning run with it current, for an in-tree entry and a target alike. Why: a build may compile or allocate for the current device, and the kernel is keyed by the device it was built for.
+**The call device is decided once.** The generated check places the call. Selection reads that device's facts; the build and tuning run with it current, for a kernel package's entry and a target alike. Why: a build may compile or allocate for the current device, and the kernel is keyed by the device it was built for.
 
 **The op layer guarantees a target the manifest, aligned call tensors and written tensors that overlap no tensor their entry does not list and none whose shape and strides show it overlapping itself, and nothing more.** The generated checks run before the target is called. Every tensor is on the call device except those declaring `device: cpu`, every input the call does not write is contiguous, and the call, a caller-supplied output buffer included, meets the signature.
 
-**A traced op is one graph node whichever target serves it.** An op on the [compile boundary](#compile-dispatch-boundary) chooses between the in-tree kernels and a target inside its operator.
+**A traced op is one graph node whichever target serves it.** An op on the [compile boundary](#compile-dispatch-boundary) chooses between a kernel package and a target inside its operator.
 
 **A composite needs no builder of its own.** An op that builds no kernel of its own runs its composition when the target registers no builder for it; each sub-op, given the composite's `target`, settles on a target itself.
 
@@ -126,7 +126,7 @@ The specialization is everything the checks read. A plan holds no tensor of any 
 
 **A plan reuses decisions, never observations.** Every call observes the dispatcher state and its specialization, and a call the dispatcher would do more for than run the body goes through the registered operator. Storage relationships, enabled content checks, caller buffers, alignment, tensors and stream are read from the call itself, and one launch runs on one generation.
 
-**Every call checks what it returned.** The returned structure, each output's shape, dtype, device and layout, the identities of `out` and written inputs, and the storage fresh outputs own are checked on every call. A check is skipped only where the executor constructed the checked value itself. A previous success, an in-tree kernel or a reused plan proves nothing about this call. Numerical correctness belongs to tests ([testing.md](testing.md#shared-correctness-contract)).
+**Every call checks what it returned.** The returned structure, each output's shape, dtype, device and layout, the identities of `out` and written inputs, and the storage fresh outputs own are checked on every call. A check is skipped only where the executor constructed the checked value itself. A previous success, a default kernel or a reused plan proves nothing about this call. Numerical correctness belongs to tests ([testing.md](testing.md#shared-correctness-contract)).
 
 **Every call tensor an implementation receives starts on a 16-byte boundary.** Why: TMA descriptors and 16-byte vector loads fault on a misaligned base, and an implementation that aligned its own operands covered only those it remembered.
 
@@ -142,7 +142,7 @@ An op file is written slot by slot as [`op-slot-rules.md`](op-slot-rules.md) sta
 
 ## Implementing a Kernel
 
-The device-side interface an op depends on is specified in [`kernel_base.py`](../../src/tileops/_kernels/kernel_base.py).
+A kernel implements an interface of [`tileops.contracts.<family>`](../../src/tileops/contracts/) and inherits `Kernel` ([`kernel_base.py`](../../src/tileops/_kernels/kernel_base.py)).
 
 ## Compile Dispatch Boundary
 

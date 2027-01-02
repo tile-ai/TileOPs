@@ -80,7 +80,7 @@ repos:
         name: TileLang idiom lint
         entry: python scripts/lint/tilelang_idioms_lint.py
         language: python
-        files: ^((src/tileops|targets|tests|benchmarks|workloads)/.*\.py|(src/tileops|targets/[^/]+/[^/]+/[^/]+)/csrc/.*\.(h|cuh|hpp))$
+        files: ^((src/tileops|targets|tests|benchmarks|workloads)/.*\.py|(src/tileops/trace|targets/[^/]+/[^/]+/[^/]+)/csrc/.*\.(h|cuh|hpp))$
 
       - id: import-boundary-lint
         name: layer and package import boundary lint
@@ -167,7 +167,7 @@ repos:
         name: C++/CUDA sources belong in their package's csrc
         entry: C++/CUDA sources belong in the package's csrc/; reference them through its _csrc.csrc_path or csrc_include.
         language: fail
-        files: ^(src/tileops|targets/[^/]+/[^/]+/[^/]+)/(?!csrc/).*\.(c|cc|cpp|cxx|cu|cuh|h|hpp|inl)$
+        files: ^(src/tileops/(?!trace/csrc/)|targets/[^/]+/[^/]+/[^/]+/(?!csrc/)).*\.(c|cc|cpp|cxx|cu|cuh|h|hpp|inl)$
 
       - id: csrc-include-with-content-hash
         name: Pre-include csrc headers through the package's _csrc.csrc_include so TileLang's caches see header edits
@@ -180,7 +180,7 @@ repos:
         name: csrc header names live in namespace tileops
         entry: python scripts/lint/csrc_names_lint.py
         language: python
-        files: ^(src/tileops|targets/[^/]+/[^/]+/[^/]+)/csrc/.*\.(h|cuh|hpp)$
+        files: ^(src/tileops/trace|targets/[^/]+/[^/]+/[^/]+)/csrc/.*\.(h|cuh|hpp)$
 
       - id: native-source-strings-in-csrc
         name: C++/CUDA source strings belong in the package's csrc
@@ -198,7 +198,7 @@ repos:
     rev: v23.1.1
     hooks:
       - id: clang-format
-        files: ^(src/tileops|targets/[^/]+/[^/]+/[^/]+)/csrc/.*\.(c|cc|cpp|cxx|cu|cuh|h|hpp|inl)$
+        files: ^(src/tileops/trace|targets/[^/]+/[^/]+/[^/]+)/csrc/.*\.(c|cc|cpp|cxx|cu|cuh|h|hpp|inl)$
 
   - repo: https://github.com/executablebooks/mdformat
     rev: 0.7.22

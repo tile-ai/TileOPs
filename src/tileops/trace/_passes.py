@@ -49,7 +49,7 @@ from tileops.trace._state import MARKER, begin_build_epoch, build_state
 
 __all__ = ["is_traced", "lookup_meta", "lower", "strip"]
 
-_HELPER = (Path(__file__).resolve().parents[1] / "csrc" / "trace_helper.h").read_text()
+_HELPER = (Path(__file__).parent / "csrc" / "trace_helper.h").read_text()
 
 _META_ATTR = "tl.trace_meta_id"
 _META_REGISTRY: dict[int, dict] = {}

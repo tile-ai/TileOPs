@@ -60,8 +60,7 @@ def _holds_whole_vectors(n: int, threads: int, vec: int) -> bool:
 
 
 def _cluster_span(n: int, cluster: int, vec: int) -> int:
-    """Columns of a row of *n* each of *cluster* CTAs takes: whole vectors of *vec* elements,
-    so every span starts on a 16-byte boundary."""
+    """Columns per CTA, rounded to *vec*-element vectors for 16-byte-aligned starts."""
     return align_up(ceil_div(n, cluster), vec)
 
 
@@ -409,8 +408,7 @@ def _argreduce_output_kernel(
 def _argreduce_cta_kernel(
     M: int, N: int, op_kind: str, dtype: str, num_accumulators: int, cluster: int
 ):
-    """Build the block-per-row kernel for long rows, each row split across the ``cluster``
-    CTAs of a thread-block cluster (1: one CTA a row)."""
+    """Build long-row argreduce across *cluster* CTAs per row; 1 means one CTA per row."""
     vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize
     span = _cluster_span(N, cluster, vec)
     half = dtype in ("float16", "bfloat16")
@@ -577,12 +575,10 @@ def _argreduce_multicta_partial_kernel(
     dtype: str,
     num_accumulators: int,
 ):
-    """Build the partial stage for rows split across multiple blocks.
+    """Build partials for rows split across multiple blocks.
 
-    ``ctas_per_row`` is a tuning parameter: the trade between the block's serial
-    scan and a wider final pass moves with the shape. The tuner measures this
-    stage alone; the final pass grows slowly with the split, so its ranking can
-    differ from the pair's at the margin.
+    ``ctas_per_row`` is tunable. Timing covers only this stage, so its ranking may
+    differ from the complete two-pass operation.
     """
 
     @tilelang.jit(out_idx=[1, 2])
@@ -701,12 +697,7 @@ def _argreduce_multicta_final_kernel(
 
 
 class _ArgreduceKernelBase(Kernel, ArgreduceFwdInterface):
-    """What the three argmax/argmin programs share: the call they are built from and the
-    shape of their result.
-
-    Args:
-        call: The call this implementation serves.
-    """
+    """Shared call facts and result shaping for argmax/argmin programs."""
 
     supported_archs: list[int] = [80, 86, 89, 90, 100]
     # Independent (key, index) slots a thread folds into; each program's per-thread
@@ -886,12 +877,9 @@ class ArgreduceClusterKernel(_ArgreduceKernelBase):
 
 
 class ArgreduceSplitKernel(_ArgreduceKernelBase):
-    """Argmax/argmin of a few long rows, each split across blocks and merged in a second launch.
+    """Argmax/argmin of a few long rows with block partials merged in a second launch.
 
-    Splitting trades one block's serial scan for a second pass over the partials. It wins
-    while the row is long enough for the scan to dominate that pass and the rows alone
-    leave the device underused. The region declines a win on some mid-sized shapes rather
-    than take a loss on short ones. The blocks per row are tuned.
+    The block count per row is tunable.
     """
 
     @classmethod
@@ -910,8 +898,6 @@ class ArgreduceSplitKernel(_ArgreduceKernelBase):
 
     @property
     def default_config(self) -> dict:
-        # Only a default: the best split moves with the shape by more than an order of
-        # magnitude.
         split = min(16, self._max_split())
         return {"threads": 256, "ctas_per_row": split}
 
@@ -921,8 +907,7 @@ class ArgreduceSplitKernel(_ArgreduceKernelBase):
         return [{"threads": t, "ctas_per_row": c} for t in (128, 256, 512) for c in splits]
 
     def _max_split(self) -> int:
-        """The most blocks a row may split into: a chunk shorter than 512 cannot
-        amortize its share of the final pass."""
+        """Limit splits to chunks of at least 512 elements to amortize the final pass."""
         return max(1, self.N // 512)
 
     def _argreduce_rows(self, x: torch.Tensor) -> torch.Tensor:
@@ -941,16 +926,11 @@ class ArgreduceSplitKernel(_ArgreduceKernelBase):
 
 
 class ArgreduceStridedKernel(_ArgreduceKernelBase):
-    """Argmax/argmin along a short strided axis, read in place without a transpose.
-
-    A thread takes an output element and walks the axis, which reads the original buffer
-    coalesced. That pays only while the walk is short.
-    """
+    """Argmax/argmin along a short strided axis, read in place without a transpose."""
 
     @classmethod
     def refusal(cls, call: ArgreduceCall) -> str | None:
-        # A thread walks the whole axis, which pays only while the walk is short; it loses
-        # from 32 positions up.
+        # The per-thread serial axis walk becomes too costly at 32 positions.
         if call.inner_stride <= 1 or call.n > 16:
             return "serves a strided axis of at most 16 positions"
         return super().refusal(call)

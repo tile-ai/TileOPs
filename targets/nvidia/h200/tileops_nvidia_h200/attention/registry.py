@@ -103,9 +103,6 @@ GQA_DENSE = {
 
 KERNELS = {
     "BlockIndexPrepareFwdOp": {"prepare": BlockIndexPrepareKernel},
-    # On SM90 DSADecodeWSKernel serves value dim 512 and DSADecodeKernel the other widths it
-    # covers; DSADecodeBasicKernel serves every other architecture. Selection reads the
-    # device when a call arrives.
     "DSADenseFwdOp": {
         "dsa_decode_ws_kernel": DSADecodeWSKernel,
         "dsa_decode_kernel": DSADecodeKernel,

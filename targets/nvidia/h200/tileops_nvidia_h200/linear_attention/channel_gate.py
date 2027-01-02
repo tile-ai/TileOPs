@@ -414,7 +414,6 @@ def invert_coefficients(tx, block_size, chunk_size, x, scratch, m_s, p_s, d_s, d
     T.clear(scratch)
     T.gemm(m_s, p_s, scratch)
     T.sync_threads()
-    # Level 0: the coefficient gains its unit diagonal as it is stored.
     for i, j in T.Parallel(chunk_size, chunk_size):
         m_s[i, j] = T.cast(scratch[i, j], dtype) + T.cast(T.if_then_else(i == j, 1.0, 0.0), dtype)
     T.sync_threads()

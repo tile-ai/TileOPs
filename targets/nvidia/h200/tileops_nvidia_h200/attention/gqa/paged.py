@@ -17,11 +17,13 @@ import torch
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, WARPGROUP_THREADS, WGMMA_ROWS
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.attention import (
+from tileops.contracts.attention import AttentionCall, GQAPagedFwdInterface
+from tileops_nvidia_h200.attention._common import (
     ATTENTION_DTYPES,
-    AttentionCall,
-    GQAPagedFwdInterface,
     check_head_groups,
+    paged_args,
+    rope_args,
+    tensor_core_dim_refusal,
 )
 from tileops_nvidia_h200.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
 from tileops_nvidia_h200.attention.online_softmax import (
@@ -86,12 +88,9 @@ def _make_tile_parts(
     def as_q_dtype(value):
         return T.cast(value, dtype) if q_fp8 else value
 
-    # A tile starts at a multiple of block_N, so only a page at least that long holds one
-    # whole, and only then is it contiguous. A tile spanning several pages is gathered row by
-    # row, not copied per page: FlashAttention-3 draws the same line at page_size % kBlockN.
-    # An FP8 tile is gathered too, converting as it lands: a copied one would land in a
-    # staging buffer and convert in the compute stage, and the pipeline then buffers the
-    # converted tile per stage, which layout inference rejects.
+    # Tiles start at multiples of block_N; page_size must be divisible by block_N for
+    # contiguous copies. Other tiles gather row by row. FP8 also gathers, converting on load:
+    # layout inference rejects per-stage converted tiles from a copied staging buffer.
     one_page_holds_tile = page_size % block_N == 0 and not kv_fp8
     # Only the contiguous copy reads past the cache end; a gather clamps its rows. Warp
     # specialization cannot pipeline two loops over one set of buffers, so a warp
@@ -204,10 +203,8 @@ def _make_tile_parts(
 
     @T.macro
     def apply_mask(acc_s, key0, row0, rows, align, kv_len):
-        # Only a tile the cache end or a mask boundary cuts needs the per-element pass; one
-        # wholly inside every row's visible range keeps every score it computed. The tile's
-        # upper bound is set by its first row, which sees the fewest keys, and its lower
-        # bound by its last row, which sees the most.
+        # Only cache-end or mask-boundary tiles need per-element masking. The first query
+        # row sets the upper key bound; the last sets the lower bound.
         first_q = row0 // group + align
         last_q = T.min(row0 + block_M - 1, rows - 1) // group + align
         cut = key0 + block_N > kv_len
@@ -860,8 +857,8 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
             return "requires a query of the output dtype or, over an FP8 cache, FP8"
         if call.page_size <= 0:
             return "requires a positive page size"
-        if call.tensor_core_dim_refusal is not None:
-            return call.tensor_core_dim_refusal
+        if (reason := tensor_core_dim_refusal(call)) is not None:
+            return reason
         return None
 
     @staticmethod
@@ -877,7 +874,7 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
         identity, because the kernel is compiled for its architecture."""
         index = call.device_index
         args = dict(
-            **call.paged_args,
+            **paged_args(call),
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
             cache_dtype=call.cache_dtype or call.dtype,
@@ -891,7 +888,7 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
                 and call.max_seqlen_q * call.heads // call.heads_kv >= 128 * call.batch
             ),
             has_sinks=call.has_sinks,
-            **call.rope_args,
+            **rope_args(call),
         )
         return (*args.values(), index), lambda: cls(**args, device_index=index)
 
@@ -1114,9 +1111,8 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
     def _make_supply_prog(self):
         """Supply one complete packed call while autotuning.
 
-        Every tensor is built here: the query and the two pools carry a packed total this
-        kernel reads at run time, which the automatic supplier cannot draw from a symbolic
-        extent, and the lengths and the page table decide how many key tiles run at all.
+        The automatic supplier cannot infer packed totals from symbolic extents. Lengths
+        and the page table must also be supplied because they determine the key-tile count.
         """
         batch, width, page_size = self.batch, self.max_pages_per_req, self.page_size
         heads, heads_kv, dim, dtype = self.heads, self.heads_kv, self.dim, self.dtype
@@ -1190,8 +1186,7 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
         return max(min(self.batch, total_q), -(-rows // block_m), 1)
 
     def _sm_holds(self, config: dict) -> int:
-        """Split-scan CTAs of *config* one SM holds where the scan gathers or rotates keys; one
-        where it copies them unrotated."""
+        """Return resident split-scan CTAs per SM, or one for unrotated contiguous copies."""
         if self.page_size % config["block_N"] == 0 and not self.fuse_rope:
             return 1
         footprint = self._shared_bytes(config) + self._cta_reserved_bytes

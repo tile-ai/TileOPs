@@ -23,11 +23,8 @@ from tilelang import language as T
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, BLOCK_SHARED_BYTES_OPT_IN, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
-from tileops.contracts.linear_attention import (
-    GLAChunkBwdInterface,
-    GLAChunkCall,
-    head_count_refusal,
-)
+from tileops.contracts.linear_attention import GLAChunkBwdInterface, GLAChunkCall
+from tileops_nvidia_h200.linear_attention._common import head_count_refusal
 from tileops_nvidia_h200.linear_attention.gla.chunk_fwd import (
     GLAChunkLaunches,
     chunk_gate_cumsum,
@@ -485,8 +482,7 @@ def _gla_bwd_chunk_kernel(
 
 
 class GLAChunkBwdKernel(GLAChunkLaunches, Kernel, GLAChunkBwdInterface):
-    """GLA backward kernel: a chunk-parallel state-gradient update, a walk of the state
-    gradient with no matmul on its chain, and a chunk-parallel pass for dq, dk, dv and dg."""
+    """GLA backward computing dq, dk, dv and dg."""
 
     supported_archs: list[int] = [80, 89, 90]
 

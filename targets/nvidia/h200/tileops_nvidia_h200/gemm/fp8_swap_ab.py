@@ -94,21 +94,16 @@ def _stream_config(
     if deepest < min(2, rounds * k_iters):
         return None
     deepest = min(deepest, rounds * k_iters)
-    # The DRAM bandwidth times its loaded latency is what keeps the bandwidth busy (Little's
-    # law): past it a deeper ring queues loads without adding bandwidth. The loaded latency,
-    # in seconds, is calibrated on SM90, from the H200's in-flight target over its profile's
-    # HBM rate.
+    # Bandwidth times loaded latency keeps DRAM busy (Little's law); deeper rings only queue
+    # more loads. SM90 latency is in seconds: H200's in-flight byte target / HBM rate.
     loaded_latency = 2.328e-6
     in_flight_bytes = int(hbm_rate * loaded_latency)
     in_flight = min(deepest, -(-in_flight_bytes // (ctas * stage))) if in_flight_bytes else deepest
     if ring == "deepest" or (ring == "default" and (split_k > 2 or not in_flight_bytes)):
-        # A split past a pair adds a reduce kernel behind the stream. Calibrated on SM90, the
-        # in-flight ring speeds some of those calls and slows others, so they keep the deepest.
+        # Splits past a pair add a reduction launch; the in-flight ring is not reliably faster.
         stages = deepest
     elif ring == "default" and block_scaled and in_flight >= 8:
-        # Calibrated on SM90: a block-scaled stream runs at or near its fastest on 8 or 16
-        # stages, and between them it mostly runs slower. The ring rounds to the nearer power
-        # of two within the deepest ring, a tie going down.
+        # Block-scaled streams favor 8 or 16 stages; round to the nearer power of two, ties down.
         lower = 1 << (in_flight.bit_length() - 1)
         stages = 2 * lower if 2 * in_flight > 3 * lower and 2 * lower <= deepest else lower
     else:
@@ -610,8 +605,6 @@ class GEMMFP8SwapABKernel(FP8NoBiasMixin, Kernel, GEMMFP8FwdInterface):
         ]
         rings = {config["num_stages"] for config in configs}
         if not self.hbm_rate:
-            # The depths a block-scaled stream runs at or near its fastest on, calibrated on
-            # SM90, which the default ring rounds to.
             deepest = configs[2]["num_stages"]
             rings |= {stages for stages in (8, 16) if stages <= deepest}
         rings = sorted(rings)

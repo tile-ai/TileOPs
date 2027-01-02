@@ -18,9 +18,7 @@ def _csrc_digest(names: tuple[str, ...]) -> str:
     """Hash the name and content of ``names`` and of every csrc file they reach through
     quoted includes.
 
-    A quoted include, the form one csrc header uses to pull in another, resolves against the
-    including file's directory. Files outside ``csrc`` and system headers are not
-    followed.
+    Files outside ``csrc`` and system headers are not followed.
     """
     quoted_include = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
     root = _CSRC.resolve()
@@ -45,9 +43,8 @@ def _csrc_digest(names: tuple[str, ...]) -> str:
 def csrc_include(*names: str) -> list[str]:
     """Return the nvcc flags that pre-include ``names`` from ``csrc``.
 
-    TileLang keys its caches on the flag strings, not the files they name, so the trailing
-    ``-D`` define carries a hash of ``names`` and every csrc header they include: editing
-    one of them changes the flags. Builders keep their flags for the life of a process.
+    TileLang keys its caches on the flag strings, not the files they name, so the trailing ``-D``
+    define hashes ``names`` and every csrc header they include.
 
     Args:
         names: Header file names under ``csrc``, included in order.

@@ -9,11 +9,8 @@ from tileops._kernels.autotune import candidate_busy_ms, tune_launch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.linear_attention import (
-    GLAChunkCall,
-    GLAChunkFwdInterface,
-    head_count_refusal,
-)
+from tileops.contracts.linear_attention import GLAChunkCall, GLAChunkFwdInterface
+from tileops_nvidia_h200.linear_attention._common import head_count_refusal
 from tileops_nvidia_h200.linear_attention.gla.pass_configs import PASS_CONFIGS
 
 
@@ -386,8 +383,7 @@ class GLATuningSweep:
 
 
 class GLAChunkLaunches(GLATuningSweep):
-    """Launch config of the chunked forward and backward: chunk-parallel launches around a
-    walk of the state across the chunks."""
+    """Chunked forward/backward launch config: parallel chunk passes around a state walk."""
 
     @classmethod
     def entry_for(cls, call: GLAChunkCall) -> Entry:
@@ -424,12 +420,9 @@ class GLAChunkLaunches(GLATuningSweep):
 
 
 class GLAChunkFwdKernel(GLAChunkLaunches, Kernel, GLAChunkFwdInterface):
-    """The chunked forward as the training op calls it, with its own recurrent state.
+    """Chunked forward for the training op, with its own recurrent state.
 
-    Three launches: every chunk's state update in parallel; a walk of the state across the
-    chunks, which writes the state entering each chunk (the backward reads it) and carries no
-    matmul on its serial chain; and every chunk's output in parallel from the state it is
-    handed.
+    Stores the state entering each chunk for the backward pass.
 
     Reference:
         https://github.com/fla-org/flash-linear-attention/blob/main/fla/ops/gla/chunk.py

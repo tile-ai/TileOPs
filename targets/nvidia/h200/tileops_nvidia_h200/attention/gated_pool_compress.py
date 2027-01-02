@@ -29,9 +29,8 @@ def _gated_pool_compress_kernel(
     # SPAN > 16), and the batches each folds.
     WINDOW_WARPS = min(long_warps, -(-SPAN // BATCH))
     N_BATCH = -(-SPAN // (WINDOW_WARPS * BATCH))
-    # The 8-warp program keeps each batch's partial apart, the one a 16-warp block's warp
-    # computes over the same BATCH positions, and merges them as the 16 warps' partials: a
-    # window's entry is the same whichever program pools it. Rows of those partials.
+    # Keep per-batch partials in the 8-warp program to match the 16-warp reduction order
+    # and produce the same entry.
     SPLIT = long_warps < K.LONG_WARPS
     PARTS = WINDOW_WARPS * N_BATCH if SPLIT else WINDOW_WARPS
     LANE_CH = 32 * VEC
@@ -51,9 +50,8 @@ def _gated_pool_compress_kernel(
     # Rounding to kv's dtype; float32 rounds nothing.
     ROUND = in_dtype != "float32"
 
-    # Every index is in range by construction: a position within its window, a ring row
-    # modulo SPAN, a token within its request. TileLang's own checks would test the dynamic
-    # bounds ahead of every load and hold each load behind the one before it.
+    # Window positions, ring rows modulo SPAN and request tokens are in range.
+    # TileLang's dynamic bounds checks would serialize the loads.
     @tilelang.jit(
         out_idx=[8, 9],
         pass_configs={
@@ -104,7 +102,6 @@ def _gated_pool_compress_kernel(
 
         @T.macro
         def load_rows(l_wkv, l_wsc, k, kv, score, ape, base, first, count, w0, warp, col):
-            # Pass k of the ring rows a thread carries from the call's tokens to the states.
             for r in T.unroll(WRITE_ROWS):
                 q = row_of(w0, k, r, warp)
                 if q < first + count and col < dim:
@@ -346,10 +343,9 @@ def _gated_pool_compress_kernel(
 
         @T.macro
         def pool_registers(entries, l_sc, l_kv, vec, l_out, l_m, l_s, row, col):
-            # A warp's entry of a window whose slots are in l_sc and l_kv, channels col .. col
-            # + vec, into entries row row: each exponential once, in place of its score, and
-            # one reciprocal a channel. A rounding dtype rounds each weight, then each product,
-            # as the reference does.
+            # Write channels col .. col + vec to entries[row], replacing l_sc with exponentials.
+            # Use one reciprocal per channel. With ROUND, round each weight and product to the
+            # input dtype before accumulating.
             for e in T.unroll(vec):
                 l_m[e] = -T.infinity(T.float32)
                 for u in T.unroll(SPAN):
@@ -472,8 +468,6 @@ def _gated_pool_compress_kernel(
 
         @T.macro
         def merge_partials(entries, l_out, l_s, l_bm, l_bs, s_part, row, tx, chunk):
-            # Threads 0 .. LANE_CH - 1 merge the PARTS partials, a channel each, into entries
-            # row row.
             T.sync_threads()
             if tx < LANE_CH and chunk * LANE_CH + tx < dim:
                 l_bm[0] = -T.infinity(T.float32)
@@ -608,14 +602,12 @@ def _gated_pool_compress_kernel(
             entries: T.Tensor((t_q, dim), T.bfloat16),
             valid: T.Tensor((t_q,), T.bool),
         ):
-            # Blocks 0 .. N * CHUNKS - 1 each own a request's windows that read its ring, a
-            # chunk of their channels, and then write those channels of the ring (a later
-            # token of a short request takes a row an earlier window reads) and, in turn, the
-            # valid flags of the request's tokens no other block's window closes. They come
-            # first, the longest chain of loads in the grid. The blocks after them pool the
-            # other windows, and write the flags of their windows' positions: a warp each, or
-            # the whole block a window longer than a warp's registers hold. A block's chunk is
-            # its index modulo CHUNKS.
+            # The first N * CHUNKS blocks own each request's ring-reading windows and channel
+            # chunk, then write the ring and flags not owned by other window blocks. Ring reads
+            # must precede writes: later tokens can overwrite rows earlier windows need.
+            # These blocks lead because they have the longest load chain. Later blocks pool
+            # other windows and write their flags, one warp per short window or block per long
+            # window. The channel chunk is the block index modulo CHUNKS.
             with T.Kernel((n_req + n_units) * CHUNKS, threads=BLOCK_WARPS * 32) as bx:
                 if not LONG:
                     T.annotate_min_blocks_per_sm(max(1, SM_WARPS // BLOCK_WARPS))
@@ -632,7 +624,6 @@ def _gated_pool_compress_kernel(
                 token_col = chunk * LANE_CH + (warp * 32 + lane) * TOKEN_VEC
                 l_sc = T.alloc_local([(BATCH if LONG else SPAN) * VEC], T.float32)
                 l_kv = T.alloc_local([(BATCH if LONG else SPAN) * VEC], T.float32)
-                # Ring rows on their way from the call's tokens to the states.
                 l_wkv = T.alloc_local([WRITE_ROWS * C * VEC], T.float32)
                 l_wsc = T.alloc_local([WRITE_ROWS * C * VEC], T.float32)
                 # A request's only token's ape, added to its score once its window's loads issue.
@@ -650,7 +641,6 @@ def _gated_pool_compress_kernel(
                 l_step = T.alloc_var(T.int32)
                 l_req = T.alloc_var(T.int32)
                 l_p = T.alloc_var(T.int32)
-                # The request's first token, its first position, its token count and its slot.
                 l_base = T.alloc_var(T.int32)
                 l_first = T.alloc_var(T.int32)
                 l_count = T.alloc_var(T.int32)
@@ -1101,7 +1091,6 @@ class GatedPoolCompressKernel(Kernel, GatedPoolCompressFwdInterface):
         state_slots: torch.Tensor,
     ) -> "tuple[torch.Tensor, torch.Tensor]":
         if start_pos.shape[0] == 0:
-            # No request: no token, and no block to launch.
             return (
                 torch.empty((0, self.dim), dtype=torch.bfloat16, device=kv.device),
                 torch.empty((0,), dtype=torch.bool, device=kv.device),
@@ -1141,8 +1130,7 @@ class GatedPoolCompressKernel(Kernel, GatedPoolCompressFwdInterface):
         kv_stride: int | None,
         score_stride: int | None,
     ):
-        """The program for ``_program_facts`` over ``kv`` and ``score`` rows of the strides
-        ``_row_stride`` declares; the kernel takes no configuration."""
+        """Build from ``_program_facts`` and ``_row_stride``; no configuration is used."""
         return _gated_pool_compress_kernel(
             self.ratio,
             self.overlap,

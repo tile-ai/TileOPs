@@ -5,8 +5,8 @@ A kernel calls ``tileops::<name>``, which no TileLang ``tl::<name>`` can collide
 a declaration at file scope outside ``namespace tileops``, any ``namespace tl``, a
 ``tileops_`` or ``__tl_`` prefix, and a macro without the ``TILEOPS_`` prefix.
 
-Default scan: the ``.h``, ``.cuh`` and ``.hpp`` files under ``src/tileops/csrc/`` and each
-kernel package's ``csrc/``.
+Default scan: the ``.h``, ``.cuh`` and ``.hpp`` files under ``src/tileops/trace/csrc/`` and
+each kernel package's ``csrc/``.
 """
 
 import re
@@ -15,9 +15,8 @@ from pathlib import Path
 
 from common import kernel_packages, lint_files, relative
 
-# The core's ``csrc`` directory and that of each kernel package.
 SCANNED = (
-    "src/tileops/csrc",
+    "src/tileops/trace/csrc",
     *(f"{relative(package)}/csrc" for package in kernel_packages().values()),
 )
 

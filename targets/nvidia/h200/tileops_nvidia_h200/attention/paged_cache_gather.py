@@ -376,8 +376,7 @@ class PagedKVCacheGatherKernel(_PagedKVCacheGatherTiles):
     def autotune_supply_prog(self):
         def supply(params):
             device = torch.device("cuda", self.device_index)
-            # Tune once on 131072 packed rows; runtime batch/pool/table extents do not
-            # change the compiled program or trigger a new tuning problem.
+            # Runtime batch/pool/table extents share one compiled program and tuning result.
             batch, length = self.small_batch or 8, 16384
             table_width = (length + int(self.has_starts) + self.page_size - 1) // self.page_size
             num_pages = batch * table_width

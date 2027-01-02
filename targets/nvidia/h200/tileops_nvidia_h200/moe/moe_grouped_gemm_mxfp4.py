@@ -141,8 +141,7 @@ def _prefill_blocks(block_n: int) -> int:
 
 
 def e8m0_value(code):
-    """The float a ``uint32`` e8m0 code stands for: 2 ** (code - 127), 2 ** -127 at code 0 and
-    NaN at 255, as torch's float8_e8m0fnu reads them."""
+    """Decode a uint32 e8m0 code as ``2 ** (code - 127)``, with 0 as ``2 ** -127`` and 255 NaN."""
     bits = T.Select(
         code == 0,
         T.uint32(0x00400000),
@@ -2337,8 +2336,7 @@ class MoEGroupedGEMMMXFP4Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMMXFP
 
     @classmethod
     def entry_for(cls, call: MGroupedGEMMMXFP4Call) -> Entry:
-        """One entry for the calls of every row count, built from the first: the program takes
-        the rows as a dynamic extent, and the first call's count sizes the tuning rows."""
+        """Share an entry across dynamic row counts; the first count sizes the tuning rows."""
         return dataclasses.replace(call, m=0), lambda: cls(call)
 
     def __init__(self, call: MGroupedGEMMMXFP4Call) -> None:

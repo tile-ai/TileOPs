@@ -29,8 +29,9 @@ from tileops._kernels.constants import (
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops.contracts.attention import ATTENTION_DTYPES, AttentionCall, check_head_groups
+from tileops.contracts.attention import AttentionCall
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES, check_head_groups
 from tileops_nvidia_h200.attention.fp8_fa3_layouts import (
     fa3_acc_fragment,
     fa3_pack_p,
@@ -154,8 +155,7 @@ def _gqa_varlen_fp8_fwd_kernel(
                     kv_len = cu_seqlens_kv[request[0] + 1] - kv_start
                     causal_offset = kv_len - q_len
                     cur_kv_head = by // groups
-                    # Both scales are read once per block: the score scale folds
-                    # q_scale * k_scale, and the epilogue folds v_scale.
+                    # Read scales once per block.
                     qk_scale = T.alloc_var(
                         accum_dtype,
                         init=q_descale[request[0], cur_kv_head]
@@ -322,9 +322,8 @@ def _gqa_varlen_fp8_ws_kernel(
     # one of them can be a tile ahead of the other. A fourth does not fit beside the
     # query and output buffers.
     stages = 3
-    # A tile holds the group's query heads side by side, so it spans this many query
-    # positions and its causal bound advances once every ``groups`` rows. The tiling
-    # therefore counts positions, not rows: FlashAttention-3's ``PackGQA`` traversal.
+    # A tile packs a group's query heads, so its causal bound advances every ``groups`` rows.
+    # Tiling counts query positions, not packed rows.
     positions_per_tile = block_m // groups
     positions_per_half = half_m // groups
     o_tma_dtype = TMA_DTYPE_BFLOAT16 if out_dtype == "bfloat16" else TMA_DTYPE_FLOAT16
@@ -540,11 +539,9 @@ def _gqa_varlen_fp8_ws_kernel(
                 T.clear(logsum)
                 T.fill(scores_max, -T.infinity(accum_dtype))
                 for n_idx in T.Pipelined(num_key_tiles, num_stages=0):
-                    # The turn to issue passes between the compute warpgroups, so one
-                    # folds its score tile while the other runs its contractions. Each
-                    # contraction retires before the next is issued and before the loop
-                    # repeats: a contraction still in flight across either makes ptxas
-                    # serialize every WGMMA of the kernel.
+                    # Alternate issue turns to overlap softmax with the other group's products.
+                    # Retire each product before issuing the next or repeating the loop;
+                    # otherwise ptxas serializes every WGMMA in the kernel.
                     T.sync_threads(1 + wg, compute_threads)
                     if n_idx > 0:
                         rescale(acc_o, scores_scale)
@@ -574,9 +571,7 @@ def _gqa_varlen_fp8_ws_kernel(
                             acc_s[i, j] = T.call_extern(
                                 "float32", "tileops::approx_tanh", acc_s[i, j] * score_to_cap
                             )
-                    # Only a tile the request's end or a mask boundary cuts
-                    # needs the per-element pass; one wholly inside the
-                    # visible range keeps every score it computed.
+                    # Only request-end or mask-boundary tiles need per-element masking.
                     tile_end = (first_key_tile + n_idx + 1) * block_n
                     cut = tile_end > kv_len
                     if is_causal:
@@ -962,7 +957,6 @@ def _gqa_varlen_fp8_ws_kernel(
                             barrier_id=claim_write_barrier, arrive_count=WARPGROUP_THREADS
                         )
                         work = claimed[0]
-                    # The stop for the compute warpgroups.
                     T.barrier_wait(item_empty[published % 2], ((published // 2) % 2) ^ 1)
                     if tx == 0:
                         item_ring[published % 2, 9] = -1
@@ -978,9 +972,8 @@ def _gqa_varlen_fp8_ws_kernel(
                         )
                         T.barrier_arrive(v_full[folded % stages])
                         folded = folded + 1
-                    # A CTA touches the counter for the last time before it arrives here,
-                    # so the CTA that arrives last leaves both slots zeroed for the next
-                    # launch and no caller has to clear them.
+                    # No CTA claims after arriving here, so the last can reset both slots
+                    # for the next launch without caller-side clearing.
                     if tx == 0:
                         arrived = T.atomic_add(Claim[1], 1, return_prev=True)
                         if arrived == num_ctas - 1:

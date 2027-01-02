@@ -1,10 +1,7 @@
-"""Split-row softmax statistics, shared by softmax, log_softmax, and logsumexp.
+"""Split-row softmax statistics shared by softmax, log_softmax and logsumexp.
 
-A handful of long rows cannot fill the device one block per row; the split
-gives every row one block per segment. This module holds the gate, the
-fp32 ``(max, sum)`` statistics pass, the fold, and the kernel bases the two
-families plan their rows with; the pass that writes each op's output stays in
-that op's module.
+Splitting long rows fills an otherwise short grid. This module provides fp32
+``(max, sum)`` partials, their fold and row planning; each op writes its own output.
 """
 
 import functools
@@ -15,13 +12,13 @@ import torch
 
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.kernel_base import Kernel
-from tileops.contracts.reduction import edge_extents
 from tileops_nvidia_h200.reduction._primitives import (
     AUTOTUNE_THREADS,
     DEFAULT_THREADS,
     FRAGMENT_ELEMS_PER_THREAD,
     BlockConfigPlanner,
     RowTiledAutotuneMixin,
+    edge_extents,
     rows_for_axes,
 )
 from tileops_nvidia_h200.tiling import ALIGNMENT, align_up, ceil_div

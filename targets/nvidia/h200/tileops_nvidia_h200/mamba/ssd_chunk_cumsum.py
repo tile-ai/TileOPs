@@ -48,9 +48,6 @@ def _ssd_chunk_cumsum_fwd_kernel(
     would chain its 32-position segments serially while the block's other warps idle.
 
     Rows past ``n_heads`` read a clamped head and are never stored.
-
-    ``block_h`` (heads per CTA) and ``threads`` are supplied by the returned
-    ``kernel_func``.
     """
     accum_dtype = "float"
 
@@ -137,8 +134,7 @@ def _ssd_chunk_cumsum_fwd_kernel(
 
 
 class SSDChunkCumsumFwdKernel(Kernel, SSDChunkCumsumFwdInterface):
-    """Mamba-2 dA_cumsum forward kernel: optional per-head bias, softplus and clamp on raw
-    dt, then the chunk-local inclusive prefix sum of dA = dt * A."""
+    """Process Mamba-2 dt and compute chunk-local inclusive sums of ``dt * A``."""
 
     @classmethod
     def _shared_bytes(cls, block_h: int, chunk_len: int) -> int:

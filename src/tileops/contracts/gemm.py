@@ -1,6 +1,4 @@
-"""The facts of one GEMM-family call after the op has inferred its dimensions, and the kernel
-interfaces the implementations serving it inherit.
-"""
+"""GEMM-family call specs and kernel interfaces."""
 
 import dataclasses
 from abc import abstractmethod
@@ -46,10 +44,9 @@ W4A8_GROUP_SIZE = 128
 
 @dataclasses.dataclass(frozen=True)
 class GEMMCall(CallSpec):
-    """One dense matmul, as the op knows it after inferring ``(m, n, k)``, whether it adds a
-    bias, its output dtype (``None`` for the operands' dtype) and the gated activation the op
-    applies to the product: ``None``, or ``"silu_and_mul"`` over ``b``'s gate rows then up rows,
-    ``n`` of them together.
+    """One dense matmul. ``out_dtype`` ``None`` is the operands' dtype. ``activation``
+    ``"silu_and_mul"`` gates the product, ``b`` holding the gate rows then the up rows, ``n`` of
+    them together.
     """
 
     m: int = 0
@@ -69,7 +66,7 @@ class GEMMCall(CallSpec):
 class GEMMFP8Call(CallSpec):
     """One FP8 NT matmul, with the scale grids and the bias the call carries.
 
-    The layout is fixed: ``a`` is ``[m, k]`` and ``b`` is ``[n, k]``, so no flags.
+    ``a`` is ``[m, k]`` and ``b`` is ``[n, k]``.
     """
 
     m: int = 0
@@ -196,12 +193,11 @@ class GEMMFwdInterface(KernelInterface):
     def forward(
         self, a: torch.Tensor, b: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Multiply the two matrices and add the bias; nothing is written in place.
+        """Multiply the two matrices and add the bias.
 
-        Every tensor is contiguous on ``call.device`` in ``call.dtype``, which is
-        ``float16`` or ``bfloat16``. The contraction accumulates in ``float32``, the
-        bias is added to the ``float32`` sum, and the result is rounded once. A call
-        passes a bias exactly where ``call.has_bias`` says it does.
+        Every tensor is contiguous in ``call.dtype``, which is ``float16`` or ``bfloat16``. The
+        contraction accumulates in ``float32``, the bias is added to the ``float32`` sum, and the
+        result is rounded once. A bias is passed exactly where ``call.has_bias`` is set.
 
         Args:
             a: ``(call.m, call.k)``, or ``(call.k, call.m)`` when ``call.trans_a``.
@@ -229,15 +225,14 @@ class GEMMFP8FwdInterface(KernelInterface):
         scale_b: torch.Tensor,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Multiply, apply both scales and add the bias; nothing is written in place.
+        """Multiply, apply both scales and add the bias.
 
-        Every tensor is contiguous on ``call.device``. The scales are ``float32`` and
-        their shapes are ``call.scale_a_shape`` and ``call.scale_b_shape``: either both
-        ``(1, 1)``, or ``scale_a`` per 1x128 block along K and ``scale_b`` per 1x128 or
-        per 128x128 block (:meth:`block_scale_grid`). The scaled product accumulates in
-        ``float32``, the bias is added to that sum, and the result is rounded once. The
-        program is compiled for one side of ``call.has_bias``, so a call passes a bias
-        exactly where the call spec said it would.
+        Every tensor is contiguous. The scales are ``float32`` and their shapes are
+        ``call.scale_a_shape`` and ``call.scale_b_shape``: either both ``(1, 1)``, or ``scale_a``
+        per 1x128 block along K and ``scale_b`` per 1x128 or per 128x128 block
+        (:meth:`block_scale_grid`). The scaled product accumulates in ``float32``, the bias is
+        added to that sum, and the result is rounded once. A bias is passed exactly where
+        ``call.has_bias`` is set.
 
         Args:
             a: ``(call.m, call.k)`` in ``call.dtype``.
@@ -254,10 +249,10 @@ class GEMMFP8FwdInterface(KernelInterface):
     def block_scale_grid(cls, call: GEMMFP8Call) -> Literal["1d1d", "1d2d"] | None:
         """Which block128 grid the scales form, or ``None`` for any other pair.
 
-        Both grids take ``scale_a`` per 1x128 block, ``[m, ceil(k / 128)]``. ``"1d1d"``
-        takes ``scale_b`` the same way, ``[n, ceil(k / 128)]``; ``"1d2d"`` takes it per
-        128x128 block, ``[ceil(n / 128), ceil(k / 128)]``. At ``n == 1`` the two grids
-        coincide and mean the same product; that shape reads as ``"1d1d"``.
+        Both grids take ``scale_a`` per 1x128 block, ``[m, ceil(k / 128)]``. ``"1d1d"`` takes
+        ``scale_b`` the same way, ``[n, ceil(k / 128)]``; ``"1d2d"`` takes it per 128x128 block,
+        ``[ceil(n / 128), ceil(k / 128)]``. At ``n == 1`` the two coincide and read as
+        ``"1d1d"``.
         """
         scale_k = -(-call.k // QUANT_SCALE_BLOCK)
         if call.scale_a_shape != (call.m, scale_k):
@@ -283,11 +278,9 @@ class GEMMINT8W8A8FwdInterface(KernelInterface):
         scale_b: torch.Tensor,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Multiply exactly in int32, scale in fp32, add the bias; nothing is written in place.
+        """Multiply exactly in int32, scale in fp32, add the bias.
 
-        Every tensor is contiguous on ``call.device``. The program is compiled for one side
-        of ``call.has_bias``, so a call passes a bias exactly where the call spec said it
-        would.
+        Every tensor is contiguous. A bias is passed exactly where ``call.has_bias`` is set.
 
         Args:
             a: ``(call.m, call.k)`` ``int8``.
@@ -314,13 +307,13 @@ class GEMMW4A16FwdInterface(KernelInterface):
         weight_scale: torch.Tensor,
         weight_zero: torch.Tensor,
     ) -> torch.Tensor:
-        """Multiply the activations by the dequantized INT4 weight; nothing is in place.
+        """Multiply the activations by the dequantized INT4 weight.
 
-        Every tensor is contiguous on ``call.device``. Weight element ``(n, k)`` is
-        ``(q - weight_zero[n, g]) * weight_scale[n, g]`` with ``g = k // call.group_size``
-        and ``q`` its INT4 value. *packed_weight* is in the order
-        :class:`W4A16RepackFwdInterface` produces, which has the same shape and dtype as the
-        row-major packing and cannot be told from it at runtime.
+        Every tensor is contiguous. Weight element ``(n, k)`` is
+        ``(q - weight_zero[n, g]) * weight_scale[n, g]`` with ``g = k // call.group_size`` and
+        ``q`` its INT4 value. *packed_weight* is in the order :class:`W4A16RepackFwdInterface`
+        produces, which has the same shape and dtype as the row-major packing and cannot be told
+        from it at runtime.
 
         Args:
             activation: ``(call.m, call.k)`` in ``call.dtype``.
@@ -340,14 +333,14 @@ class W4A16RepackFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, packed_weight: torch.Tensor) -> torch.Tensor:
-        """Reorder the nibbles of a row-major packed weight; nothing is written in place.
+        """Reorder the nibbles of a row-major packed weight.
 
         The order is the one this backend's W4A16 GEMM decodes, so the two are replaced
         together.
 
         Args:
-            packed_weight: ``(call.n, call.packed_k)`` ``uint8`` on ``call.device``,
-                contiguous, two INT4 per byte with even K in the low nibble.
+            packed_weight: ``(call.n, call.packed_k)`` ``uint8``, contiguous, two INT4 per byte
+                with even K in the low nibble.
 
         Returns:
             A new ``(call.n, call.packed_k)`` ``uint8`` tensor holding the same nibbles.
@@ -368,15 +361,14 @@ class GEMMW4A8FwdInterface(KernelInterface):
         weight_channel_scale: torch.Tensor,
         activation_scale: torch.Tensor,
     ) -> torch.Tensor:
-        """Multiply the FP8 activations by the scaled INT4 weight; nothing is in place.
+        """Multiply the FP8 activations by the scaled INT4 weight.
 
-        Every tensor is contiguous on ``call.device``. Weight element ``(n, k)`` enters the
-        FP8 tensor-core product as ``float8_e4m3fn(q * weight_group_scale[n, g])``, rounded
-        to nearest even, with ``g = k // call.group_size`` and ``q`` its signed INT4 value;
-        output element ``(m, n)`` is ``bfloat16(acc * weight_channel_scale[n] *
-        activation_scale[m])``. *packed_weight* is in the order
-        :class:`W4A8RepackFwdInterface` produces, which has the same shape and dtype as the
-        row-major packing and cannot be told from it at runtime. Its storage may also hold
+        Every tensor is contiguous. Weight element ``(n, k)`` enters the FP8 tensor-core product
+        as ``float8_e4m3fn(q * weight_group_scale[n, g])``, rounded to nearest even, with
+        ``g = k // call.group_size`` and ``q`` its signed INT4 value; output element ``(m, n)``
+        is ``bfloat16(acc * weight_channel_scale[n] * activation_scale[m])``. *packed_weight* is
+        in the order :class:`W4A8RepackFwdInterface` produces, which has the same shape and dtype
+        as the row-major packing and cannot be told from it at runtime. Its storage may also hold
         the decode tables the repack derived from the group scales.
 
         Args:
@@ -400,18 +392,17 @@ class W4A8RepackFwdInterface(KernelInterface):
     def forward(
         self, packed_weight: torch.Tensor, weight_group_scale: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Reorder and re-encode the nibbles of a row-major packed weight; nothing is in place.
+        """Reorder and re-encode the nibbles of a row-major packed weight.
 
         The order, nibble code and table layout are the ones this backend's W4A8 GEMMs decode,
         so the four are replaced together.
 
         Args:
-            packed_weight: ``(call.n, call.k // 2)`` ``uint8`` on ``call.device``,
-                contiguous, two signed two's-complement INT4 per byte with even K in the
-                low nibble.
-            weight_group_scale: ``(call.n, call.k // 128)`` ``float8_e4m3fn`` on
-                ``call.device``, contiguous, or None. When given, the storage of the result
-                also holds the decode tables of these scales, after the weight bytes.
+            packed_weight: ``(call.n, call.k // 2)`` ``uint8``, contiguous, two signed
+                two's-complement INT4 per byte with even K in the low nibble.
+            weight_group_scale: ``(call.n, call.k // 128)`` ``float8_e4m3fn``, contiguous, or
+                None. When given, the storage of the result also holds the decode tables of these
+                scales, after the weight bytes.
 
         Returns:
             A new ``(call.n, call.k // 2)`` ``uint8`` tensor holding the same weights.
@@ -429,9 +420,9 @@ class BMMFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Multiply the two batches into ``out``, or into a new tensor.
 
-        Both operands are on ``call.device`` in ``call.dtype``, which is ``float16`` or
-        ``bfloat16``; the contraction accumulates in ``float32``. ``b`` is contiguous; ``a``
-        has a unit stride along its last axis and any other strides; ``out`` has any strides.
+        Both operands are in ``call.dtype``, which is ``float16`` or ``bfloat16``; the
+        contraction accumulates in ``float32``. ``b`` is contiguous; ``a`` has a unit stride
+        along its last axis and any other strides; ``out`` has any strides.
 
         Args:
             a: ``(call.batch, call.m, call.k)``.
@@ -454,10 +445,10 @@ class BMMFP8FwdInterface(KernelInterface):
     def forward(
         self, a: torch.Tensor, b: torch.Tensor, scale_a: torch.Tensor, scale_b: torch.Tensor
     ) -> torch.Tensor:
-        """Multiply the two batches and apply both scales; nothing is in place.
+        """Multiply the two batches and apply both scales.
 
-        Every tensor is contiguous on ``call.device``; *b* is K-innermost, since FP8 WGMMA
-        has no transposed operand mode.
+        Every tensor is contiguous; *b* is K-innermost, since FP8 WGMMA has no transposed operand
+        mode.
 
         Args:
             a: ``(call.batch, call.m, call.k)`` in ``call.dtype``.
@@ -488,8 +479,8 @@ class BMMW8A16FwdInterface(KernelInterface):
         """Multiply each activation batch item by its dequantized weight into ``out``, or into
         a new tensor.
 
-        Every tensor is on ``call.device``. ``b`` and ``scale`` are contiguous; ``a`` has a
-        unit stride along its last axis and any other strides; ``out`` has any strides.
+        ``b`` and ``scale`` are contiguous; ``a`` has a unit stride along its last axis and any
+        other strides; ``out`` has any strides.
 
         Args:
             a: ``(call.batch, call.m, call.k)`` bfloat16.
@@ -511,14 +502,13 @@ class BMMFP8TransposeFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, src: torch.Tensor) -> torch.Tensor:
-        """Swap the last two axes; nothing is written in place.
+        """Swap the last two axes.
 
         Data movement only: the result is bit-identical to
         ``src.transpose(-2, -1).contiguous()``.
 
         Args:
-            src: Contiguous ``(call.batch, call.rows, call.cols)`` in ``call.dtype`` on
-                ``call.device``.
+            src: Contiguous ``(call.batch, call.rows, call.cols)`` in ``call.dtype``.
 
         Returns:
             A new contiguous ``(call.batch, call.cols, call.rows)`` tensor in
@@ -530,8 +520,7 @@ class BMMFP8TransposeFwdInterface(KernelInterface):
 class GroupedGEMMCall(CallSpec):
     """One grouped GEMM over a tight, per-group row layout.
 
-    ``numel`` and ``num_experts`` are the declared spread, not the routed one: the
-    routing lands on the device, so a region over these holds for every call.
+    ``numel`` and ``num_experts`` are the declared spread; the routed one is device data.
     """
 
     numel: int = 0
@@ -561,12 +550,11 @@ class GroupedGEMMFwdInterface(KernelInterface):
         batch_sizes: torch.Tensor,
         batch_offsets: torch.Tensor,
     ) -> torch.Tensor:
-        """Run every group's GEMM; nothing is written in place.
+        """Run every group's GEMM.
 
-        Every tensor is contiguous on ``call.device``, the operands in ``call.dtype``.
-        The metadata values are the caller's obligation and are not checked, since
-        checking them would synchronise: ``batch_sizes`` sums to ``call.numel`` and
-        ``batch_offsets`` is its exclusive prefix sum.
+        Every tensor is contiguous, the operands in ``call.dtype``. ``batch_sizes`` sums to
+        ``call.numel`` and ``batch_offsets`` is its exclusive prefix sum; the values are not
+        checked, since checking would synchronise.
 
         Args:
             a: ``(call.numel, call.k)``, or ``(call.numel, call.n)`` when

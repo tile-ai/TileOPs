@@ -138,8 +138,6 @@ def _ssd_state_passing_fwd_kernel(
                             s_lo[i] = T.float32(0.0)
                             s_hi[i] = T.float32(0.0)
 
-                    # Each step writes out[bb, c, bh, di] = s_{c-1} first, so the write is
-                    # unconditional.
                     for tile in T.serial(T.ceildiv(C, scale_tile)):
                         if tile > 0:
                             stage_scales(dA_chunk_cumsum, scale_shared, bb, bh, tile)
@@ -187,8 +185,6 @@ def _ssd_state_passing_fwd_kernel(
                         else:
                             s_frag[i] = T.float32(0.0)
 
-                    # Each step writes out[bb, c, bh, di] = s_{c-1} first, so the write is
-                    # unconditional.
                     for tile in T.serial(T.ceildiv(C, scale_tile)):
                         if tile > 0:
                             stage_scales(dA_chunk_cumsum, scale_shared, bb, bh, tile)
@@ -283,7 +279,6 @@ class SSDStatePassingFwdKernel(Kernel, SSDStatePassingFwdInterface):
             {"block_d": 128, "threads": 128, "vectorize": False, "items": 0, "prefetch": 1},
             {"block_d": 128, "threads": 256, "vectorize": False, "items": 0, "prefetch": 1},
         ]
-        # Vectorized: threads = block_d // 2.
         vec = [
             {"block_d": 64, "threads": 32, "vectorize": True, "items": 0, "prefetch": 1},
             {"block_d": 128, "threads": 64, "vectorize": True, "items": 0, "prefetch": 1},

@@ -1,4 +1,4 @@
-"""The normalization kernel interfaces and the call specs they take."""
+"""Normalization call specs and kernel interfaces."""
 
 from __future__ import annotations
 
@@ -36,21 +36,18 @@ __all__ = [
     "RMSNormGatedCall",
     "RMSNormGatedFwdInterface",
     "RMSNormQuantCall",
-    "whole_row_refusal",
-    "whole_row_scale_refusal",
 ]
 
 
 @dataclasses.dataclass(frozen=True)
 class BatchNormCall(CallSpec):
-    """The facts that select a batch or instance normalization implementation and build it.
+    """One batch or instance normalization call.
 
     The input is ``(n, c, *spatial)``; ``spatial`` is the product of the trailing axes.
-    ``eps`` and ``momentum`` are the op's construction parameters, which the programs
-    compile in. ``input_dtype_params`` is set where the affine is in the input dtype and
-    the running statistics are read rounded to it, as ``instance_norm`` reads them;
-    ``has_weight`` and ``has_bias`` say which affine tensors are passed, and
-    ``has_running_stats`` whether the running statistics are.
+    ``input_dtype_params`` is set where the affine is in the input dtype and the running
+    statistics are read rounded to it, as ``instance_norm`` reads them; ``has_weight`` and
+    ``has_bias`` say which affine tensors are passed, and ``has_running_stats`` whether the
+    running statistics are.
     """
 
     n: int = 0
@@ -72,11 +69,10 @@ class BatchNormCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class LayerNormCall(CallSpec):
-    """The facts that select an implementation normalizing trailing rows and build it.
+    """One layer, RMS, fused-add or adaptive layer normalization call over trailing rows.
 
-    Layer, RMS, fused-add and adaptive layer normalization take it. ``n`` is the row's
-    element count, ``eps`` the op's epsilon and ``rows`` the rows the call normalizes, ``0``
-    where the op does not state them.
+    ``n`` is the row's element count, ``eps`` the op's epsilon and ``rows`` the rows the call
+    normalizes, ``0`` where the op does not state them.
     """
 
     n: int = 0
@@ -87,12 +83,12 @@ class LayerNormCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class RMSNormCall(LayerNormCall):
-    """The facts that select an RMS normalization implementation and build it.
+    """One RMS or fused-add RMS normalization call.
 
-    RMS and fused-add RMS normalization take it. ``zero_centered`` scales by ``1 + weight``
-    instead of ``weight``; ``group_size`` is the run of elements each root mean square
-    covers, ``None`` for the whole row. For fused addition, ``round_before_norm`` selects
-    whether normalization uses the sum rounded to ``dtype`` or the float32 sum.
+    ``zero_centered`` scales by ``1 + weight`` instead of ``weight``; ``group_size`` is the run
+    of elements each root mean square covers, ``None`` for the whole row. For fused addition,
+    ``round_before_norm`` selects whether normalization uses the sum rounded to ``dtype`` or the
+    float32 sum.
     """
 
     zero_centered: bool = False
@@ -100,31 +96,12 @@ class RMSNormCall(LayerNormCall):
     round_before_norm: bool = True
 
 
-def whole_row_refusal(call: RMSNormCall) -> str | None:
-    """Why a kernel normalizing each whole row does not serve *call*, or ``None`` when it
-    does.
-    """
-    if call.group_size not in (None, call.n):
-        return "the kernel normalizes each whole row; group_size is not served"
-    return None
-
-
-def whole_row_scale_refusal(call: RMSNormCall) -> str | None:
-    """Why a kernel normalizing each whole row and scaling it by ``weight`` does not serve
-    *call*, or ``None`` when it does.
-    """
-    if call.zero_centered:
-        return "the kernel scales by the weight itself; zero_centered is not served"
-    return whole_row_refusal(call)
-
-
 @dataclasses.dataclass(frozen=True)
 class RMSNormQuantCall(CallSpec):
-    """The facts that select an implementation normalizing and quantizing trailing rows.
+    """One call normalizing and quantizing trailing rows.
 
-    ``n`` is the row's element count and ``rows`` the rows the call normalizes. ``eps``,
-    ``quant_dtype`` and ``scale_ub`` are the op's construction parameters, which the
-    programs compile in; ``scale_ub`` is ``None`` when the amax is not clamped.
+    ``n`` is the row's element count and ``rows`` the rows the call normalizes. ``scale_ub`` is
+    ``None`` when the amax is not clamped.
     """
 
     n: int = 0
@@ -137,12 +114,11 @@ class RMSNormQuantCall(CallSpec):
 
 @dataclasses.dataclass(frozen=True)
 class RMSNormGatedCall(CallSpec):
-    """The facts that select a gated RMS normalization implementation and build it.
+    """One gated RMS normalization call.
 
-    ``n`` is the row's element count and ``group`` the element count each norm runs over,
-    which divides ``n``. ``eps``, ``norm_before_gate`` and ``activation`` are the op's
-    construction parameters, which the programs compile in. ``bias_dtype`` and ``z_dtype``
-    are ``None`` where the call passes no ``bias`` or no ``z``.
+    ``n`` is the row's element count and ``group`` the element count each norm runs over, which
+    divides ``n``. ``bias_dtype`` and ``z_dtype`` are ``None`` where the call passes no ``bias``
+    or no ``z``.
     """
 
     n: int = 0
@@ -174,8 +150,8 @@ class BatchNormTrainFwdInterface(KernelInterface):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Normalize *x* per channel by its batch statistics.
 
-        Every tensor passed is contiguous on ``call.device``, and none aliases another. A
-        tensor is passed exactly where ``call`` says it is.
+        Every tensor passed is contiguous, and the running statistics alias no other. A tensor is
+        passed exactly where ``call`` says it is.
 
         Args:
             x: ``(n, c, *spatial)`` in ``call.dtype``.
@@ -208,9 +184,9 @@ class BatchNormInferFwdInterface(KernelInterface):
         weight: torch.Tensor | None,
         bias: torch.Tensor | None,
     ) -> torch.Tensor:
-        """Normalize *x* per channel by the running statistics; nothing is written in place.
+        """Normalize *x* per channel by the running statistics.
 
-        Every tensor is contiguous on ``call.device``.
+        Every tensor is contiguous.
 
         Args:
             x: ``(n, c, *spatial)`` in ``call.dtype``.
@@ -238,9 +214,9 @@ class BatchNormBwdInterface(KernelInterface):
         mean: torch.Tensor,
         rstd: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Differentiate the training forward; nothing is written in place.
+        """Differentiate the training forward.
 
-        Every tensor is contiguous on ``call.device``.
+        Every tensor is contiguous.
 
         Args:
             grad_out: ``(n, c, *spatial)`` in ``call.dtype``.
@@ -269,10 +245,9 @@ class InstanceNormFwdInterface(KernelInterface):
         weight: torch.Tensor | None = None,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Normalize each channel of each instance of *x* by its own statistics; nothing is
-        written in place.
+        """Normalize each channel of each instance of *x* by its own statistics.
 
-        Every tensor is contiguous on ``call.device``.
+        Every tensor is contiguous.
 
         Args:
             x: ``(n, c, *spatial)`` in ``call.dtype``.
@@ -303,7 +278,7 @@ class InstanceNormTrainFwdInterface(KernelInterface):
     ) -> torch.Tensor:
         """Normalize *x* per instance and update the running statistics in place.
 
-        Every tensor is contiguous on ``call.device``, and none aliases another.
+        Every tensor is contiguous, and the running statistics alias no other.
 
         Args:
             x: ``(n, c, *spatial)`` in ``call.dtype``.
@@ -332,9 +307,9 @@ class InstanceNormInferFwdInterface(KernelInterface):
         weight: torch.Tensor | None,
         bias: torch.Tensor | None,
     ) -> torch.Tensor:
-        """Normalize *x* per channel by the running statistics; nothing is written in place.
+        """Normalize *x* per channel by the running statistics.
 
-        Every tensor is contiguous on ``call.device``.
+        Every tensor is contiguous.
 
         Args:
             x: ``(n, c, *spatial)`` in ``call.dtype``.
@@ -350,7 +325,7 @@ class InstanceNormInferFwdInterface(KernelInterface):
 
 @dataclasses.dataclass(frozen=True)
 class GroupNormCall(CallSpec):
-    """The facts that select a group normalization implementation and build it.
+    """One group normalization call.
 
     The input is ``(n, c, *spatial)``; ``spatial`` is the product of the trailing axes.
     ``passes_affine`` says whether ``weight`` and ``bias`` are passed, as
@@ -374,9 +349,9 @@ class LayerNormFwdInterface(KernelInterface):
     def forward(
         self, x: torch.Tensor, weight: torch.Tensor | None, bias: torch.Tensor | None
     ) -> torch.Tensor:
-        """Normalize each run of ``call.n`` trailing elements; nothing is written in place.
+        """Normalize each run of ``call.n`` trailing elements.
 
-        Every tensor is contiguous on ``call.device``.
+        Every tensor is contiguous.
 
         Args:
             x: Any shape whose trailing axes hold ``call.n`` elements, in ``call.dtype``.
@@ -395,9 +370,9 @@ class RMSNormFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor, weight: torch.Tensor | None) -> torch.Tensor:
-        """Normalize each run of ``call.n`` trailing elements; nothing is written in place.
+        """Normalize each run of ``call.n`` trailing elements.
 
-        Every tensor is contiguous on ``call.device``.
+        Every tensor is contiguous.
 
         Args:
             x: Any shape whose trailing axes hold ``call.n`` elements, in ``call.dtype``.
@@ -423,10 +398,10 @@ class RMSNormGatedFwdInterface(KernelInterface):
         bias: torch.Tensor | None,
         z: torch.Tensor | None,
     ) -> torch.Tensor:
-        """Normalize, scale, shift and gate each row; nothing is written in place.
+        """Normalize, scale, shift and gate each row.
 
-        Every tensor is on ``call.device``, and *weight* and *bias* are contiguous. A tensor
-        is passed exactly where ``call`` names its dtype.
+        *weight* and *bias* are contiguous. A tensor is passed exactly where ``call`` names its
+        dtype.
 
         Args:
             x: ``(*leading, call.n)`` in ``call.dtype``.
@@ -448,9 +423,9 @@ class FusedAddLayerNormFwdInterface(KernelInterface):
     def forward(
         self, x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor
     ) -> list[torch.Tensor]:
-        """Normalize ``x + residual``; nothing is written in place.
+        """Normalize ``x + residual``.
 
-        Every tensor is contiguous on ``call.device``, in ``call.dtype``.
+        Every tensor is contiguous, in ``call.dtype``.
 
         Args:
             x: ``(*leading, call.n)``.
@@ -472,9 +447,9 @@ class FusedAddRMSNormFwdInterface(KernelInterface):
     def forward(
         self, x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor
     ) -> list[torch.Tensor]:
-        """Normalize ``x + residual``; nothing is written in place.
+        """Normalize ``x + residual``.
 
-        Every tensor is contiguous on ``call.device``, in ``call.dtype``.
+        Every tensor is contiguous, in ``call.dtype``.
 
         Args:
             x: ``(*leading, call.n)``.
@@ -495,15 +470,19 @@ class FusedAddRMSNormPerTokenQuantFwdInterface(KernelInterface):
     def forward(
         self, x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor
     ) -> list[torch.Tensor]:
-        """Normalize ``x + residual`` and quantize each row; nothing is written in place.
+        """Normalize ``x + residual`` and quantize each row.
 
-        Every tensor is contiguous on ``call.device``; ``x`` and ``residual`` are
-        ``(call.rows, call.n)`` and ``weight`` is ``(call.n,)``, all in ``call.dtype``.
+        Every tensor is in ``call.dtype``, with any strides.
+
+        Args:
+            x: ``(*leading, call.n)``, of ``call.rows`` rows.
+            residual: Shaped like *x*.
+            weight: ``(call.n,)`` scale.
 
         Returns:
-            New ``[q, scale, residual_out]``: ``q`` ``(call.rows, call.n)`` in
-            ``call.quant_dtype``, ``scale`` ``(call.rows, 1)`` float32 and ``residual_out``,
-            ``x + residual``, shaped and typed like *x*.
+            New ``[q, scale, residual_out]``: ``q`` shaped like *x* in ``call.quant_dtype``,
+            ``scale`` ``(*leading, 1)`` float32 and ``residual_out``, ``x + residual``, shaped
+            and typed like *x*.
         """
 
 
@@ -514,10 +493,9 @@ class AdaLayerNormFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, x: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor) -> torch.Tensor:
-        """Normalize *x* and modulate it; nothing is written in place.
+        """Normalize *x* and modulate it.
 
-        Every tensor is contiguous on ``call.device``, in ``call.dtype``, shaped
-        ``(*leading, call.n)``.
+        Every tensor is contiguous, in ``call.dtype``, shaped ``(*leading, call.n)``.
 
         Returns:
             A new ``scale * norm(x) + shift`` shaped like *x*.
@@ -533,10 +511,9 @@ class AdaLayerNormZeroFwdInterface(KernelInterface):
     def forward(
         self, x: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor, gate: torch.Tensor
     ) -> torch.Tensor:
-        """Normalize *x*, modulate and gate it; nothing is written in place.
+        """Normalize *x*, modulate and gate it.
 
-        Every tensor is contiguous on ``call.device``, in ``call.dtype``, shaped
-        ``(*leading, call.n)``.
+        Every tensor is contiguous, in ``call.dtype``, shaped ``(*leading, call.n)``.
 
         Returns:
             A new ``gate * (scale * norm(x) + shift)`` shaped like *x*.
@@ -555,9 +532,9 @@ class GroupNormFwdInterface(KernelInterface):
         weight: torch.Tensor | None = None,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Normalize each group of *x* by its own statistics; nothing is written in place.
+        """Normalize each group of *x* by its own statistics.
 
-        Every tensor is contiguous on ``call.device``, in ``call.dtype``.
+        Every tensor is contiguous, in ``call.dtype``.
 
         Args:
             x: ``(n, call.c, *spatial)`` whose trailing axes hold ``call.spatial`` elements.
@@ -608,8 +585,7 @@ class FusedQKNormRoPEFwdInterface(KernelInterface):
     ) -> None:
         """Normalize and rotate the q and k heads of *qkv* in place; the v heads are not touched.
 
-        Every tensor is on ``call.device`` and contiguous; *qkv* is written in place, no other
-        input is.
+        Every tensor is contiguous; *qkv* is written in place, no other input is.
 
         Args:
             qkv: ``(tokens, (call.heads + 2 * call.kv_heads) * call.dim)`` in ``call.dtype``.
@@ -652,7 +628,7 @@ class FusedRMSNormRoPEFwdInterface(KernelInterface):
         sin: torch.Tensor,
         seqlen_offsets: torch.Tensor,
     ) -> torch.Tensor:
-        """Return a new contiguous tensor shaped as *x*; nothing is written in place.
+        """Return a new contiguous tensor shaped as *x*.
 
         Args:
             x: bfloat16 ``(S, call.heads, call.dim)``, contiguous.

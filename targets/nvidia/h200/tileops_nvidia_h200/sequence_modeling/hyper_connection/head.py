@@ -1,5 +1,4 @@
-"""The manifold hyper-connection head: a token's ``n`` residual streams collapsed into one under
-weights computed from them, before the LM head."""
+"""Collapse ``n`` residual streams using weights computed from them, before the LM head."""
 
 import math
 
@@ -262,16 +261,9 @@ def _hyper_connection_head_streamed_kernel(
 
 
 class HyperConnectionHeadKernel(Kernel, HyperConnectionHeadFwdInterface):
-    """mHC head collapse in one kernel; one program per token-count regime.
+    """Compute the mHC head collapse in one kernel per token-count regime.
 
-    A CTA reduces a few tokens' dots with ``hc_fn`` and square sums, then writes their
-    weighted stream sums. With up to two tokens an SM, a thread keeps its columns of every
-    stream in registers from the dots to the sum, where they fit in 128 values; otherwise a
-    CTA streams one to four tokens, each ``hc_fn`` vector a thread loads serving all of
-    them, and the sum reads the streams again, from L2.
-
-    Args:
-        call: The collapse; its ``sm_count`` is what the program is chosen against.
+    ``call.sm_count`` controls program selection. Streamed programs reread streams from L2.
     """
 
     supported_archs: list[int] = [80, 89, 90]

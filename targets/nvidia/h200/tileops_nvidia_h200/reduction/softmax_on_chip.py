@@ -1,13 +1,6 @@
 """Softmax / log-softmax of long rows read once and kept on chip.
 
-A CTA holds its part of a row partly in registers and the rest in shared memory, reads it
-once, and writes the result from there. A row larger than one SM's on-chip storage is split
-across a thread-block cluster; the CTAs of a cluster exchange their partial ``(max, sum)``
-through each other's shared memory.
-
-A handful of long rows, which a CTA a row leaves most SMs idle for, takes the widest cluster
-a row instead, each CTA's share held in registers; so do many 16-bit rows of whole shares
-of eight vectors a thread, on a portable cluster. See :class:`SoftmaxClusterSplitKernel`.
+Clusters exchange fp32 ``(max, sum)`` partials through peer shared memory.
 """
 
 import operator
@@ -65,8 +58,7 @@ def _softmax_on_chip_kernel(
     # back by a multiply, which keeps a subnormal probability.
     exp_bias = 64
     # Each width takes the order that runs faster for it. A 16-bit row takes its warp's
-    # maximum before its terms, so the warp's sums add without a rescaling; an fp32 row
-    # folds the warp's (max, sum) pairs after its terms.
+    # maximum first, so its sums need no rescaling; an fp32 row folds (max, sum) pairs last.
     max_first = getattr(torch, dtype).itemsize == 2
 
     @tilelang.jit(
@@ -224,13 +216,10 @@ def _softmax_on_chip_kernel(
 
 
 class SoftmaxOnChipKernel(PlannedSoftmaxKernel):
-    """Softmax / log-softmax reading each row once from registers and shared memory.
+    """Softmax / log-softmax retaining each row in registers and shared memory.
 
-    A row is split across the smallest power-of-two cluster of two to eight CTAs whose
-    CTAs each take at most 64 KB of a 16-bit row or 32 KB of an fp32 one. Several CTAs
-    share an SM, so one computes its exponentials while another loads or stores. Rows
-    narrower than 32768 elements, and rows :class:`SoftmaxSplitKernel` splits, stay with
-    the other kernels.
+    Serves rows of at least 32768 elements accepted by ``_plan``, excluding rows served
+    by ``SoftmaxSplitKernel``. Multiple CTAs per SM overlap exponentials with loads and stores.
     """
 
     supported_archs: list[int] = [90]

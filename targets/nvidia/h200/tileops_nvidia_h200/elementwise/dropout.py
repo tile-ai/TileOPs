@@ -75,7 +75,6 @@ def _make_dropout_kernel(N, dtype, p, threads, num_per_thread):
 
     @tilelang.jit(out_idx=[1])
     def kernel(threads, num_per_thread):
-        # Philox blocks a thread draws, and how many of them hold the high halves.
         blocks = num_per_thread // 4
         high_blocks = T.ceildiv(num_per_thread // 2, 4)
 

@@ -1,13 +1,7 @@
-"""Logical reduce kernels (any, all, count_nonzero) using TileLang.
+"""Logical reductions: any, all and count_nonzero.
 
-Each row is folded into registers as it is read, one vector access of at most 16 bytes
-per lane per step. A count sums the nonzero elements; any and all or together a flag that is
-set on an element that decides them, a nonzero one for any and a zero one for all.
-
-The input is read at its own bytes. Where the row allows, bool and 8-bit integers go four
-to a 32-bit word and float16, bfloat16 and float32 one 16- or 32-bit lane to an element, and
-a lane's truth is a bit test; a complex element is its two real parts; every other dtype is
-read as declared.
+Counts sum nonzero elements. Any/all combine flags for nonzero/zero elements.
+Input storage views and packed-lane tests are selected by ``_fold_units``.
 """
 
 import math
@@ -25,13 +19,13 @@ from tileops.contracts.reduction import (
     CountNonzeroFwdInterface,
     LogicalReduceCall,
     LogicalReduceFwdInterface,
-    edge_axis_split,
-    edge_extents,
 )
 from tileops_nvidia_h200.reduction._primitives import (
     FP32_EXACT_INT_LIMIT,
     down_rows_launcher,
     down_rows_splits,
+    edge_axis_split,
+    edge_extents,
     restore_reduced,
     rows_for_axes,
     tune_by_forward,
@@ -286,13 +280,11 @@ def _logical_fold_kernel(
 def _fold_units(
     dtype: torch.dtype, cols: int, address: int, op_kind: str
 ) -> "tuple[torch.dtype, int, int, bool, bool]":
-    """What the fold reads runs of *cols* elements of *dtype* at *address* as.
+    """Choose storage units for *cols* elements of *dtype* starting at *address*.
 
-    Returns the unit dtype, units per element, elements per unit, whether units are words
-    of lanes, and whether a lane is a float tested by its bits past the sign. Bool and 8-bit integers go four to a 32-bit
-    word, and float16, bfloat16 and float32 two or one, where a run is whole words and starts
-    on one: a lane then tests a word's elements with bit operations rather than an element
-    at a time.
+    Return unit dtype, units per element, elements per unit, word-lane flag and a flag
+    for testing float bits except the sign. Aligned whole-word runs pack four bool/8-bit
+    integer elements or two/one float16/bfloat16/float32 elements per 32-bit word.
     """
     scalar_dtype, components = _SCALAR_VIEWS.get(dtype, (dtype, 1))
     # These floats can be read as words: bits past the sign decide whether each lane is
@@ -393,11 +385,7 @@ def _fold_program(
 
 
 class _LogicalReduceKernelBase(Kernel):
-    """What the logical reductions share: the call facts they are built from.
-
-    Args:
-        call: The call this implementation serves.
-    """
+    """Shared call facts for logical reductions."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
@@ -411,13 +399,19 @@ class _LogicalReduceKernelBase(Kernel):
         self.keepdim = call.keepdim
 
 
+def _edge_kept(call: LogicalReduceCall) -> int:
+    """The kept extent between a reduced prefix and suffix of axes, or 0 for other layouts."""
+    k, j = edge_axis_split(len(call.shape), call.axes)
+    return edge_extents(call.shape, k, j)[1] if k else 0
+
+
 class _EdgeLogicalReduceKernelBase(_LogicalReduceKernelBase):
     """A logical reduction of a non-empty prefix and a non-empty suffix of the axes, with at
     least one kept axis between them, read in place as ``(lead, kept, trail)``."""
 
     @classmethod
     def refusal(cls, call: LogicalReduceCall) -> str | None:
-        if call.edge_kept <= 0:
+        if _edge_kept(call) <= 0:
             return "serves kept axes between a reduced prefix and suffix"
         return super().refusal(call)
 
@@ -430,12 +424,7 @@ class _EdgeLogicalReduceKernelBase(_LogicalReduceKernelBase):
 class LogicalReduceKernel(
     _LogicalReduceKernelBase, LogicalReduceFwdInterface, CountNonzeroFwdInterface
 ):
-    """Any / all / count_nonzero forward kernel, general over which axes reduce.
-
-    ``forward`` moves *reduce_axes* last and folds each resulting row in one pass without
-    staging it in shared memory. Output dtype is bool for any/all and int64 for
-    count_nonzero.
-    """
+    """Any/all/count_nonzero over arbitrary axes, returning bool/bool/int64 respectively."""
 
     general: bool = True
 
@@ -548,7 +537,7 @@ class CountNonzeroEdgeTwoPassKernel(LogicalReduceEdgeTwoPassKernel, CountNonzero
 
     @classmethod
     def refusal(cls, call: LogicalReduceCall) -> str | None:
-        kept = call.edge_kept
+        kept = _edge_kept(call)
         if kept > 0 and prod(call.shape) // kept > FP32_EXACT_INT_LIMIT:
             return f"counts in float32, exact up to {FP32_EXACT_INT_LIMIT}"
         return super().refusal(call)
@@ -557,11 +546,9 @@ class CountNonzeroEdgeTwoPassKernel(LogicalReduceEdgeTwoPassKernel, CountNonzero
 class LogicalReduceEdgeFusedKernel(
     _EdgeLogicalReduceKernelBase, LogicalReduceFwdInterface, CountNonzeroFwdInterface
 ):
-    """Logical reduction of a prefix and a suffix of the axes in one pass.
+    """Reduce an axis prefix and suffix in one pass, one block per kept column.
 
-    One block reduces one kept column, walking the leading axes serially while folding
-    each contiguous trailing run. ``config`` may state ``{"threads": n}``; the default
-    sizes the block by the trailing run.
+    The default block width follows the trailing run; ``config`` may override ``threads``.
     """
 
     supported_archs: list[int] = [90]
@@ -569,7 +556,7 @@ class LogicalReduceEdgeFusedKernel(
 
     @classmethod
     def refusal(cls, call: LogicalReduceCall) -> str | None:
-        kept = call.edge_kept
+        kept = _edge_kept(call)
         # The pass runs one block per kept column and has no other parallelism: the fewest
         # kept columns that fill the device, per calibrated board; none elsewhere.
         least = {"h200": 32}.get(call.calibration, math.inf)

@@ -1,9 +1,6 @@
 """LogSumExp forward kernels: ``y[i] = max_i + log(sum_j(exp(x[i,j] - max_i)))``.
 
-Four implementations, each stating the calls it serves over a :class:`LogSumExpCall`: an
-edge-axis split read in the tensor's own layout, a streaming kernel for long fp16/bf16 rows
-on a filled grid, a split across blocks for a handful of long rows, and the general row
-kernel. A row off the 256-element alignment reads ``-inf`` past its end.
+Rows off the 256-element alignment read ``-inf`` past their ends.
 """
 
 from collections.abc import Callable
@@ -15,12 +12,13 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import CompiledProgram
-from tileops.contracts.reduction import (
-    LogSumExpCall,
-    LogSumExpFwdInterface,
+from tileops.contracts.reduction import LogSumExpCall, LogSumExpFwdInterface
+from tileops_nvidia_h200.reduction._primitives import (
+    DEFAULT_THREADS,
     edge_axis_split,
+    exp_shifted,
+    restore_reduced,
 )
-from tileops_nvidia_h200.reduction._primitives import DEFAULT_THREADS, exp_shifted, restore_reduced
 from tileops_nvidia_h200.reduction._split_softmax import (
     SoftmaxFamilyKernelBase,
     SoftmaxFamilyRowKernel,
@@ -395,9 +393,7 @@ class LogSumExpEdgeSplitKernel(_LogSumExpKernelBase):
 class LogSumExpStreamingKernel(_LogSumExpKernelBase):
     """LogSumExp of long fp16/bf16 rows on a filled grid, one block per row.
 
-    Rows stream straight to registers with the online recurrence at a fixed launch
-    shape (``THREADS`` x ``COLS_PER_THREAD``), so there is nothing to tune. Serves fp16/bf16
-    rows long and many enough for that launch shape.
+    The fixed ``THREADS * COLS_PER_THREAD`` launch has no tunable parameters.
     """
 
     preferred_over = frozenset({"logsumexp_split"})
@@ -476,10 +472,10 @@ class LogSumExpSplitKernel(_LogSumExpKernelBase):
 
 
 class LogSumExpKernel(SoftmaxFamilyRowKernel, _LogSumExpKernelBase):
-    """LogSumExp of rows, ``block_m`` rows a block: the general implementation, serving any call no
-    specialised one does. A row one register tile holds reduces in one pass; a longer one tiles
-    with a running max and rescaled sum. Tunes ``tile_n``, ``block_m`` and ``threads``.
-    ``forward`` moves ``call.axes`` to rows and back itself.
+    """General LogSumExp for calls without a specialized implementation.
+
+    Tunes ``tile_n``, ``block_m`` and ``threads``. ``forward`` moves ``call.axes`` to rows
+    and restores the result shape.
     """
 
     @property

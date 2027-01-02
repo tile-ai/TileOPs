@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Install tileops and its kernel packages with --no-deps so pip never re-resolves tilelang (which would drift the
-# cu132 stack). tilelang must already be present — baked into the runner image, or
-# installed by the developer locally — before this runs.
+# Install tileops and its kernel packages with --no-deps, so pip never re-resolves tilelang.
+# tilelang must already be present, from the runner image or the developer's own install.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CONSTRAINTS="${REPO_ROOT}/constraints.txt"
@@ -24,8 +23,7 @@ if ! python3 -c "import setuptools_scm" >/dev/null 2>&1; then
   exit 1
 fi
 
-# These packages only; their runtime deps come from the runner image. --no-build-isolation: the image bakes
-# the build backend, and an isolated build fetches it from PyPI per run.
+# --no-build-isolation: an isolated build fetches the build backend from PyPI per run.
 projects=(-e "${REPO_ROOT}")
 for project in "${REPO_ROOT}"/targets/*/*/; do projects+=(-e "${project}"); done
 python3 -m pip install "${projects[@]}" --no-deps --no-build-isolation -c "${CONSTRAINTS}"

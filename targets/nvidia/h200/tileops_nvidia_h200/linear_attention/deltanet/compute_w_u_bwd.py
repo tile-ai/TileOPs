@@ -58,7 +58,6 @@ def compute_w_u_bwd_tl(
             v: T.Tensor([batch, head, seq_len, dim_v], dtype),
             beta: T.Tensor([batch, head, seq_len], dtype),
             dk_partial: T.Tensor([batch, head, seq_len, dim_k], dtype),
-            # Outputs
             dk: T.Tensor([batch, head, seq_len, dim_k], dtype),
             dv: T.Tensor([batch, head, seq_len, dim_v], dtype),
             dbeta: T.Tensor([batch, head, seq_len], dtype),

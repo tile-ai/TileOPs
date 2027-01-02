@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Flag code that loses the device a call runs on.
 
-- A ``torch.cuda`` or ``torch._C._cuda_*`` call in the files ``SCANNED`` lists. The op layer,
-  the backend protocol and the benchmark harness serve CUDA and every other device alike, so
-  they reach the call's device through ``tileops._utils.device`` and ``torch.accelerator``. A
-  ``torch.cuda`` or ``torch._C._cuda_*`` call there makes the path CUDA's again.
-- In ``src/tileops/_kernels/`` and ``targets/``, a zero-argument ``super().__init__()`` in the ``__init__`` of
-  a kernel class (a direct base named ``Kernel``, ``<Name>Kernel`` or ``<Name>KernelBase``)
-  that takes a parameter named ``call``. The kernel then builds for the current device
-  instead of the call's; forward ``device_index=call.device_index``.
+- A ``torch.cuda`` or ``torch._C._cuda_*`` call in the files ``SCANNED`` lists. They serve every
+  device alike, through ``tileops._utils.device`` and ``torch.accelerator``.
+- In ``src/tileops/_kernels/`` and ``targets/``, a zero-argument ``super().__init__()`` in the
+  ``__init__`` of a kernel class (a direct base named ``Kernel``, ``<Name>Kernel`` or
+  ``<Name>KernelBase``) that takes a parameter named ``call``. The kernel then builds for the
+  current device instead of the call's; forward ``device_index=call.device_index``.
 
 Exempt: ``# lint: device-api allow: <reason>`` on the line, for code that runs on CUDA only,
 such as CUPTI timing. Default scan: the files and trees in ``SCANNED``, and ``KERNELS``.

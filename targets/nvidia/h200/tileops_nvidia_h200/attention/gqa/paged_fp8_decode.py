@@ -17,10 +17,11 @@ from tilelang.layout import make_swizzled_layout
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E, WARPGROUP_THREADS, WGMMA_ROWS
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.attention import (
+from tileops.contracts.attention import AttentionCall, GQAPagedFwdInterface
+from tileops_nvidia_h200.attention._common import (
     ATTENTION_DTYPES,
-    AttentionCall,
-    GQAPagedFwdInterface,
+    nonpositive_scale_refusal,
+    paged_args,
 )
 from tileops_nvidia_h200.attention.gqa.fp8_widen import widen_fp8_tile
 from tileops_nvidia_h200.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
@@ -414,7 +415,6 @@ def _gqa_paged_fp8_decode_kernel(
                             red = T.alloc_fragment([block_m, 8], accum)
                             partial_sums = T.alloc_fragment([block_m, 16], accum)
                             # The query is the register operand of every key product.
-                            # The tile's query rows, zero past the request's rows.
                             for i, d in T.Parallel(block_m, dim):
                                 row = T.min(row0 + i, rows - 1)
                                 query = Q[q_start + row // group, by * group + row % group, d]
@@ -479,7 +479,6 @@ def _gqa_paged_fp8_decode_kernel(
                                         policy=policy,
                                         clear_accum=True,
                                     )
-                                    # A thread skips the rescale when no row's maximum moved.
                                     moved = T.alloc_var("int32", init=0)
                                     for i in T.Parallel(block_m):
                                         if rescale[i] != 1.0:
@@ -568,7 +567,6 @@ def _gqa_paged_fp8_decode_kernel(
                             key_scores = T.alloc_fragment([block_n, block_m], accum)
                             key_sums = T.alloc_fragment([block_n, block_m], accum)
                             acc_ot = T.alloc_fragment([dim, block_m], accum)
-                            # The tile's query rows, zero past the request's rows.
                             for i, d in T.Parallel(block_m, dim):
                                 row = T.min(row0 + i, rows - 1)
                                 query = Q[q_start + row // group, by * group + row % group, d]
@@ -801,8 +799,8 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
             return f"requires head dimension in {cls._DIMS}"
         if not call.whole_head_groups:
             return "requires heads to be a multiple of heads_kv"
-        if call.nonpositive_scale_refusal is not None:
-            return call.nonpositive_scale_refusal
+        if (reason := nonpositive_scale_refusal(call)) is not None:
+            return reason
         # The key tile is one WGMMA's 64 rows, part of one page or a run of whole pages.
         if call.page_size <= 0 or (
             call.page_size % WGMMA_ROWS != 0 and WGMMA_ROWS % call.page_size != 0
@@ -839,7 +837,7 @@ class GQAPagedFP8DecodeKernel(Kernel, GQAPagedFwdInterface):
         # Rows a tile holds: the packed rows a request averages, in steps of eight.
         rows = -(-call.max_seqlen_q * (call.heads // call.heads_kv) // max(1, call.batch))
         args = dict(
-            **call.paged_args,
+            **paged_args(call),
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
             block_m=max(8, align_up(rows, 8)),

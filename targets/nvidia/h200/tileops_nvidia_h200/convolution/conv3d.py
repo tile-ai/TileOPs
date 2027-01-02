@@ -628,9 +628,8 @@ class GroupConv3dKernel(GroupedConv, _GatheredConv3dKernel):
 class Conv3dNdhwcKernel(Kernel, Conv3dFwdInterface):
     """Dense Conv3d using channel-contiguous staging for implicit GEMM.
 
-    Stages NCDHW input as ``(n, d, h, w, c_in)`` and OIDHW weights as
-    ``(c_out, kernel_d, kernel_h, kernel_w, c_in)``; writes NCDHW output directly.
-    The op selects this path for large dense 16-bit calls that amortize staging."""
+    Serves large dense 16-bit calls that amortize staging.
+    """
 
     supported_archs: list[int] = [80, 86, 89, 90]
 

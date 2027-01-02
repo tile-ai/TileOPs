@@ -87,7 +87,6 @@ def _batch_norm_bwd_kernel(
                 T.clear(do_frag)
                 T.clear(do_xhat_frag)
 
-                # Pass 1 – accumulate grad_bias and grad_weight contributions.
                 if block_l >= L:
                     # One tile: a pipelined loop has nothing to overlap.
                     if ragged:
@@ -143,10 +142,8 @@ def _batch_norm_bwd_kernel(
                 grad_bias[bc] = sum_do[0]
                 grad_weight[bc] = sum_do_xhat[0]
 
-                # Precompute per-channel constant.
                 w_rstd_over_L = w_val * rstd_val / T.cast(L, accum_dtype)
 
-                # Pass 2 – compute grad_x.
                 if block_l >= L:
                     # Both shared buffers still hold the channel: no second read.
                     for _i, j in T.Parallel(1, block_l):

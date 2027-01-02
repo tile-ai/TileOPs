@@ -297,7 +297,7 @@ jobs:
                   has_contract="true"
                   ;;
                 # Kernels compile these in at build time.
-                src/tileops/csrc/*|targets/*/csrc/*)
+                src/tileops/trace/csrc/*|targets/*/csrc/*)
                   has_native="true"
                   ;;
               esac

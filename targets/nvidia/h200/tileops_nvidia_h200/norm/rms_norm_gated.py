@@ -211,8 +211,7 @@ class RMSNormGatedKernel(Kernel, RMSNormGatedFwdInterface):
         return identity, lambda: cls(call)
 
     def __init__(self, call: RMSNormGatedCall) -> None:
-        """Build for *call*'s row width, group width, gate and tensor dtypes; it reads no
-        other field."""
+        """Build grouped RMSNorm for the call's gate, dtypes, device, and PDL setting."""
         super().__init__(device_index=call.device_index)
         self.n = call.n
         self.groups = call.n // call.group

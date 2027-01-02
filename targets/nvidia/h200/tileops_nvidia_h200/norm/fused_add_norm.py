@@ -133,11 +133,9 @@ def _fused_add_layer_norm_kernel(M, N, eps, dtype):
 
 
 class FusedAddLayerNormKernel(_LayerNormRowsKernel, FusedAddLayerNormFwdInterface):
-    """Fused Add + LayerNorm forward with a masked tail in a register fragment.
+    """Fused Add + LayerNorm for calls `FusedAddLayerNormHeldKernel` refuses.
 
-    Returns ``y = LayerNorm(x + residual)`` and ``x + residual``. Serves the calls
-    :class:`FusedAddLayerNormHeldKernel` refuses: rows that queue on every SM while a thread of
-    that kernel would hold more than its registers.
+    Returns ``y = LayerNorm(x + residual)`` and ``x + residual`` with masked tails.
     """
 
     _held = FusedAddLayerNormHeldKernel
@@ -186,9 +184,6 @@ class FusedAddLayerNormKernel(_LayerNormRowsKernel, FusedAddLayerNormFwdInterfac
         """The program for *m* rows."""
         self.kernel = kernel = _fused_add_layer_norm_kernel(m, self.N, self.eps, self.dtype_str)
         return kernel(cfg["block_m"], cfg["threads"])
-
-
-# Fused Add + RMSNorm kernel
 
 
 def _rms_span(n: int) -> int:
@@ -337,14 +332,7 @@ def _fused_add_rms_norm_kernel(N, eps, dtype, splits, vec, zero_centered, round_
 
 
 class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
-    """Fused Add + RMSNorm forward kernel.
-
-    Computes ``y = RMSNorm(x + residual)`` and returns both ``y`` and ``x + residual``,
-    in the four passes over the row that two inputs and two outputs require.
-
-    One CTA reduces a row and writes one chunk of it, parking that
-    chunk in shared memory while the reduction settles.
-    """
+    """Fused Add + RMSNorm returning ``y = RMSNorm(x + residual)`` and ``x + residual``."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
     _vec = VECTOR_ACCESS_BYTES // 2  # Eight 16-bit elements per access.
@@ -377,9 +365,8 @@ class FusedAddRMSNormKernel(Kernel, FusedAddRMSNormFwdInterface):
     @classmethod
     def _row_schedule(cls, padded: int, *, single_row: bool = False) -> tuple[int, int]:
         """Block width and CTAs per row, shared by the budget check and launch."""
-        # A row at most 4096 wide takes the narrow block: while the shared park is small a
-        # narrow block keeps more CTAs resident on an SM, and past this width the park caps
-        # residency whatever the block is.
+        # Up to 4096 elements, narrow blocks improve CTA residency; beyond that,
+        # shared-memory usage limits residency.
         target = 128 if padded <= 4096 else 512
         vectors = padded // cls._vec
         if single_row:

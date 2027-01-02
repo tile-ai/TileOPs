@@ -68,7 +68,6 @@ class _HeuristicPolicy:
     """The constants the selector reads: SM90 hardware facts, fitted values, and an
     exclusion that patches a tile the cost function misprices."""
 
-    # Hardware, SM90.
     smem_capacity: int = BLOCK_SHARED_BYTES_OPT_IN[90]
     element_bytes: int = 2
     max_stages: int = 16
@@ -81,7 +80,6 @@ class _HeuristicPolicy:
     l1_bytes_per_sm_cycle: int = 128
     l2_bytes_per_cycle: float = 8e6 / 1.3e3
 
-    # The candidate set `layout_candidates` enumerates.
     block_k: int = 64
     block_n_step: int = 64
     block_n_max: int = 256
@@ -636,11 +634,7 @@ def get_best_config(desc: GEMMDesc) -> GroupedGEMMSpec:
     """Return the selected kernel spec for ``desc``."""
 
     def _num_m_blocks(block_m: int) -> int:
-        """M tiles the schedule will run, counting each group's round-up separately.
-
-        A per-group layout rounds every group independently because tiles cannot
-        cross group boundaries.
-        """
+        """Count M tiles, rounding each group separately because tiles cannot cross groups."""
         if desc.gemm_type in PER_GROUP_TYPES:
             if desc.gemm_type is GEMMType.M_GROUPED_MASKED or desc.expected_m > 0:
                 rows_per_group = desc.expected_m if desc.expected_m > 0 else desc.m

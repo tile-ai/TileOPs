@@ -255,7 +255,6 @@ def _chunk_inverse(l, beta, row, nb, xb, out, stage, t, barrier, dtype):
                 x[i2 * 2 + e] * beta[row, warp * 16 + lane % 4 * 2 + e + i2 // 2 * 8], "float16"
             )
 
-    # N_wj = Xd_w Lo_wj for j < w.
     n = T.alloc_local((24,), "float32")
     an = T.alloc_local((24,), "float16")
     for j in T.unroll(3):
@@ -815,7 +814,6 @@ def _build_fused_prefill_kernel(
         store_state,
         handoff,
     ):
-        # One state group walks value rows row to row + 63 of S^T.
         group = tile_row // rows
         t = T.get_thread_binding() % WARPGROUP_THREADS
         s_fragment = T.alloc_fragment((rows, dim), accum_dtype)
@@ -1155,7 +1153,6 @@ def _build_fused_prefill_kernel(
                     T.fence_proxy_async()
                     T.barrier_arrive(o_full[0])
             elif not products and tx < state_threads + aux_threads:
-                # T and P a chunk ahead of the state.
                 T.set_max_nreg(aux_regs, 0)
                 for i_s in T.serial(num_iters):
                     st = i_s % tp_stages

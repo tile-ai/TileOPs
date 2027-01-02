@@ -516,13 +516,9 @@ class _SelectiveScanKernel(Kernel, SelectiveScanFwdInterface):
 
 
 class SelectiveScanChunkKernel(_SelectiveScanKernel):
-    """The time axis split over a warp's lanes, the lanes' segments joined by a warp scan.
+    """Compute selective scans with a warp per channel.
 
-    A warp is one channel and walks the sequence in runs of ``32 * items`` steps, lane ``l``
-    holding steps ``[l * items, (l + 1) * items)`` of each.
-
-    Args:
-        call: The scan it runs; its config is ``{"warps", "items"}``.
+    The config is ``{"warps", "items"}``; each run covers ``32 * items`` steps.
     """
 
     general = True
@@ -540,14 +536,10 @@ class SelectiveScanChunkKernel(_SelectiveScanKernel):
 
 
 class SelectiveScanStepKernel(_SelectiveScanKernel):
-    """The time axis walked in order: a thread is a group of one channel's states.
+    """Compute selective scans for short sequences, including single-token decode.
 
-    For a sequence too short to fill a warp's lanes: decode, one step a call, is the case it
-    is for. A channel's ``dstate / states`` threads each hold ``states`` of its states in
-    registers and sum ``y`` with a shuffle.
-
-    Args:
-        call: The scan it runs; its config is ``{"threads", "states"}``.
+    The config is ``{"threads", "states"}``. Each channel uses ``dstate / states``
+    threads, each holding ``states`` values in registers and summing ``y`` with a shuffle.
     """
 
     preferred_over = frozenset({"selective_scan_chunk"})

@@ -159,8 +159,7 @@ class _GEMMFP8Kernel(GEMMOutputMixin, Kernel, GEMMFP8FwdInterface):
         return self.program(self._launcher, bias is not None)(a, b, scale_a, scale_b, bias)
 
     def _launcher(self, cfg: dict, has_bias: bool) -> Callable:
-        """What one launch under *cfg* runs on ``(a, b, scale_a, scale_b, bias)``, with or
-        without a bias epilogue as *has_bias* says."""
+        """Build the launch for *cfg* with an optional bias epilogue."""
         if self.ws_refusal is None:
             tile_config = {key: value for key, value in cfg.items() if key != "split_k"}
             split_k = cfg.get("split_k", 1)
@@ -270,11 +269,10 @@ def _gemm_fp8_kernel(
     has_bias: bool = False,
     b_scale_rows: int = 1,
 ) -> Callable:
-    """FP8 NT GEMM without TMA or warp specialization, for calls the warp-specialized
-    kernel refuses, for any M; fp32 accumulation per K tile.
+    """Build fallback FP8 NT GEMM for any M, with fp32 accumulation per K tile.
 
-    Returns:
-        JIT factory taking ``(block_m, block_n, block_k, num_stages, threads)``."""
+    Uses neither TMA nor warp specialization.
+    """
     accum_dtype = "float"
 
     @tilelang.jit(

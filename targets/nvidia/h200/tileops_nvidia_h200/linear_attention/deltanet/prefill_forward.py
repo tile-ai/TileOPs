@@ -137,8 +137,6 @@ def _build_prefill_fwd_kernel(
             tx = T.get_thread_binding()
 
             if tx < 128:
-                # The state's chain, value-major: S^T -> S^T W^T -> Vd^T -> Vd^T K -> S^T. Both
-                # products read their left operand from registers.
                 T.set_max_nreg(168, 1)
                 s_fragment = T.alloc_fragment((block_dv, dim), accum_dtype)
                 s_operand = T.alloc_fragment((block_dv, dim), dtype)
@@ -203,7 +201,6 @@ def _build_prefill_fwd_kernel(
                         ht[raw_idx, bh, j, col + i] = s_fragment[i, j]
 
             elif tx < 256:
-                # W = Ab K and U^T = V^T Ab^T, a chunk ahead of the chain.
                 T.set_max_nreg(152, 1)
                 w_fragment = T.alloc_fragment((C, dim), accum_dtype)
                 ut_fragment = T.alloc_fragment((block_dv, C), accum_dtype)
@@ -267,7 +264,6 @@ def _build_prefill_fwd_kernel(
                     T.barrier_arrive(data_free[ds])
 
             elif tx < 384:
-                # O = scale Q S + tril(scale Q K^T) Vd, off the state's chain.
                 T.set_max_nreg(152, 1)
                 o_fragment = T.alloc_fragment((C, block_dv), accum_dtype)
                 p_fragment = T.alloc_fragment((C, C), accum_dtype)

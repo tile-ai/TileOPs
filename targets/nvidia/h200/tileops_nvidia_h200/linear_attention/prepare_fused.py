@@ -38,9 +38,8 @@ from tileops_nvidia_h200.linear_attention.prefill_common import (
 __all__ = ["fused_prepare_program", "fused_prepare_serves", "prepare_entry"]
 
 
-# The offsets buffer always holds MAX_SEQUENCES + 1 entries: the shared-memory plan orders
-# buffers by size, and fewer offsets can take more memory. One more sequence leaves room for
-# one CTA an SM90 SM instead of two, which is slower than the split launches.
+# Keep MAX_SEQUENCES + 1 offsets: size-based buffer ordering can make fewer offsets cost more.
+# One more sequence reduces SM90 occupancy from two CTAs per SM to one.
 MAX_SEQUENCES = 255
 
 
@@ -247,7 +246,6 @@ def fused_prepare_program(
 
         @T.macro
         def clear_tiles(m_s, a_s, d_s, chan):
-            # Thread chan of half zeroes its share of the coefficient, attention and diagonal tiles.
             for e in T.unroll(BT * BT // half // lanes):
                 i = (e * half + chan) // (BT // lanes)
                 j = (e * half + chan) % (BT // lanes) * lanes

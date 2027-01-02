@@ -184,10 +184,10 @@ def fp8_tuning_operands(call: MGroupedGEMMFP8Call, scale_k: int, rows: tuple, de
 
 
 def _fp8_operand_refusal(kernel_class, call: MGroupedGEMMFP8Call) -> str | None:
-    """Why *kernel_class*, ``MoEGroupedGEMMFP8Kernel`` or ``MoEGroupedGateUpFP8Kernel``,
-    cannot read *call*'s operands, or ``None``: the FP8 dtype, the aligned runs' tiling and
-    the ``a_scale`` and ``b_scale`` grids. Each kernel's ``refusal`` runs it after its own
-    extent checks, then ends with ``super().refusal(call)``."""
+    """Check FP8 dtype, aligned-run tiling and A/B scale grids for GEMM or gate/up.
+
+    Each kernel calls this after its extent checks and before ``super().refusal(call)``.
+    """
     if call.ab_dtype is not torch.float8_e4m3fn:
         return f"serves float8_e4m3fn operands, got {call.ab_dtype}"
     reason = kernel_class._alignment_refusal(call)
@@ -807,7 +807,6 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
     _BLOCK_N: ClassVar[tuple[int, ...]] = (64, 128, 160, 192)
     # Ring depths. A depth that divides the K steps runs the constant-slot ring.
     _NUM_STAGES: ClassVar[range] = range(3, 9)
-    # Values of ``stage_scales`` the kernel builds.
     _STAGE_SCALES: ClassVar[tuple[int, ...]] = (0, 1)
     # Kept free below the device's opt-in shared-memory limit for allocator padding
     # ``_smem_bytes`` does not model; no legal config's footprint lies in it.
@@ -815,7 +814,6 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
     # Whether the kernel is the gate/up projection, whose epilogue ``config_refusal`` sizes
     # shared memory for; ``MoEGroupedGateUpFP8Kernel`` sets it.
     _GATE_UP: ClassVar[bool] = False
-    # The tile width of the default config.
     _DEFAULT_BLOCK_N: ClassVar[int] = 128
     # Calibrated values of _CALIBRATED_KEYS keyed by (E, N, K, max_m); contiguous layouts use
     # max_m=None. Each takes the default rule's grid, ``_balanced_sms``.
@@ -922,11 +920,11 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
         calibration_key: tuple,
         gate_up: tuple[float, float] | None = None,
     ) -> None:
-        """Set the call's device and layout facts, take the calibration of *calibration_key*
-        (``_FEW_ROWS_CONFIGS``' of ``(E, N, K)`` first for a ``few_rows`` call) on the
-        ``_balanced_sms`` grid unless ``config_refusal`` refuses it, build the kernel, with the
-        SwiGLU and quantization epilogue of *gate_up*, and configure it.
-        ``MoEGroupedGateUpFP8Kernel`` shares it."""
+        """Build and configure the GEMM or the *gate_up* SwiGLU/quantization variant.
+
+        Use *calibration_key*, preferring ``_FEW_ROWS_CONFIGS[(E, N, K)]`` for ``few_rows``.
+        Calibration uses ``_balanced_sms`` and must pass ``config_refusal``.
+        """
         self.call = call
         self.scale_k = call.k // QUANT_SCALE_BLOCK
         self.sm_count = self.build_target.sm_count
@@ -1035,18 +1033,13 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
 
 
 class MoEGroupedGateUpFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGateUpFP8FwdInterface):
-    """``MoEGroupedGEMMFP8Kernel``'s gate/up projection of contiguous expert rows, its SwiGLU
-    and FP8 quantization in the epilogue, on SM90 TMA and WGMMA.
+    """Compute FP8 gate/up, SwiGLU and FP8 quantization for contiguous expert rows on SM90.
 
-    A task is ``block_m`` rows by one 128-column group of the outputs: its B tile is the
-    group's 128 gate rows and 128 up rows (``block_n`` is 256), contracted in one 128-column
-    WGMMA chain each, so that the gate and the up value of an output lie in one thread and a
-    row's group in the four lanes of a quad. The accumulators round to bfloat16 as
-    ``MoEGroupedGEMMFP8Kernel`` stores them and the codes equal SiLUAndMulFwdOp's then
-    FP8QuantPerTokenGroupFwdOp's on them bit for bit. A tight run's rows past its end are the
-    next run's and are not stored; an aligned run's padding rows are stored like the others.
+    Codes match MoEGroupedGEMMFP8Kernel followed by SiLUAndMulFwdOp and
+    FP8QuantPerTokenGroupFwdOp bit for bit. Tight tail stores preserve the next run;
+    aligned padding rows are stored.
 
-    A config is ``MoEGroupedGEMMFP8Kernel``'s with ``stage_scales`` 0.
+    Uses MoEGroupedGEMMFP8Kernel's config with ``block_n`` 256 and ``stage_scales`` 0.
     """
 
     supported_archs: list[int] = [90]

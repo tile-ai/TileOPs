@@ -1,9 +1,4 @@
-"""Average pooling over an NCHW plane, each thread's windows read into registers.
-
-A thread takes the outputs of one output row that a 16-byte load of an input row
-covers. For each input row its windows span, it loads that run and the few elements
-the windows reach past it on either side; no block stages the plane in shared memory.
-"""
+"""Average pooling over NCHW planes using registers."""
 
 import tilelang
 import tilelang.language as T

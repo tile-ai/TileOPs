@@ -201,15 +201,15 @@ jobs:
           set -euo pipefail
           (cd dist && printf '%s\n' "${SUMS}" | sha256sum --check --strict)
 
-      # The script asserts the machine is the combination pyproject.toml declares.
-      - name: Verify the wheels installed from PyPI
+      # The script asserts the GPU and toolkit README.md names.
+      - name: Verify the wheels with their dependencies from PyPI
         run: |
           set -euo pipefail
           mkdir -p verify
           bash scripts/ci/verify_installed_wheel.sh \
             --dist-dir dist --deps pypi --work-dir verify 2>&1 | tee verify/run.log
 
-      - name: Verify the wheels installed from PyPI on Python 3.13
+      - name: Verify the wheels with their dependencies from PyPI on Python 3.13
         run: |
           set -euo pipefail
           mkdir -p verify-py313

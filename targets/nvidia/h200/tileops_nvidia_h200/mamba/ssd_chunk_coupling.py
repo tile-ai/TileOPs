@@ -117,7 +117,6 @@ def _ssd_chunk_coupling_kernel(
                             else:
                                 cb[bb, bc, bg, l_abs, s_abs] = T.cast(T.float32(0.0), dtype)
                 else:
-                    # Upper-triangular tile.
                     for ll, ss in T.Parallel(block_l, block_s):
                         l_abs = l0 + ll
                         s_abs = s0 + ss

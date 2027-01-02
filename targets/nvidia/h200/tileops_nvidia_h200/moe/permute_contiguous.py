@@ -673,10 +673,7 @@ class MoEPrePermuteContiguousKernel(Kernel, PrePermuteFwdInterface):
     """Build one contiguous PrePermute specialization from ``call.layout``."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
-    # The most routes a tight table lays out in its gather. Every block ranks each of its routes
-    # against all routes in series, so the ranking grows with the square of the table, and the
-    # longer rows it gathers start later. 64 is the largest measured table where ranking beats a
-    # scan launch at every row size.
+    # Ranking avoids a scan launch but grows quadratically; cap it at 64 to limit gather delay.
     _RANKED_ROUTES = 64
 
     @classmethod

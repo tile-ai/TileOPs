@@ -26,11 +26,7 @@ def fits_static_shared(elements: int, dtype: str) -> bool:
     """Whether a tile of *elements* fits the shared memory a block gets by default.
 
     Args:
-        elements: Elements the tile holds.
         dtype: TileLang name of the element type.
-
-    Returns:
-        True when the tile fits :data:`STATIC_SHARED_BYTES`.
     """
     return elements * getattr(torch, dtype).itemsize <= STATIC_SHARED_BYTES
 

@@ -135,11 +135,7 @@ def _embedding_kernel(dim, dtype, index_dtype):
 
 
 class EmbeddingKernel(Kernel, EmbeddingFwdInterface):
-    """Each thread copies its own vectors of a tile of rows.
-
-    A program that asks for its CTA limit lands them in shared memory; every other program
-    lands them in registers.
-    """
+    """Gather embedding rows without max_norm renormalization."""
 
     @classmethod
     def refusal(cls, call: EmbeddingCall) -> str | None:

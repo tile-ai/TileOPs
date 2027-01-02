@@ -234,9 +234,8 @@ class TanhFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
 class HardswishFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
     """Element-wise HardSwish: x * clamp(x + 3, 0, 6) * (1 / 6).
 
-    Scaling by the reciprocal is what ``torch.nn.functional.hardswish`` does, so
-    finite inputs come out bit-identical to it; dividing by 6 lowers to
-    ``div.rn.f32``.
+    Reciprocal multiplication keeps finite results bit-identical to
+    ``torch.nn.functional.hardswish``.
     """
 
     @staticmethod
@@ -252,9 +251,8 @@ class HardswishFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
 class HardsigmoidFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
     """Element-wise HardSigmoid: clamp(x + 3, 0, 6) * (1 / 6).
 
-    Scaling by the reciprocal is what ``torch.nn.functional.hardsigmoid`` does, so
-    finite inputs come out bit-identical to it; dividing by 6 lowers to
-    ``div.rn.f32``. A NaN input gives NaN, as in torch.
+    Reciprocal multiplication keeps finite results bit-identical to
+    ``torch.nn.functional.hardsigmoid``. A NaN input gives NaN.
     """
 
     @staticmethod

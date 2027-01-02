@@ -1,8 +1,4 @@
-"""Warp-specialized batch=1 paged GQA decode kernel (SM90), context-split.
-
-``GQADecodePagedBs1Kernel`` cuts every page table into a power-of-two number of splits of
-whole key tiles, at most one per table tile, up to 32.
-"""
+"""Warp-specialized batch=1 paged GQA decode kernel (SM90), context-split."""
 
 import tilelang
 import tilelang.language as T
@@ -11,10 +7,12 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.attention import (
-    AttentionCall,
-    GQAPagedFwdInterface,
+from tileops.contracts.attention import AttentionCall, GQAPagedFwdInterface
+from tileops_nvidia_h200.attention._common import (
+    batch1_decode,
     check_head_groups,
+    nonpositive_scale_refusal,
+    paged_decode_refusal,
 )
 from tileops_nvidia_h200.attention.gqa.decode_common import (
     COMPILE_FLAGS,
@@ -139,14 +137,14 @@ class GQADecodePagedBs1Kernel(Kernel, GQAPagedFwdInterface):
     def refusal(cls, call) -> str | None:
         if call.max_seqlen_q != 1:
             return f"serves one query position, got {call.max_seqlen_q}"
-        if call.paged_decode_refusal is not None:
-            return call.paged_decode_refusal
-        if not call.batch1_decode((torch.float16, torch.bfloat16), (128, 256)):
+        if (reason := paged_decode_refusal(call)) is not None:
+            return reason
+        if not batch1_decode(call, (torch.float16, torch.bfloat16), (128, 256)):
             return "serves the batch-1 decode region only"
         # The warp-specialized softmax reduces raw QK before applying the scale.
         # Zero needs scores cleared before masking; the general paged path does this.
-        if call.nonpositive_scale_refusal is not None:
-            return call.nonpositive_scale_refusal
+        if (reason := nonpositive_scale_refusal(call)) is not None:
+            return reason
         if cls.block_n_for_page_size(call.page_size, call.dim) is None:
             return f"no key tile covers page size {call.page_size}"
         return super().refusal(call)

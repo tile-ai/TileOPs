@@ -13,10 +13,8 @@ from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    MLAVarlenCall,
-)
+from tileops.contracts.attention import MLAVarlenCall
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.attention.mla.prefill_varlen import _MLAVarlenFwdBase
 from tileops_nvidia_h200.attention.online_softmax import make_ws_online_softmax
 from tileops_nvidia_h200.attention.ws_schedule import claim_work, release_work, stop_consumers
@@ -245,7 +243,6 @@ def _mla_varlen_ws_kernel(
                     KNs[s, :, :],
                     barrier=kready[s],
                 )
-                # one row per token, read without a head axis
                 T.tma_copy(
                     KP[seq_start + k * block_n : seq_start + (k + 1) * block_n, :],
                     KPs[s, :, :],
@@ -392,7 +389,6 @@ def _mla_varlen_ws_kernel(
             # Every QK is done, so the producer may reload Q.
             T.mbarrier_arrive(qfree[served % q_slots])
 
-            # PV of the last tile, then normalize and store.
             svp = (done + eff - 1) % stages
             for i, j in T.Parallel(half, dim_v):
                 acc_o[i, j] *= alpha[i]
@@ -407,8 +403,7 @@ def _mla_varlen_ws_kernel(
                         T.cast(acc_o[i, j] / logsum[i], dtype),
                         T.cast(0, dtype),
                     )
-            # log-sum-exp in the natural base, so a caller merging chunked-context
-            # partials needs nothing of this kernel's exp2 scaling.
+            # Natural-log LSE lets callers merge partials without exp2 scaling.
             for i in T.Parallel(half):
                 if row + i < seq_len:
                     LSE[head, seq_start + row + i] = T.if_then_else(
@@ -521,11 +516,7 @@ def _mla_varlen_ws_kernel(
 
 
 class MLAVarlenPrefillWSFwdKernel(_MLAVarlenFwdBase):
-    """SM90 warp-specialized packed-varlen MLA prefill.
-
-    One persistent CTA per SM, a TMA producer warp, and two consumer warpgroups of
-    64 query rows each.
-    """
+    """SM90 warp-specialized packed-varlen MLA prefill, 64 query rows per consumer."""
 
     supported_archs: list[int] = [90]
     _BLOCK_N: int = 128

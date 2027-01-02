@@ -1,9 +1,7 @@
-"""Vector norm kernels along the last dimension: l1 ``sum(|x|)``, l2 ``sqrt(sum(x^2))``, and
-inf ``max(|x|)`` reduced over IEEE bit patterns as int32, so a row holding NaN norms to NaN.
+"""Vector norms along the last dimension: l1 ``sum(|x|)``, l2 ``sqrt(sum(x^2))``, inf ``max(|x|)``.
 
-Rows of whole 16-byte vectors fold in `ReduceFoldKernel`; the row programs here read zero
-past a row off the 256-element alignment. The output dtype is the input's unless one is
-given; l1 and l2 compute in fp32.
+Whole 16-byte-vector rows use ``ReduceFoldKernel``. The row kernels pad rows to a
+256-element alignment with zero. Output dtype defaults to the input's; l1 and l2 compute in fp32.
 """
 
 from collections.abc import Callable
@@ -79,7 +77,6 @@ def _vector_norm_kernel(
                 acc = T.alloc_fragment((block_m,), work_dtype)
                 out_local = T.alloc_fragment((block_m,), out_dtype)
 
-                # Loaded straight into the working fragment, with no staging buffer.
                 for i in T.serial(block_m):
                     for j in T.Parallel(N_padded):
                         if _needs_pad:
@@ -204,11 +201,7 @@ def _inf_merge_kernel(A: int, B: int, out_dtype: str, threads: int):
 
 
 class VectorNormKernel(RowReduceKernelBase, VectorNormFwdInterface):
-    """L1 / L2 / Inf norm of rows, through shared memory.
-
-    l1 and l2 accumulate in fp32; ``inf`` reduces int32 bit patterns, which is what carries
-    NaN, so a row holding a NaN norms to NaN as in ``torch.linalg.vector_norm``.
-    """
+    """General L1/L2/Inf row norms, including rows that are not whole 16-byte vectors."""
 
     general = True
 

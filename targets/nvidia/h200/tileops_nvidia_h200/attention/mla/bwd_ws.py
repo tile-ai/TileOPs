@@ -18,12 +18,8 @@ from tilelang.layout import (
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    MLABwdCall,
-    MLADenseBwdInterface,
-    MLAVarlenBwdInterface,
-)
+from tileops.contracts.attention import MLABwdCall, MLADenseBwdInterface, MLAVarlenBwdInterface
+from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.attention.mla.bwd import _delta_kernel, _MLABwdBase, packed_dense_call
 from tileops_nvidia_h200.attention.ws_schedule import claim_work, release_work
 from tileops_nvidia_h200.tiling import one_wave_divisor
@@ -79,7 +75,6 @@ def _dq_land_kernel(
                     row0 = (qt - before) * block_m
                     q_start = cu_seqlens_q[b]
                     len_q = cu_seqlens_q[b + 1] - q_start
-                    # Read the tile in storage order and turn it into rows in shared memory.
                     for e in T.Parallel(tile):
                         i, d = dq_element(e)
                         out_s[i, d] = T.cast(dq_acc[h, qt, e] * scale, dtype)

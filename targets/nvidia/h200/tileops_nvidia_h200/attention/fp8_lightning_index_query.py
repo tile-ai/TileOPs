@@ -1,11 +1,9 @@
-"""The lightning indexer's FP8 queries: each head row rotated, Hadamard-transformed and
-quantized in registers, its row scale folded into its head weight.
+"""Rotate, Hadamard-transform and quantize lightning-indexer queries in registers.
 
-A row's stages are the ops DeepSeek-V4-Flash's indexer runs one after another, with their
-arithmetic and their roundings to bfloat16 between them: the rotation as
-``RoPECosSinKernel``'s compiled code evaluates it, ``HadamardWarpRowsKernel``'s MMA pair,
-butterflies and scaling, ``FP4QuantKernel``'s block scales and e2m1 rounding, and
-``FP8QuantKernel``'s power-of-two scales.
+Fold each row's scale into its head weight. Match ``RoPECosSinKernel``'s compiled rotation,
+``HadamardWarpRowsKernel``'s MMA pair, butterflies and scaling, ``FP4QuantKernel``'s block
+scales and e2m1 rounding, and ``FP8QuantKernel``'s power-of-two scales, including bfloat16
+rounding between stages.
 """
 
 import functools
@@ -225,7 +223,6 @@ class FP8LightningIndexQueryKernel(Kernel, FP8LightningIndexQueryFwdInterface):
         self.rotary_half = call.rotary_half
         self.weights_dtype = call.weights_dtype
         self.offset_tensor = call.offset_tensor
-        # The grid is ``ctas_per_sm`` times the SM count.
         self.sm_count = self.build_target.sm_count
         self.kernel = functools.partial(
             self._program,

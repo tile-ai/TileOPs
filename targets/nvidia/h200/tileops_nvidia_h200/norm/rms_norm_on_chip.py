@@ -13,14 +13,10 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import MAX_PORTABLE_CLUSTER_BLOCKS, VECTOR_ACCESS_BYTES, WARP_LANES
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.norm import (
-    LayerNormCall,
-    RMSNormCall,
-    RMSNormFwdInterface,
-    whole_row_scale_refusal,
-)
+from tileops.contracts.norm import LayerNormCall, RMSNormCall, RMSNormFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.norm._config import block_sum
+from tileops_nvidia_h200.norm.rms_norm import whole_row_scale_refusal
 from tileops_nvidia_h200.streaming_load import cp_async16, load16
 
 __all__ = ["RMSNormOnChipKernel"]
@@ -160,11 +156,9 @@ def _rms_norm_on_chip_kernel(M, N, eps, dtype, has_weight, cluster, held_vectors
 
 
 class RMSNormOnChipKernel(Kernel, RMSNormFwdInterface):
-    """RMS normalization reading each row once, for rows wider than 40960 16-bit elements.
+    """RMS normalization reading rows wider than 40960 16-bit elements once.
 
-    1024 threads a CTA hold a share of the row in registers and the rest in shared memory.
-    A row that one CTA cannot hold is split across the smallest power-of-two cluster whose
-    CTAs can, at most a portable cluster wide.
+    Serves rows that `_plan` can hold on chip.
     """
 
     supported_archs: list[int] = [90]

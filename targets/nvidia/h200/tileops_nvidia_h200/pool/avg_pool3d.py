@@ -37,17 +37,11 @@ class _WideRun(NamedTuple):
 
 
 def _wide_run(window: AvgPoolWindow, dtype: str) -> _WideRun | None:
-    """The narrowest run of outputs whose taps reach the widest access the w axis admits.
+    """Choose the shortest output run reaching the widest aligned access on the w axis.
 
-    ``run`` consecutive outputs cover ``run * stride_w`` consecutive inputs, and the
-    windows tile that stretch, so a thread that takes them reads each of its input rows
-    as whole groups rather than one element per tap, and reads nothing twice or in vain.
-    A narrower run holding the same width costs fewer registers and leaves more threads,
-    so the search takes the first run that reaches the widest access.
-
-    Returns None where the w axis admits no such run: the windows have to lie inside the
-    volume and tile the row, and the group width has to divide both the run's span and
-    the input row, so that every group starts at a multiple of its own width.
+    Windows must lie inside the volume and tile the row. Access width must divide both
+    the run's input span and the row, keeping every load aligned. Shorter runs use fewer
+    registers and leave more threads. Return None if no run qualifies.
     """
     kernel_w, stride_w, out_w = window.kernel[2], window.stride[2], window.out[2]
     w_in = window.size[2]

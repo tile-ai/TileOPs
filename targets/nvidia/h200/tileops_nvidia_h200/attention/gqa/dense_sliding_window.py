@@ -12,6 +12,11 @@ from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
+from tileops_nvidia_h200.attention._common import (
+    contiguous_args,
+    rope_args,
+    tensor_core_dim_refusal,
+)
 from tileops_nvidia_h200.attention.gqa.dense_rope import dense_qk_rope_builder
 from tileops_nvidia_h200.attention.online_softmax import (
     make_apply_softcap,
@@ -184,10 +189,8 @@ def _gqa_sw_fwd_wgmma_pipelined_kernel(
                         acc_o[i, j] *= scores_scale[i]
                 for i, j in T.Parallel(block_m, dim):
                     acc_o[i, j] /= logsum[i]
-                # Guard the swizzled o_shared round-trip against a shared-memory
-                # race under WGMMA pipelining. Any non-zero barrier slot works;
-                # a bare T.sync_threads() aliases the implicit barrier-0 and is
-                # elided.
+                # A non-zero barrier prevents a swizzled o_shared race under WGMMA pipelining.
+                # Bare T.sync_threads() aliases implicit barrier 0 and is elided.
                 T.sync_threads(3, threads)
                 T.copy(acc_o, o_shared)
                 T.sync_threads(3, threads)
@@ -390,18 +393,18 @@ class GQADenseSlidingWindowKernel(Kernel, GQADenseFwdInterface):
             return "requires heads to be a multiple of heads_kv"
         if call.max_seqlen_q != call.seqlen_kv:
             return "a sliding window requires equal Q and KV lengths"
-        return call.tensor_core_dim_refusal
+        return tensor_core_dim_refusal(call)
 
     @classmethod
     def entry_for(cls, call: AttentionCall) -> Entry:
         """Compiles exact extents, so the query length is in the identity."""
         args = dict(
-            **call.contiguous_args,
+            **contiguous_args(call),
             seq_len=call.max_seqlen_q,
             is_causal=call.is_causal,
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
-            **call.rope_args,
+            **rope_args(call),
         )
         return tuple(args.values()), lambda: cls(**args)
 
@@ -518,11 +521,7 @@ class GQADenseSlidingWindowKernel(Kernel, GQADenseFwdInterface):
 
 
 class GQADenseSlidingWindowBandKernel(GQADenseSlidingWindowKernel):
-    """SM90 causal sliding window whose band fits two key tiles.
-
-    One CTA serves a (query tile, KV head): the band's key and value tiles load once and
-    serve the KV head's query heads in turn.
-    """
+    """SM90 causal sliding window whose band fits two key tiles."""
 
     preferred_over = frozenset({"gqa_dense_sliding_window"})
     _BAND_TILE = 128
@@ -545,10 +544,10 @@ class GQADenseSlidingWindowBandKernel(GQADenseSlidingWindowKernel):
     def entry_for(cls, call: AttentionCall) -> Entry:
         """Compiles exact extents, so the query length is in the identity."""
         args = dict(
-            **call.contiguous_args,
+            **contiguous_args(call),
             seq_len=call.max_seqlen_q,
             window_size_left=call.window_size_left,
-            **call.rope_args,
+            **rope_args(call),
         )
         return tuple(args.values()), lambda: cls(**args)
 

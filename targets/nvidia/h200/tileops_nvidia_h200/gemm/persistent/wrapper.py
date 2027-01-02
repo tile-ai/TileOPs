@@ -1,5 +1,4 @@
-"""What a kernel launching ``GEMMTemplate`` shares: a config of the template's parameters, the
-template built from it inside ``program``, and tuning over the template's legal configs."""
+"""Shared configuration, construction and tuning for kernels launching ``GEMMTemplate``."""
 
 from abc import abstractmethod
 from typing import Any

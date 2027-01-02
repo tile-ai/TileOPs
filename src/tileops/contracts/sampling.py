@@ -1,4 +1,4 @@
-"""Call records for sampling kernels."""
+"""Sampling call specs and kernel interfaces."""
 
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ __all__ = [
 
 @dataclasses.dataclass(frozen=True)
 class SamplingCall(CallSpec):
-    """The facts that select a logit filter or token draw implementation and build it.
+    """One logit filter or token draw call.
 
-    Each call works on ``batch`` rows of ``vocab`` entries. ``dtype`` is the dtype of the
+    The call works on ``batch`` rows of ``vocab`` entries. ``dtype`` is the dtype of the
     rows: the logits of a filter, the probabilities of a draw. ``num_draft`` is the number
     of draft tokens per row a speculative verification checks, and 0 for every other op.
     """
@@ -43,11 +43,11 @@ class TopKMaskFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, logits: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
-        """Mask each of the ``call.batch`` rows of *logits*; nothing is written in place.
+        """Mask each of the ``call.batch`` rows of *logits*.
 
         Args:
-            logits: ``[call.batch, call.vocab]``, contiguous, in ``call.dtype`` on ``call.device``.
-            k: ``[call.batch]`` ``int32``, each at least 1, on ``call.device``.
+            logits: ``[call.batch, call.vocab]``, contiguous, in ``call.dtype``.
+            k: ``[call.batch]`` ``int32``, each at least 1.
 
         Returns:
             A new tensor shaped like *logits*, ``-inf`` where masked.
@@ -61,11 +61,11 @@ class MinPMaskFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, logits: torch.Tensor, min_p: torch.Tensor) -> torch.Tensor:
-        """Mask each of the ``call.batch`` rows of *logits*; nothing is written in place.
+        """Mask each of the ``call.batch`` rows of *logits*.
 
         Args:
-            logits: ``[call.batch, call.vocab]``, contiguous, in ``call.dtype`` on ``call.device``.
-            min_p: ``[call.batch]`` ``float32`` in ``[0, 1]``, on ``call.device``.
+            logits: ``[call.batch, call.vocab]``, contiguous, in ``call.dtype``.
+            min_p: ``[call.batch]`` ``float32`` in ``[0, 1]``.
 
         Returns:
             A new tensor shaped like *logits*, ``-inf`` where masked.
@@ -79,12 +79,12 @@ class TopKTopPMaskFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, logits: torch.Tensor, k: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
-        """Mask each of the ``call.batch`` rows of *logits*; nothing is written in place.
+        """Mask each of the ``call.batch`` rows of *logits*.
 
         Args:
-            logits: ``[call.batch, call.vocab]``, contiguous, in ``call.dtype`` on ``call.device``.
-            k: ``[call.batch]`` ``int32``, each at least 1, on ``call.device``.
-            p: ``[call.batch]`` ``float32`` in ``(0, 1)``, on ``call.device``.
+            logits: ``[call.batch, call.vocab]``, contiguous, in ``call.dtype``.
+            k: ``[call.batch]`` ``int32``, each at least 1.
+            p: ``[call.batch]`` ``float32`` in ``(0, 1)``.
 
         Returns:
             A new tensor shaped like *logits*, ``-inf`` where masked.
@@ -98,11 +98,11 @@ class TopPMaskFwdInterface(KernelInterface):
 
     @abstractmethod
     def forward(self, logits: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
-        """Mask each of the ``call.batch`` rows of *logits*; nothing is written in place.
+        """Mask each of the ``call.batch`` rows of *logits*.
 
         Args:
-            logits: ``[call.batch, call.vocab]``, contiguous, in ``call.dtype`` on ``call.device``.
-            p: ``[call.batch]`` ``float32`` in ``[0, 1]``, on ``call.device``.
+            logits: ``[call.batch, call.vocab]``, contiguous, in ``call.dtype``.
+            p: ``[call.batch]`` ``float32`` in ``[0, 1]``.
 
         Returns:
             A new tensor shaped like *logits*, ``-inf`` where masked.
@@ -121,10 +121,10 @@ class SamplingFromProbsFwdInterface(KernelInterface):
         """Draw one index from each of the ``call.batch`` rows of *probs*.
 
         Args:
-            probs: ``[call.batch, call.vocab]``, contiguous, ``float32`` on ``call.device``,
-                each row finite, non-negative and with a positive total.
-            seed: ``[1]`` ``int64`` Philox seed, on ``call.device``.
-            offset: ``[1]`` ``int64`` Philox offset, on ``call.device``.
+            probs: ``[call.batch, call.vocab]``, contiguous, ``float32``, each row finite,
+                non-negative and with a positive total.
+            seed: ``[1]`` ``int64`` Philox seed.
+            offset: ``[1]`` ``int64`` Philox offset.
 
         Returns:
             A new ``[call.batch]`` ``int32`` tensor of drawn indices.
@@ -148,14 +148,14 @@ class ChainSpeculativeSamplingFwdInterface(KernelInterface):
         """Verify each of the ``call.batch`` chains of ``call.num_draft`` drafts.
 
         Args:
-            draft_probs: ``[call.batch, call.num_draft, call.vocab]``, contiguous, ``float32``
-                on ``call.device``, every row finite, non-negative and normalized.
+            draft_probs: ``[call.batch, call.num_draft, call.vocab]``, contiguous, ``float32``,
+                every row finite, non-negative and normalized.
             draft_token_ids: ``[call.batch, call.num_draft]`` ``int32`` in ``[0, call.vocab)``,
-                each of positive draft probability, on ``call.device``.
+                each of positive draft probability.
             target_probs: ``[call.batch, call.num_draft + 1, call.vocab]``, contiguous,
-                ``float32`` on ``call.device``, every row finite, non-negative and normalized.
-            seed: ``[1]`` ``int64`` Philox seed, on ``call.device``.
-            offset: ``[1]`` ``int64`` Philox offset, on ``call.device``.
+                ``float32``, every row finite, non-negative and normalized.
+            seed: ``[1]`` ``int64`` Philox seed.
+            offset: ``[1]`` ``int64`` Philox offset.
 
         Returns:
             ``output_token_ids``, a new ``[call.batch, call.num_draft + 1]`` ``int32`` tensor

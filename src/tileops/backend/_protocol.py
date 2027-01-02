@@ -16,17 +16,14 @@ KernelResult = Union[torch.Tensor, tuple[torch.Tensor, ...], None]  # noqa: UP00
 BuildKernel = Callable[..., Callable[..., KernelResult]]
 # A kernel package's kernels for one op, by key, as ``register_kernels`` states.
 LoadKernels = Callable[[], Mapping[str, type]]
-# "Is this the kind of device my kernels are written for" — ``False``, not an exception,
-# for the rest. Per-call support is ``build_kernel``'s answer; it sees the dtypes too.
+# Whether the target's kernels are written for this kind of device; returns ``False``, never
+# raises. ``build_kernel`` decides per call.
 DetectFn = Callable[[torch.device], bool]
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class DeviceFacts:
-    """What kernel selection reads about one device. A backend's ``ReadDeviceFacts`` returns it.
-
-    Constructed by keyword only; a field added later comes with a default.
-    """
+    """What kernel selection reads about one device. A backend's ``ReadDeviceFacts`` returns it."""
 
     # Compared with ``supported_archs`` of the same device type. CUDA: ``major * 10 + minor``;
     # another device type: as its backend documents.
@@ -45,10 +42,7 @@ ReadDeviceFacts = Callable[[torch.device], DeviceFacts]
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class TensorSpec:
-    """What one tensor is, without the tensor. Handed to ``build_kernel``.
-
-    Constructed by keyword only. A field added in a later release comes with a default.
-    """
+    """What one tensor is, without the tensor. Handed to ``build_kernel``."""
 
     device: torch.device
     dtype: torch.dtype
@@ -69,8 +63,7 @@ class _Builtin:
         return "BUILTIN"
 
 
-# Ask for the in-tree implementation whatever is installed. Not a target name: unregistered
-# and never in ``registered_targets()``.
+# Selects the default kernel package whatever is installed; not a target name.
 BUILTIN: Final = _Builtin()
 
 # What ``target=`` and the process default accept.

@@ -7,11 +7,8 @@ import torch
 from tileops._kernels.build_target import target_cache
 from tileops._kernels.constants import FP8_PROBABILITY_SCALE, LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.attention import (
-    AttentionCall,
-    GQADenseFwdInterface,
-    check_head_groups,
-)
+from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
+from tileops_nvidia_h200.attention._common import check_head_groups
 from tileops_nvidia_h200.attention.gqa.decode_common import (
     COMPILE_FLAGS,
     allocate_partials,
@@ -229,7 +226,6 @@ class GQADenseFP8DecodeKernel(Kernel, GQADenseFwdInterface):
     """Context-split native-FP8 Dense decode specialization."""
 
     supported_archs: list[int] = [90]
-    # A batch-1 FP8 decode against a long cache is also an FP8 call.
     preferred_over = frozenset({"gqa_dense_fp8"})
     _TARGET_CTAS = 128
     _MAX_SPLITS = 32

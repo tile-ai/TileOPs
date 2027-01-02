@@ -15,13 +15,14 @@ from tileops._kernels.constants import (
     TMA_SWIZZLE_128B,
 )
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    AttentionCall,
-    GQADenseFwdInterface,
-    check_head_groups,
-)
+from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.attention._common import (
+    ATTENTION_DTYPES,
+    check_head_groups,
+    contiguous_args,
+    rope_args,
+)
 from tileops_nvidia_h200.attention.fp8_fa3_layouts import (
     fa3_acc_fragment,
     fa3_pack_p,
@@ -157,11 +158,9 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
         q_shape = (batch, seq_len_q, heads, dim)
         kv_shape = (batch, seq_len_kv, heads_kv, dim)
         descale_shape = (batch, heads_kv)
-        # A long non-causal call reduces each tile's row sums across the quad. Every other
-        # call adds lane partials and reduces them once, at finalization, so that the causal
-        # boundary masking adds no quad reduction to a tile; every tile must then add
-        # partials, as a tile below the diagonal adding the reduced sum would count it four
-        # times.
+        # Long non-causal calls reduce each tile's row sums across the quad. Other calls defer
+        # this reduction to finalization to avoid it during causal boundary masking. All tiles
+        # must then add lane partials; adding a reduced sum would count it four times.
         full_row_sum_softmax = (
             None
             if defer_row_sum
@@ -857,13 +856,13 @@ class GQADenseFP8Kernel(Kernel, GQADenseFwdInterface):
     def entry_for(cls, call: AttentionCall) -> Entry:
         """Compiles exact extents, so both sequence lengths are in the identity."""
         args = dict(
-            **call.contiguous_args,
+            **contiguous_args(call),
             seq_len_q=call.max_seqlen_q,
             seq_len_kv=call.seqlen_kv,
             is_causal=call.is_causal,
             window_size_left=call.window_size_left,
             window_size_right=call.window_size_right,
-            **call.rope_args,
+            **rope_args(call),
         )
         return tuple(args.values()), lambda: cls(**args)
 

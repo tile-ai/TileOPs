@@ -114,9 +114,7 @@ def default_launch_config(
     # bandwidth: it runs one wave, each thread holding its share of the resident threads.
     # Whole blocks preserve vectorized loads; ragged sizes retain the default.
     if one_wave_in_l2 and strategy == "register_copy":
-        # 256-thread blocks, not 512: a partial last wave of wide blocks leaves more SMs idle.
-        # A small grid keeps them only while it spans four blocks; below that, 128-thread
-        # blocks are faster.
+        # 256-thread blocks limit idle SMs in a partial last wave; use 128 below four blocks.
         wide_threads, fewest_blocks = 256, 4
         share = -(-n_total // resident_threads)
         # At most four 16-byte vectors a thread: within one wave, more bytes in flight a

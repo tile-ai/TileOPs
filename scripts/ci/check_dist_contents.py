@@ -1,21 +1,13 @@
 #!/usr/bin/env python3
 """Assert the built sdist and wheel of each package ship exactly the files it needs.
 
-The packages are ``tileops`` and the kernel packages under ``targets/``.
+The packages are ``tileops`` and the kernel packages under ``targets/``. Every tracked file
+under a package's directory and the license files must be in both archives, as a build drops a
+file its configuration misses without error. At the top level, a wheel may hold only the
+package and its ``.dist-info``, an sdist only the package's tree and the listed root files.
 
-Nothing missing. Every tracked file under the package's directory — modules, kernel
-headers, YAML data — must be in the wheel. The build drops a file without error
-when a ``MANIFEST.in`` prune, a ``packages.find`` setting or the package-data
-patterns miss it. The expected set comes from ``git ls-files`` at run time, so
-a file added later is covered when it lands.
-
-Nothing extra. The top level of each artifact is checked against a whitelist:
-the wheel may contain only the package and its ``.dist-info``; the sdist may
-contain only the package's tree plus root files. A whitelist is what makes a
-newly added top-level directory an error; a blacklist only catches the trees
-someone remembered to name.
-
-Run ``python scripts/ci/check_dist_contents.py`` after ``python -m build`` of each project into one directory.
+Run ``python scripts/ci/check_dist_contents.py`` after ``python -m build`` of each project into
+one directory.
 """
 
 import argparse
@@ -61,9 +53,7 @@ SDIST_EXTRA_REQUIRED = (*LICENSE_FILES, "README.md")
 # `PKG-INFO` and `setup.cfg` are written by the build; the rest a build reads.
 SDIST_ALLOWED_FILES = frozenset(
     {
-        "LICENSE",
-        "THIRD_PARTY_NOTICES",
-        "README.md",
+        *SDIST_EXTRA_REQUIRED,
         "CONTRIBUTING.md",
         "MANIFEST.in",
         "pyproject.toml",
@@ -73,7 +63,7 @@ SDIST_ALLOWED_FILES = frozenset(
     }
 )
 # Build residue that lives beside the sources but is not a shipped file.
-_IGNORED_DIRS = frozenset({"__pycache__", ".egg-info"})
+_IGNORED_DIRS = frozenset({"__pycache__"})
 _IGNORED_SUFFIXES = frozenset({".pyc"})
 
 
@@ -109,8 +99,7 @@ def _files_from_source_tree(repo_root: Path, source: str) -> list[str]:
 
 
 def expected_files(repo_root: Path, package: Package) -> tuple[list[str], str]:
-    """Return the files the package's archives must ship, relative to its project, and the
-    source they came from."""
+    """The files both archives must ship, relative to the project, and how they were found."""
     found = _tracked_files_from_git(repo_root, package.source)
     came_from = "git ls-files"
     if found is None:

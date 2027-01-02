@@ -1,5 +1,4 @@
-"""The DeltaNet chunk walk the forward and the backward share, its sizing, and the extents
-both chunk kernels serve."""
+"""Shared DeltaNet forward/backward chunk walk, sizing and supported extents."""
 
 import tilelang
 import tilelang.language as T

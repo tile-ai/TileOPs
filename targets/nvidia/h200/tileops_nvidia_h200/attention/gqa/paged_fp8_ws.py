@@ -8,12 +8,13 @@ from tilelang.layout import make_swizzled_layout
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
 from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.attention import (
-    ATTENTION_DTYPES,
-    AttentionCall,
-    GQAPagedFwdInterface,
-)
+from tileops.contracts.attention import AttentionCall, GQAPagedFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.attention._common import (
+    ATTENTION_DTYPES,
+    nonpositive_scale_refusal,
+    paged_args,
+)
 from tileops_nvidia_h200.attention.gqa.fp8_widen import widen_fp8_tile
 from tileops_nvidia_h200.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
 from tileops_nvidia_h200.attention.gqa.paged_ws import GQAPagedFwdWSKernel
@@ -208,7 +209,6 @@ def _gqa_paged_fp8_ws_kernel(
                 acc_s[i, j] *= qk_descale
         if tail:
             key0 = key_tile * block_n
-            # Keys past the cache end, or past a row's position, score -inf.
             for i, j in T.Parallel(half, block_n):
                 if is_causal:
                     hidden = (key0 + j >= kv_len) | (key0 + j > q0 + (wg * half + i) % span + align)
@@ -495,12 +495,12 @@ def _gqa_paged_fp8_ws_kernel(
         Arrive,
         item_slot,
     ):
-        """Both warpgroups attend one request's rows, at most 64, held position-major in
-        ``q_frag``, over one run of its key tiles: warpgroup *wg* scans tiles wg, wg + 2, ...
-        and arrives on the others' barriers so that their phases stay shared; warpgroup 1
-        hands its normalized half to warpgroup 0, which merges. A request split into several
-        runs leaves each run's partial in global memory, and the last run to arrive combines
-        them."""
+        """Split one key-tile run across warpgroups for at most 64 position-major ``q_frag`` rows.
+
+        Warpgroup *wg* scans tiles wg, wg + 2, ... and arrives on the other's barriers to keep
+        phases shared. Warpgroup 0 merges warpgroup 1's normalized half. Multiple runs write
+        partials to global memory; the last to arrive combines them.
+        """
         rows = q_len * group
         align = kv_len - q_len
         for k in T.serial(num_key_tiles):
@@ -596,7 +596,6 @@ def _gqa_paged_fp8_ws_kernel(
                     )
                 T.sync_threads(4, half * 2)
                 if item_slot[0, meta_count + 1] == chunks - 1:
-                    # The last run of the request and KV head combines all of them.
                     for i in T.Parallel(half):
                         scores_max_prev[i] = -T.infinity(accum)
                         tile_sums[i] = 0
@@ -1209,8 +1208,8 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
             return f"requires head dimension in {cls._DIMS}"
         if not call.whole_head_groups or call.heads // call.heads_kv not in cls._GROUPS:
             return f"requires a query group of {cls._GROUPS} heads"
-        if call.nonpositive_scale_refusal is not None:
-            return call.nonpositive_scale_refusal
+        if (reason := nonpositive_scale_refusal(call)) is not None:
+            return reason
         if call.page_size <= 0 or GQAPagedFwdWSKernel.block_n_for(call.page_size, call.dim) is None:
             return "requires a page size that is a multiple of 16 rows"
         if call.uses_sliding_window or call.has_sinks or call.fuse_rope:
@@ -1227,7 +1226,7 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
         these call facts; the device index is in the identity, as the SM count is."""
         index = call.device_index
         args = dict(
-            **call.paged_args,
+            **paged_args(call),
             tiling=cls.tiling_for(call),
         )
         return (*args.values(), index), lambda: cls(**args, device_index=index)

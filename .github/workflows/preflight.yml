@@ -92,12 +92,7 @@ jobs:
           benchmark=false
           while IFS= read -r f; do
             [[ -z "$f" ]] && continue
-            # `benchmark-contract-tests` runs `pytest benchmarks/tests`, which
-            # imports `workloads.workload_base` and `tileops.manifest`: the
-            # per-family YAML and the code that loads and instantiates its rows.
-            # The timer and the baseline resolvers read the run device through
-            # `tileops._utils.device` and `tileops.backend`. Any of those layers can
-            # break the contract tests, so include them all.
+            # The layers `pytest benchmarks/tests` imports.
             case "$f" in
               benchmarks/*|workloads/*|src/tileops/manifest/*|src/tileops/_utils/*|src/tileops/backend/*|src/tileops/_kernels/*|"$WORKFLOW_PATH")
                 benchmark=true
