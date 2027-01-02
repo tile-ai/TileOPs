@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from types import SimpleNamespace
 
 import torch
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
 from sglang.srt.model_executor.cuda_graph_config import Backend, CudaGraphConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
@@ -35,6 +36,7 @@ def _check_server_args(args, graphs: CudaGraphConfig) -> None:
         "multi-item scoring": args.enable_mis,
         "speculative decoding": args.speculative_algorithm is not None,
         "an embedding server": args.is_embedding,
+        "SGLang's Rust server": envs.SGLANG_RUST_SERVER.get(),
         f"model overrides {sorted(overrides)}": bool(overrides),
     }
     refuse(refused, "SGLang settings")
