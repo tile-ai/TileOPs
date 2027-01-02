@@ -455,6 +455,8 @@ def test_group_norm_under_tuning(tune: bool) -> None:
     op = GroupNormFwdOp(num_groups=4)
     if tune:
         op.request_tune()
+        # The first call tunes and returns the untuned result; the check reads the tuned one.
+        op(*workload.gen_inputs())
     check(workload, op, *workload.gen_inputs())
 
 

@@ -516,6 +516,11 @@ class TestBytesOracle:
         assert gqa_paged_fwd_roofline(call)[1] == oracle
 
     def test_gqa_varlen_sink_adds_no_key_or_value_contraction(self):
+        dense = {"B": 2, "S_q": 3, "S_kv": 3, "H": 8, "H_kv": 2, "D": 64, "is_causal": True}
+        plain, _ = _evaluated("GQADenseFwdOp", dense, {"T": "float16"})
+        sink, _ = _evaluated("GQADenseFwdOp", {**dense, "some": ["sinks"]}, {"T": "float16"})
+        assert sink == (plain[0] + 2 * 8 * 3 * 3, plain[1] + 8 * 4)
+
         row = {
             "T_q": 3,
             "T_kv": 4,
@@ -1233,23 +1238,24 @@ class TestSpecOnlyRecounts:
             "seq_lens": [3, 2],
             "dilation": 2,
             "bias": None,
+            "history": [1, 0],
         }
-        row["some"] = ["cache_indices"]
+        row["some"] = ["has_initial_state", "cache_indices"]
         (flops, moved), _call = _evaluated(name, row, {"T": "bfloat16", "Tw": "float32"})
         window = ((2, 4, 4), _BF16)  # 2 sequences, 4 channels, (W - 1) * dilation tokens
         assert moved == _ledger(
             name,
             x=((5, 4), _BF16),
             weight=((4, 3), _F32),
-            conv_state_unread=True,  # without has_initial_state every sequence starts from zeros
+            conv_state=((1, 4, 4), _BF16),  # the one sequence that continues
             conv_state_write=window,
             cu_seqlens=((3,), _I32),
             bias=None,
-            has_initial_state=None,
+            has_initial_state=((2,), torch.bool),
             cache_indices=((2,), _I32),
             output=((5, 4), _BF16),
         )
-        assert flops == 2 * 4 * 5 * 3
+        assert flops == 4 * 5 * (2 * 3 + 5)
 
     def test_causal_conv1d_update_rollback_rewrites_the_window_and_the_drafts(self):
         name = "CausalConv1dUpdateFwdOp"
@@ -1268,7 +1274,7 @@ class TestSpecOnlyRecounts:
             query_start_loc=((3,), _I32),
             output=((5, 4), _BF16),
         )
-        assert flops == 2 * 5 * 4 * 3
+        assert flops == 5 * 4 * (2 * 3 + 5)
 
     @pytest.mark.parametrize(
         "max_norm,norm_type,flops_per_row",

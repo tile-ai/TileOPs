@@ -144,6 +144,11 @@ def test_regression_baseline_is_the_median_not_the_minimum():
     """One lucky fast night must not alarm every later night."""
     runs = [_history_run(0.10), _history_run(0.20), _history_run(0.21)]
     assert detect_regressions(_bench_ops(0.21), runs) == []
+    # Between two nights, the median is their mean.
+    runs = [_history_run(0.10), _history_run(0.30)]
+    assert detect_regressions(_bench_ops(0.21), runs) == []
+    (found,) = detect_regressions(_bench_ops(0.40), runs)
+    assert found["base_ms"] == pytest.approx(0.20)
 
 
 def test_improvement_baseline_stays_the_minimum():

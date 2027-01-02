@@ -25,6 +25,9 @@ def read_gpu() -> GpuReading | None:
     """The visible card's memory and graphics clock, ``None`` where nvidia-smi cannot say."""
     fields = "memory.used,memory.total,clocks.current.graphics"
     query = ["nvidia-smi", f"--query-gpu={fields}", "--format=csv,noheader,nounits"]
+    # nvidia-smi lists every card, whichever the server is given.
+    if visible := os.environ.get("CUDA_VISIBLE_DEVICES"):
+        query += ["-i", visible.split(",")[0]]
     try:
         out = subprocess.run(query, capture_output=True, text=True, timeout=10, check=True).stdout
         return GpuReading(*map(float, out.splitlines()[0].split(",")))

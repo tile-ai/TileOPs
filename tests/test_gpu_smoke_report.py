@@ -31,3 +31,13 @@ def test_an_empty_failure_message_reports_the_first_text_line(tmp_path):
     assert "| - | test_a | AssertionError: x \\| y |" in smoke_report.generate_report(
         [result], "smoke"
     )
+
+
+@pytest.mark.parametrize("outcomes", [[], ["skipped"]])
+def test_a_run_in_which_no_test_passed_is_not_a_pass(outcomes):
+    results = [
+        {"outcome": o, "op": None, "name": "a", "nodeid": "a", "failure_message": None}
+        for o in outcomes
+    ]
+    report = smoke_report.generate_report(results, "smoke")
+    assert "No test passed" in report and smoke_report._PASS not in report

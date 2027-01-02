@@ -20,9 +20,13 @@ def generate_report(results: list[dict], target: str) -> str:
     skipped_count = sum(1 for result in results if result["outcome"] == "skipped")
     failed_ops = list(dict.fromkeys(result["op"] for result in failed_cases if result["op"]))
 
-    correctness = f"{_PASS} Pass" if not failed_cases else f"{_FAIL} {len(failed_cases)} failed"
+    if failed_cases:
+        health, verdict = _FAIL, f"{len(failed_cases)} failed"
+    elif passed_count == 0:
+        health, verdict = _FAIL, "No test passed"
+    else:
+        health, verdict = _PASS, "Pass"
     failures_ops_str = ", ".join(failed_ops) if failed_ops else "-"
-    health = _PASS if not failed_cases else _FAIL
 
     lines = [
         f"# {health} TileOPs GPU Smoke Report",
@@ -33,7 +37,7 @@ def generate_report(results: list[dict], target: str) -> str:
         "",
         "| | |",
         "|---|---|",
-        f"| **Correctness** | {correctness} |",
+        f"| **Correctness** | {health} {verdict} |",
         f"| **gpu-smoke target** | `{target}` |",
         (
             f"| **Gpu-smoke ops number** | {total_cases} "

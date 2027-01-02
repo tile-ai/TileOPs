@@ -215,6 +215,22 @@ def test_unary_math_edge(op_cls, values: list[float]) -> None:
 
 
 @pytest.mark.smoke
+@pytest.mark.parametrize(
+    "op_cls, dtype, x",
+    [
+        (Log1pFwdOp, torch.float16, 2.0**-24),
+        (Log1pFwdOp, torch.bfloat16, 2.0**-30),
+        (Expm1FwdOp, torch.float32, 2.0**-25),
+        (Expm1FwdOp, torch.bfloat16, 2.0**-30),
+    ],
+)
+def test_unary_math_keeps_an_input_far_below_one(op_cls, dtype: torch.dtype, x: float) -> None:
+    """log(1 + x) and exp(x) - 1 are x itself here; a float32 1 + x rounds to one."""
+    values = torch.tensor([x, -x], device=run_device(), dtype=dtype)
+    assert torch.equal(op_cls()(values), values)
+
+
+@pytest.mark.smoke
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_erf_matches_rounded_erf_over_every_value(dtype: torch.dtype) -> None:
     """erf lands within one representable step of the rounded value, at every input."""

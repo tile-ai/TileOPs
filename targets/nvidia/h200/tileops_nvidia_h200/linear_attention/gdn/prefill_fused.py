@@ -29,7 +29,7 @@ from tileops_nvidia_h200.linear_attention.prefill_common import (
     step_size,
     token_tensor,
 )
-from tileops_nvidia_h200.state_pool import state_pool_type, state_row
+from tileops_nvidia_h200.state_pool import history_argument, state_pool_type, state_row
 
 __all__ = [
     "FUSED_PREFILL_DIM",
@@ -1731,7 +1731,7 @@ def fused_gdr_prefill(
             b,
             initial_state,
             state_indices,
-            state_indices if history is None else history.view(torch.uint8),
+            history_argument(state_indices, history),
             cu_seqlens,
             cp_seq_map,
             raw_cu_seqlens,

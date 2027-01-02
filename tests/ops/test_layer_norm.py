@@ -111,6 +111,8 @@ def test_layer_norm_op(m: int, n: int, dtype: torch.dtype, tune: bool) -> None:
     op = LayerNormFwdOp(normalized_shape=(n,))
     if tune:
         op.request_tune()
+        # The first call tunes and returns the untuned result; the check reads the tuned one.
+        op(*workload.gen_inputs())
     check(workload, op, *workload.gen_inputs())
 
 

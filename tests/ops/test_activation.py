@@ -415,8 +415,9 @@ def test_mish_float32_large_finite_values() -> None:
 
 
 @pytest.mark.smoke
-def test_softplus_float32_negative_tail() -> None:
+@pytest.mark.parametrize("dtype, rtol", [(torch.float32, 1e-5), (torch.bfloat16, 1e-2)])
+def test_softplus_negative_tail(dtype: torch.dtype, rtol: float) -> None:
     """log1p keeps the negative tail that log(1 + exp(x)) rounds away in float32."""
-    x = torch.tensor([-10.0, -15.0, -20.0, -30.0], device=run_device(), dtype=torch.float32)
-    y = SoftplusFwdOp()(x)
-    torch.testing.assert_close(y, torch.nn.functional.softplus(x), atol=1e-12, rtol=1e-5)
+    x = torch.tensor([-10.0, -15.0, -20.0, -30.0], device=run_device(), dtype=dtype)
+    expected = torch.nn.functional.softplus(x.float()).to(dtype)
+    torch.testing.assert_close(SoftplusFwdOp()(x), expected, atol=1e-15, rtol=rtol)

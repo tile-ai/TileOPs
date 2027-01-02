@@ -109,7 +109,7 @@ def make_store_lse(scale, block_rows):
     return store_lse
 
 
-def make_online_softmax(scale, accum_dtype, block_rows, block_cols):
+def make_online_softmax(scale, block_rows, block_cols):
     """Create the online softmax update step as a T.macro.
 
     The running maximum never decreases across tiles, so ``scores_scale`` stays in ``[0, 1]``.

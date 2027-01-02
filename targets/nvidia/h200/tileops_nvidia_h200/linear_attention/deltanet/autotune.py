@@ -298,7 +298,7 @@ def tune_delta_rule_fwd(
         "output_o", o_builder(*shape), output_configs, {"threads": default["o_threads"]}
     )
 
-    config = {
+    return {
         "fused_threads": _tuned_value(fused_config, "threads", default["fused_threads"]),
         "h_num_stages": _tuned_value(h_config, "num_stages", default["h_num_stages"]),
         "h_threads": _tuned_value(
@@ -311,7 +311,6 @@ def tune_delta_rule_fwd(
         "h_block_v": h_block_v,
         "o_threads": _tuned_value(o_config, "threads", default["o_threads"]),
     }
-    return config
 
 
 def tune_program(

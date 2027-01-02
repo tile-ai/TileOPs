@@ -303,6 +303,18 @@ def _grouped_call(
         pytest.param(
             "bfloat16", [5], [12], 1, True, True, False, marks=pytest.mark.smoke, id="unit-group"
         ),
+        # Two groups of two warps each in a CTA, and an empty place for a fourth group.
+        pytest.param(
+            "bfloat16",
+            [1],
+            [3, 129],
+            129,
+            False,
+            True,
+            False,
+            marks=pytest.mark.smoke,
+            id="packed-multi-warp",
+        ),
         pytest.param(
             "bfloat16",
             [37],
@@ -566,6 +578,8 @@ def test_rms_norm_rows_exceeding_shared_memory(rows, n, dtype, has_weight) -> No
     x, weight = workload.gen_inputs()
     op = RMSNormFwdOp(normalized_shape=(n,), eps=1e-6)
     op.request_tune()
+    # The tune runs after the first launch, so check compares the tuned program.
+    op(x, weight if has_weight else None)
     check(workload, op, x, weight if has_weight else None)
 
 

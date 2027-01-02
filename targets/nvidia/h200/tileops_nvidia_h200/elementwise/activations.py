@@ -33,7 +33,7 @@ from tileops_nvidia_h200.elementwise._division import (
     quartered_fdiv,
     refined_reciprocal,
 )
-from tileops_nvidia_h200.elementwise._dtype import FLOAT_DTYPES, log_for_output_precision
+from tileops_nvidia_h200.elementwise._dtype import FLOAT_DTYPES
 from tileops_nvidia_h200.elementwise._erf import gelu
 from tileops_nvidia_h200.elementwise._nan import nan_max, nan_min
 
@@ -375,13 +375,9 @@ def _make_softplus_kernel(N, dtype, beta, threshold):
                     v32 = T.cast(val, "float32")
                     b = T.cast(beta, "float32")
                     t = T.cast(threshold, "float32")
-                    one = T.cast(1.0, "float32")
                     scaled = v32 * b
-                    if val.dtype == "float32":
-                        # log(1 + e) loses e once e is below float32's epsilon at 1.
-                        softplus = T.log1p(T.exp(scaled)) / b
-                    else:
-                        softplus = log_for_output_precision(val, one + T.exp(scaled)) / b
+                    # log(1 + e) loses e once e is below float32's epsilon at 1.
+                    softplus = T.log1p(T.exp(scaled)) / b
                     y_reg[i * num_per_thread + j] = T.if_then_else(
                         scaled > t,
                         val,

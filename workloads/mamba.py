@@ -398,15 +398,12 @@ def causal_conv1d_update_ref(
 
 
 class CausalConv1dFwdCall(CallWorkload):
-    """A manifest call of CausalConv1dFwdOp: filters in (-0.5, 0.5), every other sequence
-    carrying a state."""
+    """A manifest call of CausalConv1dFwdOp: filters in (-0.5, 0.5)."""
 
     def gen_inputs(self):
         x, weight, conv_state, cu_seqlens, bias, has_initial_state, cache_indices = (
             super().gen_inputs()
         )
-        if has_initial_state is not None:
-            has_initial_state = torch.arange(has_initial_state.numel(), device=x.device) % 2 == 0
         return x, weight * 0.25, conv_state, cu_seqlens, bias, has_initial_state, cache_indices
 
     def ref_program(

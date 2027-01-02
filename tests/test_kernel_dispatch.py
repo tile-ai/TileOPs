@@ -234,9 +234,7 @@ class _ScalingOnly(_Scaling):
         ),
     ],
 )
-def test_a_registered_implementation_implements_its_interface(
-    monkeypatch, kernel_type, match
-) -> None:
+def test_an_added_kernel_implements_its_interface(monkeypatch, kernel_type, match) -> None:
     add_kernel(monkeypatch, _ScaleOp, "added", kernel_type)
     with pytest.raises(TypeError, match=match):
         _ScaleOp()
@@ -303,7 +301,7 @@ def test_an_implementation_takes_the_interface_keyword_only_argument_by_name(
         ({"loose": _NotScaling}, "implement none of its kernel interfaces"),
     ],
 )
-def test_installation_refuses_a_malformed_registration(monkeypatch, added, match) -> None:
+def test_an_op_refuses_malformed_added_kernels(monkeypatch, added, match) -> None:
     for key, cls in added.items():
         add_kernel(monkeypatch, _ScaleOp, key, cls)
     with pytest.raises(ValueError, match=match):

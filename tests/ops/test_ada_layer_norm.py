@@ -252,6 +252,8 @@ def test_ada_layer_norm_under_tuning(tune: bool) -> None:
     op = AdaLayerNormFwdOp(eps=workload.eps)
     if tune:
         op.request_tune()
+        # The first call tunes and returns the untuned result; the check reads the tuned one.
+        op(*workload.gen_inputs())
     check(workload, op, *workload.gen_inputs())
 
 
@@ -261,6 +263,8 @@ def test_ada_layer_norm_zero_under_tuning(tune: bool) -> None:
     op = AdaLayerNormZeroFwdOp(eps=workload.eps)
     if tune:
         op.request_tune()
+        # The first call tunes and returns the untuned result; the check reads the tuned one.
+        op(*workload.gen_inputs())
     check(workload, op, *workload.gen_inputs())
 
 

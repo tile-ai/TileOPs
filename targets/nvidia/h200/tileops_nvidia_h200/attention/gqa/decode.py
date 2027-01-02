@@ -210,7 +210,7 @@ def gqa_decode_kernel(
         blocks_per_kv = -(-kv_group_num // valid_block_H)
         tail_rows = kv_group_num - (blocks_per_kv - 1) * valid_block_H
 
-        online_softmax = make_online_softmax(scale, accum_dtype, block_H, block_N)
+        online_softmax = make_online_softmax(scale, block_H, block_N)
         apply_softcap = (
             make_apply_softcap(sm_scale, softcap, accum_dtype, block_H, block_N)
             if use_softcap

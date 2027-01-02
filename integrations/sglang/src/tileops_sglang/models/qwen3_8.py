@@ -14,6 +14,7 @@ from sglang.srt.runtime_context import get_exec, get_server_args
 from torch import nn
 from transformers.utils import cached_file
 
+from tileops.models._hf_config import refuse
 from tileops.models.qwen3_8 import Qwen3_8Config, Qwen3_8ForCausalLM
 from tileops_sglang.batch import hybrid_step
 
@@ -36,9 +37,7 @@ def _check_server_args(args, graphs: CudaGraphConfig) -> None:
         "an embedding server": args.is_embedding,
         f"model overrides {sorted(overrides)}": bool(overrides),
     }
-    named = [name for name, on in refused.items() if on]
-    if named:
-        raise ValueError(f"tileops-sglang does not serve with {', '.join(named)}")
+    refuse(refused, "SGLang settings")
 
 
 class _LogitsProcessor(LogitsProcessor):

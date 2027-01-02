@@ -268,29 +268,24 @@ class ErfFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
 
 
 class Log1pFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
-    """Element-wise log(1 + x).
-
-    fp32 takes ``T.log1p``, which keeps the small values ``log(1 + x)`` rounds away
-    once x falls under the epsilon of 1. A narrower result cannot hold them either way,
-    so it takes the composite over the faster logarithm.
-    """
+    """Element-wise log(1 + x), keeping the small x that ``1 + x`` rounds away."""
 
     BYTES_PER_THREAD = 32
 
     @staticmethod
     def op_func(x):
-        wide = T.cast(x, "float32")
-        if x.dtype == "float32":
-            return T.log1p(wide)
-        return log_for_output_precision(x, T.cast(1.0, "float32") + wide)
+        return T.log1p(T.cast(x, "float32"))
 
 
 class Expm1FwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
-    """Element-wise exp(x) - 1."""
+    """Element-wise exp(x) - 1, keeping the small x that ``exp(x)`` rounds away."""
 
     @staticmethod
     def op_func(x):
-        return T.exp(T.cast(x, "float32")) - T.cast(1.0, "float32")
+        wide = T.cast(x, "float32")
+        # exp(x) - 1 = tanh(x / 2) (exp(x) + 1), which subtracts nothing.
+        half = wide * T.cast(0.5, "float32")
+        return T.tanh(half) * (T.exp(wide) + T.cast(1.0, "float32"))
 
 
 # Integral unary math uses torch fallbacks; the compiled programs take floats.

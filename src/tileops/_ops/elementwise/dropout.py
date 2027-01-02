@@ -13,6 +13,12 @@ from tileops.contracts.elementwise import DropoutCall, DropoutFwdInterface
 __all__ = ["DropoutFwdOp"]
 
 
+def _as_int64(seed: int) -> int:
+    """The low 64 bits of *seed* as the signed 64-bit integer the kernel takes."""
+    seed &= (1 << 64) - 1
+    return seed - (1 << 64) if seed >= 1 << 63 else seed
+
+
 class DropoutFwdOp(Op):
     """Dropout, following `torch.nn.functional.dropout`; in place when ``inplace``.
 
@@ -91,12 +97,10 @@ class DropoutFwdOp(Op):
     def _philox_state(self, input: torch.Tensor) -> tuple[int, int]:
         """The ``(seed, offset)`` this call draws from, advancing the generator past it."""
         if self.seed is not None:
-            return self.seed, 0
+            return _as_int64(self.seed), 0
         generator = torch.cuda.default_generators[input.device.index]
         offset = generator.get_offset()
         # torch keeps offsets a multiple of 4.
         draws = max(input.numel(), DropoutFwdInterface.MAX_DRAWS_PER_STREAM)
         generator.set_offset(offset + (draws + 3) // 4 * 4)
-        # The seed is a 64-bit pattern; the kernel takes it as a signed 64-bit integer.
-        seed = generator.initial_seed()
-        return seed - (1 << 64) if seed >= 1 << 63 else seed, offset
+        return _as_int64(generator.initial_seed()), offset

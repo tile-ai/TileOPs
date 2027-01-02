@@ -459,10 +459,7 @@ def _mla_decode_ws_kernel(batch, heads, kv_head_num, seqlen_kv, dim, pe_dim, dty
             with T.Kernel(T.ceildiv(heads, VALID_BLOCK_H), batch, threads=threads) as (hid, bid):
                 attend(Q, Q_pe, KV, K_pe, glse, Output_partial, Output, bid, hid, 0)
 
-        if num_split > 1:
-            return main_split
-        else:
-            return main_no_split
+        return main_split if num_split > 1 else main_no_split
 
     return _mla_decode_ws_func
 
