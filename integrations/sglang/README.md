@@ -20,8 +20,7 @@ uv pip install -e integrations/sglang
 Use `uv pip`: plain pip ignores the image's `UV_OVERRIDE` and fails on SGLang's TileLang pin.
 
 The plugin replaces SGLang's model of the same architecture. Under any other SGLang version, the
-server stops at startup. `--use-ray` is not supported: SGLang's Ray scheduler actors load no
-plugins, so its own model runs, behind the plugin's checks of requests.
+server stops at startup.
 
 ## Serve
 
@@ -97,19 +96,15 @@ With Qwen3.8-27B, the server refuses at startup:
 - a page size other than 64 or a running-request limit other than 1;
 - a prefill CUDA graph, a breakable decode CUDA graph or the radix cache;
 - unified memory, speculative decoding, multi-item scoring or embedding serving;
-- SGLang's Rust server, which would skip the plugin's checks of requests;
 - model overrides other than `language_model_only`.
 
 With DeepSeek-V4-Flash, the server refuses at startup:
 
 - SGLang's CUDA graphs, FlashInfer autotuning or the radix cache;
 - a context length that is not a multiple of 128;
-- model overrides other than `num_hidden_layers`;
-- SGLang's Rust server, as above;
-- settings that ask something else of the model, such as parallelism, speculative decoding or LoRA:
-  all but those in `_SERVED` of `models/deepseek_v4_flash.py`;
-- the engine settings in `_REFUSED` there, such as more than one tokenizer worker, mixed chunks or
-  streaming sessions.
+- tensor, pipeline or data parallelism, speculative decoding, LoRA or returned hidden states;
+- streaming sessions or more than one tokenizer worker;
+- model overrides other than `num_hidden_layers`.
 
 With either model, it refuses requests with input embeddings, of the whole prompt or of single
 tokens, or a bidirectional prompt prefix, and updates of the weights while it runs. With

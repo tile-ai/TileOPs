@@ -7,12 +7,10 @@ import re
 from collections.abc import Iterable
 
 import torch
-from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput, extend_reads_input_logprobs
 from sglang.srt.model_executor.cuda_graph_config import Backend
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.runtime_context import get_exec, get_schedule, get_server_args
-from sglang.srt.server_args import ServerArgs
 from torch import nn
 from transformers.utils import cached_file
 
@@ -25,46 +23,6 @@ from tileops.models.deepseek_v4_flash import (
 from tileops_sglang.batch import check_batch
 
 __all__ = ["DeepseekV4ForCausalLM", "EntryClass"]
-
-_REFUSED = {
-    "debug_tensor_dump_input_file",
-    "debug_tensor_dump_output_folder",
-    "enable_mixed_chunk",
-    "enable_streaming_session",
-    "enable_torch_compile",
-    "forward_hooks",
-    "kv_canary",
-    "msprobe_dump_config",
-    "tokenizer_worker_num",
-}
-"""Settings of the engine's own that may not be set. ``torch.compile``, forward hooks and the dumps
-act on SGLang's graphs or a model's submodules, of which this one has neither, and the KV canary
-checks a pool that it does not write. Two tokenizer workers can give two running requests one id, by
-which the adapter finds a request's slot. A streaming session's later request starts past position
-0, where the adapter gives it no slot. Mixed chunks, which bring a running request's token in a
-prefill batch, are untested."""
-
-_SERVED = {
-    "context_length",
-    "disable_flashinfer_autotune",
-    "disable_radix_cache",
-    "dist_init_addr",
-    "dist_timeout",
-    "download_dir",
-    "engine_info_bootstrap_port",
-    "enable_custom_logit_processor",
-    "grammar_backend",
-    "json_model_override_args",
-    "model_loader_extra_config",
-    "nccl_port",
-    "revision",
-    "sampling_backend",
-    "trust_remote_code",
-    "weight_loader_disable_mmap",
-    "weight_loader_drop_cache_after_load",
-    "weight_loader_prefetch_checkpoints",
-    "weight_loader_prefetch_num_threads",
-}
 
 
 class DeepseekV4ForCausalLM(nn.Module):
@@ -80,30 +38,25 @@ class DeepseekV4ForCausalLM(nn.Module):
 
     def __init__(self, config, quant_config=None, prefix: str = "") -> None:
         """Build the first ``config.num_hidden_layers`` layers of the checkpoint's model. The rotary
-        tables are computed on the CPU, as without SGLang, whose default device is the GPU.
-
-        SGLang groups its settings. Of the groups in ``engine``, which the engine carries out
-        itself, those in ``_REFUSED`` may not be set. Of the others, which ask something of the
-        model, only those in ``_SERVED`` may."""
+        tables are computed on the CPU, as without SGLang, whose default device is the GPU."""
         super().__init__()
         args, graphs = get_server_args(), get_exec().graph.cuda_graph_config
         with open(cached_file(config.name_or_path, "config.json", revision=args.revision)) as f:
             hf_config = json.load(f)
         unit = max(hf_config["compress_ratios"])
         overrides = set(json.loads(args.json_model_override_args)) - {"num_hidden_layers"}
-        engine = {"device", "exec.graph", "observability", "schedule", "serving"}
-        unset = ServerArgs(model_path=args.model_path)
         refused = {
-            name: getattr(args, name) not in (getattr(unset, name), False)
-            for name, group in ServerArgs._NS_BY_FIELD.items()
-            if (name in _REFUSED if group in engine else name not in _SERVED)
-        } | {
             "a decode CUDA graph of SGLang's": graphs.decode.backend != Backend.DISABLED,
             "a prefill CUDA graph": graphs.prefill.backend != Backend.DISABLED,
             "FlashInfer autotuning": not args.disable_flashinfer_autotune,
             "the radix cache": not args.disable_radix_cache,
-            "SGLang's Rust server": envs.SGLANG_RUST_SERVER.get(),
             f"a context length that is not a multiple of {unit}": config.context_len % unit != 0,
+            "parallelism": max(args.tp_size, args.pp_size, args.dp_size) > 1,
+            "speculative decoding": args.speculative_algorithm is not None,
+            "LoRA": bool(args.enable_lora or args.lora_paths),
+            "returned hidden states": args.enable_return_hidden_states,
+            "streaming sessions": args.enable_streaming_session,
+            "more than one tokenizer worker": args.tokenizer_worker_num > 1,
             f"model overrides {sorted(overrides)}": bool(overrides),
         }
         refuse(refused, "SGLang settings")

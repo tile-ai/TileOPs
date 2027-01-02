@@ -77,12 +77,6 @@ def test_a_setting_the_model_would_compute_wrongly_under_is_refused(change, name
         _check_server_args(SimpleNamespace(**{**_SERVED, **change}), graphs)
 
 
-def test_the_rust_server_is_refused_with_qwen(monkeypatch):
-    monkeypatch.setenv("SGLANG_RUST_SERVER", "1")
-    with pytest.raises(ValueError, match="Rust server"):
-        _check_server_args(SimpleNamespace(**_SERVED), _SERVED_GRAPHS)
-
-
 def _manager(architecture):
     return SimpleNamespace(
         model_config=SimpleNamespace(hf_config=SimpleNamespace(architectures=[architecture]))

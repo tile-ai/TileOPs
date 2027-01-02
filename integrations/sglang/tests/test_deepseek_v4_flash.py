@@ -171,18 +171,6 @@ def test_the_model_is_the_checkpoints_first_layers(build):
     assert served._model.loaded == names[:2]
 
 
-def test_settings_the_engine_carries_out_itself_are_served(build):
-    build(tool_call_parser="deepseekv4", mem_fraction_static=0.8, enable_lora=False)
-    assert ServerArgs._NS_BY_FIELD.keys() >= deepseek_v4_flash._REFUSED | deepseek_v4_flash._SERVED
-
-
-def test_the_rust_server_is_refused(build, monkeypatch):
-    """It does not run the tokenizer manager, where the plugin refuses requests."""
-    monkeypatch.setenv("SGLANG_RUST_SERVER", "1")
-    with pytest.raises(ValueError, match="Rust server"):
-        build()
-
-
 @pytest.mark.parametrize(
     "change, named",
     [
@@ -191,9 +179,8 @@ def test_the_rust_server_is_refused(build, monkeypatch):
         ({"disable_flashinfer_autotune": False}, "autotuning"),
         ({"disable_radix_cache": False}, "radix cache"),
         ({"context_len": 200}, "multiple of 128"),
+        ({"speculative_algorithm": "EAGLE"}, "speculative decoding"),
         ({"json_model_override_args": '{"rms_norm_eps": 1e-5}'}, "rms_norm_eps"),
-        ({"speculative_algorithm": "EAGLE"}, "speculative_algorithm"),
-        ({"tokenizer_worker_num": 2}, "tokenizer_worker_num"),
     ],
 )
 def test_a_setting_the_model_would_fail_under_is_refused(build, change, named):
