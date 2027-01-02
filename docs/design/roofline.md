@@ -1,12 +1,10 @@
 # Roofline
 
-This document describes the `roofline` field in `src/tileops/manifest/`: what it is, how to author one, and who consumes it.
-
 ## 1. Performance Model
 
 ### 1.1 Baseline Selection
 
-Kernel performance is measured against hardware Speed-of-Light (SOL), not against PyTorch or vendor baselines. The `roofline` field supplies the per-op inputs this model needs (§2).
+SOL efficiency measures a kernel against the hardware Speed-of-Light (SOL). Benchmark ratios compare implementations with each other. The `roofline` field supplies the per-op inputs of the SOL model (§2).
 
 ### 1.2 Metric Definition
 
@@ -22,13 +20,13 @@ Inputs:
 - `bytes_moved`, `total_flops` — manifest `roofline` (§2).
 - `hbm_bandwidth` — GPU profile (§5.1), `hbm` section, effective value.
 - `peak_flops` — GPU profile section named by `op.roof_key()` (§1.4), effective value.
-- `actual_time` — benchmark output (§5.2): device-busy time plus any device copies excluded from it.
+- `actual_time` — benchmark output (§4.2): device-busy time plus any device copies excluded from it.
 
-Bound type is whichever term dominates `sol_time`; a tie is memory-bound. It depends on shape, not on the op; the roofline tool computes it per-workload and the manifest does not declare it.
+Bound type is whichever term dominates `sol_time`; a tie is memory-bound. The roofline tool computes it per workload row, and the manifest does not declare it.
 
 The metric is **algorithmic** SOL efficiency. Five statements delimit what a reading means:
 
-1. `bytes_moved` is the algorithm's minimum traffic, not measured DRAM traffic: each distinct input storage the algorithm reads counts one read, each public output one write, a `mutated` input on a branch where it is written both, a `write_only` input one write, and a declared alias one storage. An intermediate never counts, whatever stage produces it, and any other input the algorithm does not read produces no traffic.
+1. `bytes_moved` is the algorithm's minimum traffic, counted from the call: each distinct input storage the algorithm reads counts one read, each public output one write, a `mutated` input on a branch where it is written both, a `write_only` input one write, and a declared alias one storage. An intermediate never counts, whatever stage produces it, and any other input the algorithm does not read produces no traffic.
 1. An input the algorithm reads in part counts the distinct elements it reads. A formula may charge the whole storage instead where the two differ by under 1% on every workload row.
 1. The metric is defined on a call that binds one storage per declared input, as every `workloads` row does. An aliasing call such as `add(x, x)` is priced at two operands; the metric does not describe it.
 1. `total_flops` follows the §1.3 counting convention, not per-instruction hardware cost; the metric does not certify an SFU-bound kernel as at its limit.
@@ -37,7 +35,7 @@ The metric is **algorithmic** SOL efficiency. Five statements delimit what a rea
 Rows the model cannot price honestly are handled three ways:
 
 - **Blank, never guessed** — timed without CUPTI, `bytes` formula yields zero, or no GPU profile matches the device.
-- **Labeled latency-bound** — `sol_time` and measured time both below the latency floor: launch overhead dominates and the model has no traction; regression detection still covers the row.
+- **Labeled latency-bound** — `sol_time` and measured time are each below their own floor: launch overhead dominates the reading. Regression detection still covers the row.
 - **Reported as a formula error, never as a fast kernel** — the row implies a rate above a *theoretical* ceiling.
 
 ### 1.3 Convention
@@ -53,7 +51,7 @@ Composite ops sum their primitives — `sigmoid = neg + exp + add + recip = 4` F
 
 Beyond the elementwise rule, `total_flops` is the least arithmetic of the algorithm the op runs:
 
-- A value the algorithm has already computed is reused, not recomputed.
+- A value the algorithm has already computed counts once.
 - A recurrent op — a linear attention or a state-space scan — whose signature carries a chunk size is priced as the chunked algorithm at that chunk size; one whose signature carries none is priced as its per-token recurrence.
 - An attention forward counts, per score, the QK and PV contractions (2 per multiply-add), the softmax and every per-score epilogue the op applies; each output element adds the softmax's normalizing divide.
 - A mixture-of-experts op counts every stage it runs — routing, the expert GEMMs, the gated activation, the weighted combine — each as the op that runs that stage alone counts it. An expert that receives no rows reads no weights.
@@ -89,19 +87,9 @@ An entry uses one of two modes:
 
 **Func.** A module-level function `f(call) -> tuple[int, int]` in `tileops._perf.formulas`. It reads the checked call and nothing else: the facts an inline formula reads, each tensor's shape and dtype, the metadata tensors whose values decide traffic (§4.7) and, for a composite, the checked calls of its stages. It never reads the op; a fact the call lacks means the call model is incomplete.
 
-```yaml
-roofline:
-  flops: "2 * M * N * K"     # bytes derived from the signature
-# or
-roofline:
-  func: "tileops._perf.formulas.gqa_dense_fwd_roofline"
-```
-
 ## 3. Consumers
 
-Two auditors check the field's values rather than consume them: the structural oracle (§4.6) and the NCU bytes audit (§4.5).
-
-Tests and workloads are not consumers: they may supply shapes and dtypes but must not define or reinterpret roofline formulas.
+Benchmarks and tests read `(flops, bytes)` through `op.eval_roofline()`, and the roofline tool reads the benchmark records (§4.2). Workloads and tests supply shapes and dtypes and define no formula. The structural oracle (§4.6) and the bytes audit (§4.5) check the values independently.
 
 ## 4. Consumer Specifications
 
@@ -111,12 +99,12 @@ The validator checks structure only; names and forms belong to the analysis (§4
 
 ### 4.2 Benchmark Layer
 
-- Each workload row is instantiated as [manifest.md § Workloads](manifest.md#workloads) defines, and `op.eval_roofline()` gives its `(flops, bytes)`; a benchmark never computes them itself (§4.4.5).
-- Benchmark output records `(flops, bytes)` and the roof key from `op.roof_key()` (§1.4), so the roofline tool reads them without instantiating ops.
+- Each workload row is instantiated as [manifest.md § Workloads](manifest.md#workloads) defines, and `op.eval_roofline()` gives its `(flops, bytes)`; a benchmark never computes them itself (§4.4.3).
+- Benchmark output records raw time, `(flops, bytes)` and the roof key from `op.roof_key()` (§1.4). The roofline tool prices these records against the GPU profile in a separate step, without instantiating ops. Why: historical records are re-priced when a profile changes.
 
 ### 4.3 Roofline Tool
 
-- **Anomaly.** Efficiency above the calibrated ceiling by more than 5% means the formula or the calibration is wrong. The row is reported, not counted as fast.
+- **Anomaly.** Efficiency above the calibrated ceiling beyond the tool's noise margin means the formula or the calibration is wrong. The tool reports the row and excludes it from green verdicts.
 - **Physics check.** A row whose implied rate (`bytes / time` or `flops / time`) exceeds the *theoretical* ceiling of its roof is physically impossible. It is reported as a formula error and fails the run's health; this is the standing guard on overestimated formulas. Exact values are checked by the structural oracle (§4.6), reads against hardware counters by the bytes audit (§4.5).
 
 ### 4.4 Op Codegen
@@ -127,7 +115,7 @@ An inline entry is decided from the entry alone — no op instance, no tensor li
 
 Analysis and emission are separate: analysis reads the entry and decides, emission writes the method from those decisions and decides nothing. Three properties follow, and each is a rule:
 
-- **Total.** Analysis accepts whatever YAML produced and never raises on it. A defect is a verdict, not an exception.
+- **Total.** Analysis accepts whatever YAML produced and never raises on it. A defect is a verdict.
 - **Lossless.** A fact is absent, malformed or valid, and the three are distinguished. Collapsing the first two makes a missing dependency indistinguishable from a satisfied one.
 - **Accumulating.** A defect does not stop the pass. A judgment that cannot be reached for want of a fact is recorded as unreached, naming the fact.
 
@@ -135,21 +123,13 @@ Analysis and emission are separate: analysis reads the entry and decides, emissi
 
 Every manifest entry is served by a generated `eval_roofline()` returning `(flops: int, bytes: int)`. The method belongs to that entry: a subclass with its own entry receives its own evaluator rather than inheriting another entry's formula.
 
-#### 4.4.2 Manifest Inputs
-
-Codegen reads the formula mode of §2.2: an inline body folded at each point, or a call to `func` with the checked call.
-
-#### 4.4.3 Namespace
-
-An inline formula calls only the primitive set ([manifest.md § Derived Indices and Primitives](manifest.md#derived-indices-and-primitives)); a primitive is added there and nowhere else.
-
-#### 4.4.4 Evaluation Timing
+#### 4.4.2 Evaluation Timing
 
 `eval_roofline()` prices `Op.last_call`, the last completed call, so no op can be priced before its first `forward()`. It recomputes each time and holds no cache, which would outlive the shapes it was computed for. A call's record never changes, and a failed call keeps the previous one. Metadata contents are read when the formula runs, so a caller pricing a call as it ran leaves them unchanged until then; a call on meta tensors holds no values, and a formula that reads them raises `OpNotAvailableError`.
 
-#### 4.4.5 Evaluator Surface Boundary
+#### 4.4.3 Evaluator Surface Boundary
 
-Roofline expressions live in one place at run time: the plain Python body of each op's `eval_roofline()`, emitted once from checked expressions. Nothing parses or evaluates a formula string at run time, and no other evaluator, op-local or manifest-level, is built.
+Roofline expressions live in one place at run time: the Python code emitted once from checked expressions and installed as each op's `eval_roofline()`. Nothing parses or evaluates a formula string at run time, and no other evaluator, op-local or manifest-level, is built.
 
 ### 4.5 Bytes Audit (NCU)
 
@@ -168,25 +148,15 @@ Workloads come from the manifest's own rows and cover the formula's branch signa
 
 ### 4.6 Structural Oracle (tests)
 
-A CI test recomputes each `bytes` value from the tensors the workload binds, by the rules of §2.2 and without reading the `roofline` block, and requires equality with `eval_roofline()`. The two share only the minimum-traffic definition, so a coefficient slip, a missed output or a broadcast counted at the wrong shape breaks the equality. Content-dependent traffic is recounted the same way: the case builds the selecting tensor itself. Coverage is golden workloads per op, not randomized sweeps.
-
-Coverage is two levels and an implemented op sits at exactly one:
-
-| Level | Case                                                                                                                                                            | Shares with the formula                                                                                                                           |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| One   | A binder builds it from the signature, one workload row, the dtypes and the mutation marks. An op reaches this level by being recountable, not by being listed. | The minimum-traffic definition, the op's statement of its output extents, and the manifest's output-dtype resolution. Never the `roofline` block. |
-| Two   | Hand-written, for a call the contract does not settle.                                                                                                          | Written beside the case.                                                                                                                          |
-
-A completeness test keeps the two total: an op added to the manifest is recounted by the binder or fails until a hand-written case recounts it.
+A CI test recomputes each `bytes` value from the tensors the workload binds, by the rules of §2.2 and without reading the `roofline` block, and requires equality with `eval_roofline()`. Content-dependent traffic is recounted from a selecting tensor the case builds itself. Cases are golden workloads per op. Every implemented op is recounted, from its signature and workload rows or by a hand-written case for a call the contract does not settle; a completeness test fails for an op with neither.
 
 ### 4.7 Value-Determined Traffic
 
-A few ops move an amount their inputs' values decide: a routed MoE reads the experts `topk_ids` names, a sparse attention the blocks its selection kept. Such a formula prices this call, not an average over calls of that shape:
+A few ops move an amount their inputs' values decide: a routed MoE reads the experts `topk_ids` names, a sparse attention the blocks its selection kept. Such a formula prices the values of this call:
 
 - It reads the checked call's metadata tensors — the routing, the offsets, the block table — and never a quantity the op computed for itself, which would make a recount an identity.
-- A deciding value may reach the formula through a sub-op's checked call, in `stages`.
 - A data-dependent cost that no checked call carries is priced at its data-independent lower bound, the least the signature admits for every value. It can understate efficiency, never overstate it, so it remains the algorithm's minimum traffic (§1.2).
-- Its workload row builds those inputs from a generator of its own, not the global stream: a draw added anywhere upstream would otherwise move the traffic and the efficiency the row reports.
+- Its workload row builds those inputs from a generator of its own: a draw added anywhere upstream would otherwise move the traffic and the efficiency the row reports.
 - It states what decided the number in `Op.roofline_data_terms()`, which the benchmark records beside the reading. Nothing judges it; it is what makes a moved number readable.
 
 ## 5. Reference
@@ -195,12 +165,8 @@ A few ops move an amount their inputs' values decide: a routed MoE reads the exp
 
 Hardware parameters are theoretical values with calibration factors from one-time microbenchmark measurements: `effective = theoretical × calibration`. A profile stores the two inputs, never the derived value, and is selected by matching the device name.
 
-Every calibration is the **envelope** over the conditions its microbenchmark measures: the maximum, never a typical value, so readings above 100% stay reserved for formula errors. A legitimate kernel above the ceiling means the measured conditions must widen. Each condition's own fraction is kept beside the envelope.
+Every calibration is the **envelope** over the conditions its microbenchmark measures: the maximum over them. A legitimate kernel above the ceiling widens the measured conditions.
 
-A profile may also hold a measured latency with no datasheet value, such as the busy time one more dependent kernel launch adds. A latency is stored as the median, not an envelope: kernel selection charges it as a typical cost.
+A profile may also hold a measured latency with no datasheet value, such as the busy time one more dependent kernel launch adds. A latency is stored as the median: kernel selection charges it as a typical cost.
 
 Kernel selection reads profile values only through the device facts. A device whose profile lacks a value a kernel prices a choice with keeps that kernel's unpriced default.
-
-### 5.2 Benchmark–Roofline Decoupling
-
-The benchmark records raw time and `(flops, bytes)` per workload; the roofline tool is a separate step that prices those records against the GPU profile. Historical data can then be re-priced when a profile changes, and the same records feed regression detection and dashboards.

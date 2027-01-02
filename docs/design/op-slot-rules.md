@@ -1,198 +1,87 @@
 # Op Slot Rules
 
-The authoritative rule for each slot of an op file that inherits `Op` directly. Each entry gives the
-rule, an example, and the mistakes the rule prevents.
-
-Examples use the fictional `ExampleCumsumFwdOp`; none mirrors a shipped file. The contracts these
-rules emit against are in the base classes' docstrings and
-[`ops-design-reference.md`](./ops-design-reference.md).
+The rule for each slot of an op file that inherits `Op` directly. The decisions behind the rules are
+in [ops-design.md](./ops-design.md) and [ops-design-reference.md](./ops-design-reference.md).
 
 ### Slot S1: <a id="slot-s1"></a> Module docstring
 
-- **Rule.** Open the file with a triple-quoted docstring: one-line module summary, then an optional
-  `Provides:` block listing `<ClassName>: <one-line semantics>` per concrete op. Template the
-  semantics from manifest `ref_api` and `signature`.
-- **Example.**
-  ```python
-  """Cumulative sum operator (host-side Op layer).
-
-  Provides:
-    - ExampleCumsumFwdOp: y = cumsum(x, dim=-1)
-  """
-  ```
-- **Common mistakes.** Naming tile sizes or kernel internals; omitting the one-line purpose.
+- **Rule.** The file opens with a docstring: a one-line module summary, then an optional
+  `Provides:` block listing `<ClassName>: <one-line semantics>` per concrete op. The semantics
+  follow the manifest `ref_api` and `signature`.
+- The docstring names no tile size or kernel internal.
 
 ### Slot S5: <a id="slot-s5"></a> `__all__`
 
-- **Rule.** `__all__ = ["<ClassName>"]` — the concrete op from S6, and nothing else. Never
-  re-export the Kernel class.
+- **Rule.** `__all__` lists the module's public op classes and no kernel class.
 
 ### Slot S6: <a id="slot-s6"></a> Class name
 
-- **Rule.** `{PascalCaseName}{Direction}Op`, `Direction` ∈ {`Fwd`, `Bwd`}, no exceptions. The
-  manifest entry key IS the class name, verbatim.
-- **Common mistakes.** Missing direction suffix; mis-cased abbreviation (see
-  [Naming Conventions](./ops-design-reference.md#naming-conventions)).
+- **Rule.** The class name follows
+  [Naming Conventions](./ops-design-reference.md#naming-conventions), and the manifest entry key
+  is the class name ([manifest.md § Top-Level Fields](./manifest.md#top-level-fields)).
 
 ### Slot S7: <a id="slot-s7"></a> Class docstring
 
-- **Rule.** One-sentence summary, then what a caller acts on: the semantics and any deviation
-  from the reference. Optional `Example:` block. No `Args:` block: the S12 kwargs are documented
-  in the `__init__` docstring, derived from manifest `signature.params` and the execution-policy
-  parameters of S12.
-- **Example.**
-  ```python
-  class ExampleCumsumFwdOp(Op):
-      """Cumulative sum operator: y = cumsum(x, dim=-1).
-
-      Output has the same shape and dtype as input.
-      """
-  ```
-- **Common mistakes.** An `Args:` block here, which the op docstring lint rejects; listing tensor
-  inputs, which belong to `forward`; documenting a `dtype` kwarg, which does not exist because the
-  dtype comes from the input at `forward`.
+- **Rule.** A one-sentence summary, then what a caller acts on: the semantics and any deviation
+  from the reference. An `Example:` block is optional.
+- The class docstring has no `Args:` block. Constructor parameters are documented in the
+  `__init__` docstring, and tensor inputs in the `forward` docstring.
+- An op that writes an input other than `out` says "in place" in the first line.
+- An op with a `validate_inputs` parameter states what a violated content obligation causes when
+  the check is off.
 
 ### Slot S12: <a id="slot-s12"></a> `__init__` signature
 
-- **Rule.** `signature.params` entries in manifest key order; then `*` and any param declaring
-  `kw_only: true`, followed by the execution-policy parameters of
-  [manifest.md table 7](./manifest.md#t-policy): `target` on every op, then the op's injected
-  implementation objects and launch-policy parameters where it takes them.
-- **Example.**
-  ```python
-  def __init__(
-      self,
-      dim: int = -1,
-      *,
-      target: Target = None,
-  ):
-  ```
-- **Common mistakes.** Parameters with no manifest source; taking an input dtype as `dtype` or
-  `in_dtype` when the tensors carry it; making a param keyword-only that the manifest does not
-  declare `kw_only`; a tuning flag, which no constructor takes (`request_tune()` puts a constructed
-  op in tuned mode).
+- **Rule.** `__init__` takes `signature.params` as
+  [manifest.md § Parameters](./manifest.md#parameters) states. The execution-policy parameters of
+  [manifest.md table 7](./manifest.md#t-policy) follow as keyword-only: `target` first, then the
+  op's injected implementation objects and launch-policy parameters.
 
 ### Slot S13: <a id="slot-s13"></a> `__init__` body
 
-- **Rule.** Sequence: (a) `self.<name> = <name>` per manifest parameter; (b)
-  `super().__init__(target=target)`; (c) any derived attribute or sub-op. **Construct no kernel and
-  declare no cache here**: the call specializes the kernel, and L1 owns get-or-build
-  ([Kernel caching](./ops-design.md#kernel-caching-and-enumeration)).
-
-- **Example (arbitrary-rank).**
-
-  ```python
-  self.dim = dim
-  super().__init__(target=target)
-  ```
-
-- **Common mistakes.** Hard-coding the kernel class instead of listing it in the family's kernel registry;
-  assigning `self.target` by hand; calling `super().__init__` before the manifest parameters it
-  checks are assigned; storing `self.dtype` at ctor time; a private cache dict in place of
-  `Op.kernel_for`.
+- **Rule.** Assign each manifest parameter to `self.<name>`, then call
+  `super().__init__(target=target)`, which checks them. Derived attributes and sub-ops follow.
+- The constructor builds no kernel and holds no kernel cache: `forward` fetches kernels through
+  `kernel_for` ([Kernel caching](./ops-design.md#kernel-caching-and-enumeration)).
 
 ### Slot S14: <a id="slot-s14"></a> `interfaces` and the kernel registry
 
 - **Rule.** `interfaces` maps each place the op calls a kernel to its kernel interface. The op
-  names no kernel class. The default kernel package lists the kernels in `KERNELS` of
-  `<family>/registry.py`, by op and dispatch key: `snake_case` keys, Kernel-class values, each
-  class inheriting one of the op's interfaces. The manifest lists no kernels. `kernel_types`
-  reads the op's entry back; only an op defined outside tileops assigns it.
-- **Example.**
-  ```python
-  # targets/nvidia/h200/tileops_nvidia_h200/example/registry.py
-  KERNELS = {"ExampleCumsumFwdOp": {"example_cumsum_fwd": ExampleCumsumKernel}}
-
-  # the op class
-  interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
-      "example_cumsum_fwd": ExampleCumsumFwdInterface
-  }
-  ```
-- **Common mistakes.** Keys that echo the class name instead of being dispatch strings; a
-  construction parameter that selects keys at construction instead of travelling in the call spec;
-  an interface per shape regime instead of one interface whose implementations split the regimes.
+  names no kernel class.
+- An op of TileOPs reads its kernels from the default kernel package's registry, keyed by op and
+  dispatch key. The manifest lists no kernels.
+- An op defined outside TileOPs assigns `kernel_types` itself.
 
 ### Slot S15: <a id="slot-s15"></a> `forward` signature
 
-- **Rule.** The parameter list starts with the call-time inputs not declaring `kw_only`, in
-  `signature.inputs` order, each with its declared `default` or none. After `*` come `out`, when an
-  output declares `buffer: out` ([manifest.md § Effects](./manifest.md#effects)), and then each
-  input declaring `kw_only: true`, with its declared `default` or none
-  ([manifest.md § Argument Types](./manifest.md#argument-types)). Code-defined execution
-  parameters may follow. The return matches `signature.outputs`: one tensor, a tuple in declared
-  order, `None` in a nullable position whose expression is false, and `None` when `outputs` is
-  empty.
-- **Common mistakes.** A keyword-only tensor parameter the manifest does not declare `kw_only`, or
-  a `kw_only` input left positional; non-tensor contract parameters, which belong to `__init__`.
+- **Rule.** `forward` takes the call-time inputs as
+  [manifest.md § Argument Types](./manifest.md#argument-types) states, with `out` where
+  [manifest.md § Effects](./manifest.md#effects) declares it. Code-defined execution parameters
+  may follow. A single output is returned as the tensor itself, or `None` where it is nullable and absent;
+  other return structures follow
+  [Effects](./manifest.md#effects).
 
 ### Slot S16: <a id="slot-s16"></a> `forward` body
 
-- **Rule.** The checks generated from the signature run before the body. Sequence: (a) normalize
-  parameter-dependent axes with the manifest's axis rule (`dim = normalize_axis(self.dim, x.ndim)`);
-  (b) make contiguous each input the kernel needs contiguous, never a `mutated` input, which is
-  written in place; (c) `self.kernel_for(<interface>, <spec function>)`; (d) call what it returned
-  with the parameters the interface's abstract `forward` declares, in that order, output buffers
-  included and `None` for an absent optional one.
-- **What the op does not do.** It states no device requirement; the fetched kernel does that. It
-  does not reshape for the kernel: rank reduction, padding and their inverses belong to the
-  kernel's call wrapper, so a backend receives the shapes the manifest declares.
-- **Example (arbitrary-rank).**
-  ```python
-  def forward(self, x: torch.Tensor) -> torch.Tensor:
-      dim = normalize_axis(self.dim, x.ndim)
-      x = x.contiguous()
-      kernel = self.kernel_for(
-          "example_cumsum_fwd",
-          lambda: ExampleCumsumCall(
-              device=x.device, shape=tuple(x.shape), dim=dim, dtype=x.dtype
-          ),
-      )
-      return kernel(x)
-  ```
-- **Common mistakes.**
-  - Building a kernel in a traced `forward`.
-  - Holding the returned entry on `self` instead of asking `kernel_for` on every call.
-  - Building the call spec outside the spec function, or reading tensor contents in it.
-  - Keying on shape alone, so a second dtype reuses the first dtype's kernel.
-  - Calling the returned kernel with arguments the interface's `forward` does not declare, or out
-    of its order.
-  - A `.is_cuda` check, a repeat of a check the signature states, or a reshape before the fetch.
-  - Fetching a kernel under two interfaces where one entry holding both would do.
-  - An op-level `entry_for`; the implementation states its own.
+- **Rule.** The generated checks run before the body. The body, in order:
+  1. normalizes parameter-dependent axes with the manifest's axis rule;
+  1. makes contiguous each input the kernel needs contiguous, and passes a written input as is;
+  1. calls `self.kernel_for(<interface>, <spec function>)` on every call;
+  1. calls what it returned with exactly the parameters the interface's `forward` declares, in
+     that order, `None` standing for an absent optional buffer.
+- The spec function builds the call spec and reads no tensor contents.
+- The op states no device requirement and does not reshape for a kernel. Rank reduction, padding
+  and their inverses belong to the kernel's call wrapper.
 
-### Slot S17: <a id="slot-s17"></a> `_infer_output_shapes`
+### Slot S17: <a id="slot-s17"></a> Generated methods
 
-- **Rule.** Generated from the signature; the op file does not define it.
-- **Common mistakes.** A hand-written override, which can disagree with the signature.
+- **Rule.** The op file defines no `_infer_output_shapes`, signature check or `eval_roofline`.
+  They are generated from the manifest entry
+  ([manifest.md § Call Semantics](./manifest.md#call-semantics),
+  [roofline.md § Op Codegen](./roofline.md#44-op-codegen)).
 
-### Slot S18: <a id="slot-s18"></a> Signature check
+### Slot S20: <a id="slot-s20"></a> Package registration
 
-- **Rule.** Generated from the signature, its dtype expressions and `dtype_combos` among it; it
-  is the only place an op rejects a dtype. The op file does not define it.
-- **Common mistakes.** A hand-written override, or an inline dtype check in `forward`.
-
-### Slot S19: <a id="slot-s19"></a> `eval_roofline`
-
-- **Rule.** Generated from the `roofline` field over the `indices` of the op's last completed
-  call; see [`roofline.md` §4.4](./roofline.md#44-op-codegen).
-- **Common mistakes.** Class-level roofline expression strings parsed at runtime, any `ast.parse`
-  or shared string evaluator — prohibited by
-  [`roofline.md` §4.4.5](./roofline.md#445-evaluator-surface-boundary); returning `float` or
-  `numpy` types when the contract is `tuple[int, int]`.
-
-### Slot S20: <a id="slot-s20"></a> Package `__init__.py` registration
-
-- **Rule.** Two imports, each with a matching `__all__` entry: one
-  `from tileops._ops.{family}.<module> import <ClassName>` in
-  `src/tileops/_ops/{family}/__init__.py`, and one `from tileops._ops.{family} import <ClassName>`
-  in `src/tileops/{family}.py`, which is the public path.
-- **Example.**
-  ```python
-  # src/tileops/_ops/reduction/__init__.py
-  from tileops._ops.reduction.example_cumsum import ExampleCumsumFwdOp
-
-  # src/tileops/reduction.py
-  from tileops._ops.reduction import ExampleCumsumFwdOp
-  ```
-- **Common mistakes.** A missing `__all__` entry, which silently breaks `import *`; registering only the implementation package, which leaves the op
-  unreachable from `tileops.{family}`.
+- **Rule.** The op is exported from its public module `tileops.<family>` and listed in its
+  `__all__`, as [manifest.md § Top-Level Fields](./manifest.md#top-level-fields) states for
+  `family`.

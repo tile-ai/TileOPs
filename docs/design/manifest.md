@@ -1,6 +1,6 @@
 # Op Manifest Specification
 
-The [`src/tileops/manifest/`](../../src/tileops/manifest/) package is the **source of truth** for the external contract of every public op. An entry's core is its signature: a polymorphic function type over explicitly quantified type indices. Code conforms to the manifest, and the validator checks that it does.
+The [`src/tileops/manifest/`](../../src/tileops/manifest/) package is the **source of truth** for the external contract of every public op. An entry's core is its signature: a polymorphic function type over explicitly quantified type indices. Effects annotate its tensors, workload rows instantiate it, and cost formulas are written over its indices. Code conforms to the manifest, and the validator checks that it does.
 
 ## Layout
 
@@ -20,46 +20,15 @@ A field enters the manifest only when all three hold:
 
 1. It is part of a public op's external contract, or a fact a YAML-only reader needs, such as `workloads` and `roofline`. YAML-only readers include the validator on a `spec-only` entry and the docs site built without torch.
 1. At least one reader depends on it.
-1. It describes the op's external behaviour. Implementation facts, such as source paths and kernel selection, are owned by the code.
-
-## Entry Duties
-
-An entry serves four duties, plus a record of a composite op's internal structure. Every duty reads the one signature: effects annotate its tensors, workload rows instantiate it, and cost formulas are written over its indices.
-
-| No. | Duty                 | Fields                                                                                              | Section                     |
-| --- | -------------------- | --------------------------------------------------------------------------------------------------- | --------------------------- |
-| 1   | Type signature       | `signature`: `forall`, `params`, `inputs`, `outputs`, `types`, `let`, `shape_rules`, `dtype_combos` | [Signature](#signature)     |
-| 2   | Side effects         | `mutated`, `write_only`, `buffer`, `alias`, `overlaps` on tensors                                   | [Effects](#effects)         |
-| 3   | Test-case generation | `workloads`; `values`, `requires` on tensors                                                        | [Workloads](#workloads)     |
-| 4   | Cost model           | `roofline`                                                                                          | [roofline.md](roofline.md)  |
-| 5   | Internal structure   | `composition`                                                                                       | [Composition](#composition) |
-
-```yaml
-<Op>:
-  family: <module>
-  status: implemented | spec-only
-  ref_api: <qualified name>          # optional
-  signature:
-    forall: {<index>: <kind>}
-    params: {<p>: {type, default, kw_only}}
-    inputs: {<t>: {type, default, dtype, shape, kw_only, mutated, requires, values, ...}}
-    outputs: {<t>: {dtype, shape, nullable, buffer, alias, overlaps, ...}}
-    types: {<Family>: {params, match, cases}}   # optional
-    let: {<name>: "<expr>"}
-    shape_rules: ["<refinement>"]
-    dtype_combos: [{<DType index>: <dtype>}]
-  workloads: [{<params and indices>, some, dtype_cases, nightly, label}]
-  roofline: {flops, bytes} | {func}
-  composition: {kind: composite, stages}      # optional
-```
+1. It describes the op's external behaviour, or it is the composite structure of [Composition](#composition). Other implementation facts, such as source paths and kernel selection, are owned by the code.
 
 ## Top-Level Fields
 
 - **Required fields:** `family`, `status`, `signature`, `workloads`, `roofline`. **Optional fields:** `ref_api`, `composition`. Any other key is an error.
-- **Key.** The Python class name of the op, `{PascalCaseName}[{Fwd|Bwd}]Op`. The validator requires `cls.__name__ == key`.
+- **Key.** The op's Python class name, named as [ops-design-reference.md § Naming Conventions](ops-design-reference.md#naming-conventions) states. The validator requires `cls.__name__ == key`.
 - **`family`.** The op's public module and a segment of its operator namespace: the op is importable as `tileops.<family>.<Op>`, and the family's `__all__` agrees with the manifest.
 - **`status`.** Required. `implemented`: an implementation conforms to the manifest. `spec-only`: no conforming implementation exists yet; code may be absent or partial.
-- `status` decides which code-dependent checks run, never which methods the signature generates: a class with an entry gets them all.
+- `status` decides which code-dependent checks run. The methods a class gets are generated from its signature alone.
 - **`ref_api`.** Optional qualified name of the API the op follows semantically; benchmark baseline selection remains independent.
 
 ## Signature
@@ -114,11 +83,11 @@ Each `shape_rules` item is a refinement: a predicate on index values, checked af
 - A scalar parameter whose admitted values depend on a dtype index states that dependence as a refinement with the primitives `category` and `representable`, so in-tree and target-served calls follow one rule.
 - A refinement states what the operator's algorithm requires: a call outside it is undefined for every implementation. Which shapes an implementation serves is not a refinement; that implementation decides it ([ops-design.md § Kernel selection](ops-design.md#kernel-selection)).
 - Satisfiability of a refinement is the author's responsibility.
-- The validator rejects rules that declare a shape, define a name, or test presence or type with `x is None` or `isinstance`; a rule reads the member an argument holds through `present(...)` or `member(...)` ([table 12](#t-rejected)).
+- The validator rejects rules that read a tensor's `.shape`, define a name, or test presence or type with `x is None` or `isinstance`. Tensors of one shape write one shape term, a derived name is a `let`, and a rule reads the member an argument holds through `present(...)` or `member(...)`.
 
 ### Dtypes
 
-A tensor `dtype` is a dtype expression ([table 13](#t-dtype)): a `forall` `DType` index, a dtype parameter, a constant, or a dtype primitive. Without `dtype_combos`, each `DType` index ranges over its set independently.
+A tensor `dtype` is a dtype expression: a `forall` `DType` index, a dtype parameter, a constant, or a dtype primitive. Without `dtype_combos`, each `DType` index ranges over its set independently.
 
 - **`dtype_combos`.** When only some combinations of several `DType` indices are supported, the entry lists them, and a call's dtype assignment must equal one row:
   - each row maps `{index: dtype}`, and all rows have the same keys, which may include dtype parameters;
@@ -142,62 +111,26 @@ A call-time input declares its argument `type` and `default` as a parameter does
 - Guards on `member` and `present` narrow `x` as [Refinements](#refinements) states.
 - Tensor-only declarations — `shape`, `dtype`, `contiguous`, `device`, `values`, `requires` and effects — apply on the branches where the argument holds a tensor member. An index only they read is irrelevant elsewhere.
 - An output that may be `None` is `nullable: "<p>"`, an expression of finite discriminants: `Bool` and enum parameters, ADT tags and finite fields, `present(...)` and `member(...)`.
+- Inputs passed or omitted together state it as a domain restriction, such as `present(a) == present(b)`.
+- A required argument that may be `None` declares the `None` member and no `default`.
+- The operator schema gives each non-`None` member of an argument its own slot. A call fills at most one slot of an argument, and fills none only when `None` is a member. A scalar member of `x` takes the slot name `x__int`, `x__float`, `x__number` or `x__bool`, which no other argument or execution parameter takes.
 
-Inputs passed or omitted together state it as a refinement that reads only discriminants, a domain restriction:
-
-```yaml
-inputs:
-  shared_w_gate_up: {type: "Tensor | None", default: null, dtype: D, shape: "[2 * S, H]"}
-  shared_w_down:    {type: "Tensor | None", default: null, dtype: D, shape: "[H, S]"}
-shape_rules:
-- "present(shared_w_down) == present(shared_w_gate_up)"
-```
-
-A required argument that may be `None` declares the `None` member and no `default`:
-
-```yaml
-inputs:
-  bias: {type: "Tensor | None", dtype: Wb, shape: "[N]"}
-```
-
-**Call-time scalars.** An argument narrowed to a scalar member is read as a value in refinements and in `let`s, as in `seqlen_offsets: int | Tensor`:
-
-```yaml
-inputs:
-  seqlen_offsets: {type: "int | Tensor", dtype: O, shape: "[B]", default: 0}
-shape_rules:
-- "member(seqlen_offsets) != 'int' or seqlen_offsets + S <= P"
-```
+**Call-time scalars.** An argument narrowed to a scalar member is read as a value in refinements and in `let`s.
 
 - A `let` reading a call-time scalar, directly or through another `let`, is read only in refinements and in such `let`s.
 - Shapes, dtypes, type families, presence and effect conditions, `values`, `requires` and roofline formulas never read a call-time scalar value; the validator rejects it. A value therefore decides no output shape and no branch. Construction parameters are not restricted.
 - The refinements and `let`s that read a call-time scalar run on every call. A plan is keyed on the member each argument holds and a scalar's type, never its value.
 
-**Operator schema.** Each input lowers to operator slots ([table 21](#t-slots)); an argument with several members takes a nullable slot per member other than `None`. A call passes at most one slot of an argument, and passes none only when `None` is a member; the operator and its fake both check it. A slot name equal to another argument's name or an execution parameter's is rejected.
-
 ### Tensor Sequences
 
-An argument holding a list of tensors declares `type: list[Tensor]`:
-
-```yaml
-forall: {S: "Seq[Shape]", D: "Seq[DType[float16 | bfloat16 | float32]]"}
-params:
-  dim: {type: int, default: 0}
-inputs:
-  tensors: {type: "list[Tensor]", dtype: D, shape: "[*S]"}
-outputs:
-  output: {dtype: "promote(D)", shape: "[*concat(S, dim)]"}
-shape_rules:
-- "len(S) >= 1"
-```
+An argument holding a list of tensors declares `type: list[Tensor]`.
 
 - In the `shape` and `dtype` of a `list[Tensor]` declaration, every occurrence of a `Seq[Dim]`, `Seq[Shape]` or `Seq[DType[...]]` index is the element's item: element i has shape `S[i]` and dtype `D[i]`, and `len(S)` there is `len(S[i])`. Every other index is shared by all elements.
 - Outside the declaration such an index is the whole list, readable in outputs, refinements, `let` and roofline. A `let` is not expanded into the element.
 - `Seq[Dim]` holds one axis per element and differs from `Shape`, one tuple of axes shared by all.
 - The sequence length is the common length of its element-wise indices; a `list[Tensor]` declaration reads at least one.
 - Element-wise indices are solved on every element and readable once every element is.
-- A shared index is solved from the other tensors first. Only when inference stalls is it solved from element 0 of the first sequence in declaration order, or, if that sequence is empty, of the next nonempty sequence of the same element form, element-wise index names aside. It is then checked on every element.
-- When two sequences read one element-wise index, the first solved sets it and the other checks it per element.
+- A shared index takes one value across every tensor and every element, and each element is checked against it.
 - An empty sequence gives its element-wise indices empty lists; a shared index only it could solve is not solved, and the call raises naming the declaration.
 - A tensor sequence is passed on every call and only read. It declares no `values`, `requires` or `device`.
 - Device selection and every per-call tensor check visit each element. Derived bytes count each element once; `bytes(t)` is the sum over its elements.
@@ -218,13 +151,15 @@ A type family gives a shape by the value of a finite discriminant. It lives in t
 
 - References between type families are acyclic.
 
+- Every family is applied in at least one tensor shape.
+
 - Tensors applying one family take one branch together.
 
 - An application's arguments bind to the family's `params` in declared order.
 
 ### Algebraic Data Types
 
-A finite-valued parameter with fields is an ADT, defined once in `types.yaml` and shared by entries. Each constructor maps to a Python class ([table 5](#t-adt)).
+An ADT is a parameter type with a fixed set of constructors, each with typed fields. It is defined once in `types.yaml` and shared by entries. Each constructor maps to a Python class ([table 5](#t-adt)).
 
 - `types.yaml` declares each ADT under `adts` as a `sum` of constructors. A constructor names its Python class (`python`), its `fields`, and an optional `invariant`. `fields` maps each field name to `Dim`, `Int` or `Bool`, or, for an enum field, to `{type: <union of string literals>, python: <enum class>}`.
 
@@ -244,7 +179,7 @@ A finite-valued parameter with fields is an ADT, defined once in `types.yaml` an
 - Each member declares its argument kinds, its result kind and its domain; a generator also declares whether it draws seeded random values.
 - A primitive or generator raises outside its domain, naming the declaration that called it.
 - The validator, the roofline analysis and the generated code share one implementation of each member.
-- Adding a member adds a test. A member outside the classes of tables 14, 15, 17 and 18 changes this specification first.
+- Adding a member adds a test. A member outside the classes of tables 14, 15 and 18 and of [Generators](#generators) changes this specification first.
 - Axis-taking primitives normalize axes alike: at rank 0, `0` and `-1` name the one scalar axis and anything else raises; at rank above 0, an axis lies in `[-rank, rank)` and is taken modulo rank.
 
 ### Layout and Device
@@ -279,31 +214,28 @@ A workload row determines one call. Its keys are construction parameter names, c
 - Discriminants selecting a type-family branch, a member or `nullable` are always relevant.
 - **case id** is `label` followed by the row's `dtype_cases` values in `forall` order, then its dtype parameters' values in `signature.params` order, joined by `-`. An entry's case ids are distinct.
 - The case id keys nightly history, so changing a `label` is breaking.
-- `label` is non-empty `[A-Za-z0-9._-]` of at most 24 characters.
 - **label** names the scenario the row models, such as the model and its role or the synthetic purpose, plus only the qualifier that tells the row from a sibling. It repeats nothing the op name, the row or the case id already states. Rows that share a label differ only in dtype.
 - **Arguments.** `some` lists the arguments with several members that pass their tensor member. Any other argument takes the row's scalar value or `null`, else its `default`; a required argument that may be `None` writes `null`.
 - **Coverage.** Every member of every argument with several members that a domain restriction accepts is taken by at least one row of an implemented entry.
 - A `Seq[DType]` index is written in `dtype_cases` as a list of dtypes, and its value in the case id joins them with `.`.
 - **Instantiation.** A row fixes shapes, dtypes, parameters, the member of each argument, call-time scalar values and metadata values. Devices follow [Call Semantics](#call-semantics); strides are contiguous, tensors do not alias, and other data is random.
 - The validator infers the call back from the instantiated inputs and requires agreement.
-- **Nightly sweep.** Of a float16 call and its bfloat16 sibling, the nightly benchmark sweep runs only the bfloat16 one, unless the row is marked `nightly: every-dtype`. A row marked `nightly: skip` is left out of the sweep.
 
 ### Generators
 
 A metadata tensor's type is in the signature; its values come from the generator call in its `values` field at instantiation.
 
 - The generator result is unified with the declaration; shape indices other than the generator's arguments are solved by that unification and are not written in the row.
-- A generator is deterministic or seeded ([table 17](#t-generators)), so a row always yields the same values.
+- A generator is a deterministic function of its arguments and, when it draws random values, of the workload seed. A row always yields the same values.
 - A generator's result rank is fixed, or follows its shape argument.
 - A generated tensor declares `int32`, `int64`, or `bool`. A boolean tensor accepts only the integers 0 and 1. A domain violation or an overflow of the declared dtype raises.
 - Generator arguments may be value-primitive calls.
 - `requires` is a list of predicate calls on a metadata tensor's contents ([table 18](#t-predicates)). The constrained tensor's contents are the implicit first argument. Each predicate reads its tensor at a fixed rank, or at any rank for an elementwise bound.
 - A written argument may name another metadata tensor, so one predicate relates two tensors; that tensor is present wherever the constrained one is.
 - A row is checked against its predicates at instantiation. At run time they are the caller's obligation, so the validator also holds them well-formed wherever their tensor is present.
-- An op may check the caller's obligations on tensor contents at run time through a `validate_inputs: bool` parameter in `signature.params`, default `false`.
+- An op with an input whose `requires` holds `prefix_offsets` declares `validate_inputs: {type: bool, default: false, kw_only: true}` in `signature.params`. Another op may declare it to check the caller's obligations on tensor contents at run time.
 - When `validate_inputs` is true, the op reads those contents on the CPU before the implementation runs. The check synchronizes the device and cannot run inside CUDA Graph capture.
 - The generated check covers each passed input's `prefix_offsets`, `max_segment` and `in_range` predicates. Any other predicate stays the caller's obligation unless the op checks it in its own code.
-- The op's class docstring states what a violated obligation causes when the check is off.
 - A tensor with `requires` has `values`.
 - A `max_segment` predicate sits beside a `prefix_offsets` predicate on the same tensor.
 
@@ -324,8 +256,8 @@ A call has two phases.
 - Available at construction: parameters, ADT fields and the `let`s these make evaluable. Available per call: call-time arguments, the member each holds, and what unifies from their tensors.
 - An obligation — an axis or spliced element non-negative, a refinement or invariant holding — is checked at construction when both what activates it (its tensor, type-family branch or guard) and its value are available there, otherwise in the call check.
 - **Call.** The checks generated from the signature wrap `forward`, in order: the member of each call-time argument, domain restrictions, type-family branches, inference and the remaining refinements, output-buffer preconditions, the implementation, and the output checks. Any failure raises and names the declaration.
-- The checks before the implementation are resolved once per specialization. The refinements and `let`s reading a call-time scalar, and the output checks, run on every call ([ops-design.md § Call protocol](ops-design.md#call-protocol)).
-- A call in which every tensor it writes holds no elements runs no implementation, in-tree or target. Its new outputs take the checked shape and dtype on the call device; an `out` buffer or a written input is returned as passed. An empty input whose output holds elements runs as any other call.
+- The checks before the implementation are resolved once per specialization. What every call observes again is listed in [ops-design.md § Call protocol](ops-design.md#call-protocol).
+- A call in which every tensor it writes holds no elements runs no implementation, in-tree or target. It returns the structure [Effects](#effects) declares: a fresh output is a new tensor of the checked shape and dtype on the call device, and `out` or an aliased input is the caller's tensor. An empty input whose output holds elements runs as any other call.
 
 **Inference.** Indices are solved from the inputs by unification ([table 19](#t-unify)).
 
@@ -352,23 +284,13 @@ A call has two phases.
 
 [`scripts/validate_manifest.py`](../../scripts/validate_manifest.py) checks every entry on every combination of its discriminant values: type-family `match`, the `member` of each argument with several members, `nullable`, `mutated`, output-buffer presence, and the quantities relevance reads.
 
-The checks:
-
-1. Each name's category matches its kind, and each parameter's `type` fits the kind every use site needs.
-1. Type-family cases are exhaustive and disjoint over accepted values; family references are acyclic; a family no shape applies is rejected.
-1. An inference plan exists.
-1. `let` dependencies are acyclic.
-1. Every expression is in the language and every primitive is built in.
-1. Every generator result, on every workload row, unifies with its declaration; every `requires` meets its contract on every discriminant point.
-1. An entry with no composition gives its class a compile boundary, and such an op must pass a cold `fullgraph=True` compile. An implemented class names compile-boundary operators in `compile_op_names` exactly when its entry calls for a boundary. The entry is the source, never the test registry.
-1. Every workload row instantiates.
-1. For every effect branch, the operator schema, aliases and roofline read/write counts agree.
+The validator checks the rules of this document on every accepted discriminant branch and instantiates every workload row. It also checks that an implemented class has a compile boundary exactly when its entry has no `composition` ([ops-design.md § Compile Dispatch Boundary](ops-design.md#compile-dispatch-boundary)).
 
 - All checks are decidable; every evaluation either succeeds or names the failing declaration.
 - Diagnostics are a contract: the CLI, the diagnostic text and order, and the error/advisory classification change only through a deliberate, recorded change. The output is deterministic, independent of hash order.
 - Each fixed section's legal keys are defined in one place; a key a fixed section does not define is an error.
 - Importing an op class without an entry succeeds, and the class gets no generated methods. A manifest file that cannot be read or parsed raises at import, naming the file.
-- Importing an op does not check entry contents; strict checking belongs to the validator alone.
+- Importing an op of TileOPs does not check its entry; a malformed signature leaves the class without generated methods. An op defined outside TileOPs has its `spec` checked when its class is defined.
 
 ## Reference Tables
 
@@ -462,27 +384,6 @@ The checks:
 | 5   | access    | subscript, slice; an ADT field only on its constructor's branch, plus `kind`                                |
 | 6   | calls     | built-in primitives; a comprehension only as the argument of `all`, `sum`, `max` or `min`                   |
 
-**<a id="t-rejected"></a>Table 12** Rejected rule forms
-
-| No. | Rejected                    | Example                                 | Write instead                        |
-| --- | --------------------------- | --------------------------------------- | ------------------------------------ |
-| 1   | reading a tensor's `shape`  | `x.shape == (B, S, H, D)`               | `x: {shape: "[B, S, H, D]"}`         |
-| 2   | an equality forming a type  | `output.shape == input.shape`           | one shape term for both, e.g. `[*S]` |
-| 3   | an equality defining a name | `C_in_g == C_in // groups`              | `let: {C_in_g: "C_in // groups"}`    |
-| 4   | tensor `x is None`          | `bias is None or ...`                   | `not present(bias) or ...`           |
-| 5   | value `v is None`           | `max_seqlen is None`                    | `not present(max_seqlen)`            |
-| 6   | `isinstance`                | `s[0] if isinstance(s, tuple) else s`   | `per_axis(s, 0, 2)`                  |
-| 7   | set comprehension           | `len({d % n for d in dim}) == len(dim)` | `unique_axes(dim, n)`                |
-
-**<a id="t-dtype"></a>Table 13** Dtype expressions
-
-| No. | Form                   | Meaning                                                                                                                      |
-| --- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| 1   | `forall` `DType` index | ranges over its declared set; solved from the inputs                                                                         |
-| 2   | dtype parameter        | the construction parameter's value                                                                                           |
-| 3   | constant               | a fixed dtype                                                                                                                |
-| 4   | dtype primitive        | a primitive whose result is a dtype ([table 15](#t-prims)); its kind is the primitive applied over its arguments' dtype sets |
-
 **<a id="t-domain"></a>Table 14** Namespaces of primitives, generators and predicates
 
 | No. | Namespace   | Holds                                                    |
@@ -497,7 +398,7 @@ The checks:
 | 1   | shape   | `Shape`            | a shape built from shapes and axes                                 |
 | 2   | integer | `Int` or `Dim`     | arithmetic on extents, and folds over sequences                    |
 | 3   | test    | `Bool` or a string | a test of axes, sequences or scalars, usable as a refinement       |
-| 4   | dtype   | `DType`            | a dtype derived from dtypes ([table 13](#t-dtype))                 |
+| 4   | dtype   | `DType`            | a dtype derived from dtypes ([Dtypes](#dtypes))                    |
 | 5   | value   | `Seq[Int]`         | a list that a generator argument or a row's `Seq[Int]` index takes |
 
 **<a id="t-rows"></a>Table 16** Workload row keys
@@ -509,15 +410,8 @@ The checks:
 | 3   | call-time argument name           | its scalar value or `null`, for an argument with several members not in `some`; required when it has no default                                                                                    |
 | 4   | `forall` index other than `DType` | exactly the branch's relevant indices no generator solves                                                                                                                                          |
 | 5   | `dtype_cases`                     | non-empty list of assignments, each a mapping `{<DType index>: <dtype>}` over the relevant `forall` `DType` indices; only when there are such indices; a dtype parameter is written as a parameter |
-| 6   | `nightly`                         | `skip` or `every-dtype` ([Rows](#rows))                                                                                                                                                            |
+| 6   | `nightly`                         | `skip`: the nightly benchmark sweep leaves the row out; `every-dtype`: the sweep runs every dtype, where it otherwise runs only the bfloat16 call of a float16/bfloat16 pair                       |
 | 7   | `label`                           | the row's name                                                                                                                                                                                     |
-
-**<a id="t-generators"></a>Table 17** Generator classes
-
-| No. | Class         | Values                                                       |
-| --- | ------------- | ------------------------------------------------------------ |
-| 1   | deterministic | a function of the arguments                                  |
-| 2   | seeded random | drawn from a private generator seeded from the workload seed |
 
 **<a id="t-predicates"></a>Table 18** Predicate classes
 
@@ -547,19 +441,6 @@ The checks:
 | 5   | `Number`       | an `int` or `float`                                                                    | a value, a call-time scalar      |
 | 6   | `bool`         | a `bool`                                                                               | `Bool`, a call-time scalar       |
 | 7   | `None`         | `None`                                                                                 | `None`                           |
-
-**<a id="t-slots"></a>Table 21** Operator slots of an input
-
-| No. | Member                  | Slot type  | Slot name        |
-| --- | ----------------------- | ---------- | ---------------- |
-| 1   | `Tensor`, the only one  | `Tensor`   | `<name>`         |
-| 2   | `list[Tensor]`          | `Tensor[]` | `<name>`         |
-| 3   | `Tensor`, among several | `Tensor?`  | `<name>`         |
-| 4   | `int`                   | `SymInt?`  | `<name>__int`    |
-| 5   | `float`                 | `float?`   | `<name>__float`  |
-| 6   | `Number`                | `Scalar?`  | `<name>__number` |
-| 7   | `bool`                  | `bool?`    | `<name>__bool`   |
-| 8   | `None`                  | no slot    | —                |
 
 ## Stability
 
