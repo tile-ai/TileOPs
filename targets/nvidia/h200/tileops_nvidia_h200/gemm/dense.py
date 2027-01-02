@@ -26,6 +26,7 @@ from tileops_nvidia_h200.gemm.common import (
     GEMMOutputMixin,
     RuntimeGrid,
     fast_divisor,
+    hold_bounds,
     narrow_grid,
     native_acc_layout,
     persistent_main,
@@ -949,6 +950,7 @@ def _gemm_coop2_kernel(
                 divisors,
             )
             with T.Kernel(s.launch, threads=3 * WARPGROUP_THREADS) as (pid,):
+                hold_bounds(s)
                 a_smem_top = T.alloc_shared((num_stages,) + a_tile, dtype)
                 a_smem_bot = T.alloc_shared((num_stages,) + a_tile, dtype)
                 b_smem = T.alloc_shared((num_stages,) + b_tile, dtype)
@@ -1659,6 +1661,7 @@ def _gemm_pingpong_kernel(
                 divisors,
             )
             with T.Kernel(sm_count, threads=3 * WARPGROUP_THREADS) as (pid,):
+                hold_bounds(grid)
                 a_top = T.alloc_shared((num_stages, half_m, block_k), dtype)
                 a_bot = T.alloc_shared((num_stages, half_m, block_k), dtype)
                 b_smem = T.alloc_shared((num_stages, block_n, block_k), dtype)
