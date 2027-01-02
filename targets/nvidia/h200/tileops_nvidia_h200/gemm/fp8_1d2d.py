@@ -511,10 +511,10 @@ def _gemm_fp8_block128_wave_kernel(
     barriers in the K loop.
 
     An ``m=None`` program takes any M and launches the fewest CTAs that take as many rounds
-    of tiles as ``sm_count`` do. Its consumers derive their ring position from the round
-    rather than carry it over the tiles: nvcc can keep a count carried over a run-time grid
-    out of the uniform registers, and the K loop then finishes its indexing before it issues
-    the WGMMA. Without ``row_tiles`` its tiles run in groups of four row tiles.
+    of tiles as ``sm_count`` do. Without ``row_tiles`` its tiles run in groups of four row
+    tiles, and its consumers derive their ring position from the round rather than carry it
+    over the tiles: nvcc can keep a count carried over a run-time grid out of the uniform
+    registers, and the K loop then finishes its indexing before it issues the WGMMA.
 
     Args:
         m: Rows of ``a`` and of the output, or ``None`` for any M, without ``scale_span``,
