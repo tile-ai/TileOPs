@@ -165,20 +165,15 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
         return build(config=complete_config(desc, pins))
 
     def _decompose(self, cfg: dict) -> tuple:
-        """The child GEMMs *cfg* decomposes the expert into: gate/up, down, the gate/up GEMM
-        with the activation fused when that replaces the pair, and whether gate/up's output
-        is already activated."""
+        """Return gate/up, down, optional fused gate/up, and whether gate/up is activated."""
         num_tokens, hidden_size, ffn_size = self.num_tokens, self.hidden_size, self.ffn_size
         dtype, device_index = self.dtype, self.device_index
-        # A config stating a tile pins every child GEMM's tiles; the default leaves each child
-        # its own.
         pinned = any(cfg[key] is not None for key in self._TILE_KEYS)
         tile = {key: cfg[key] for key in self._TILE_KEYS} if pinned else self._DEFAULT_TILE
         target = self.build_target
         sm_version, sm_count = target.arch, target.sm_count
         device = torch.device("cuda", device_index) if device_index is not None else None
         fused, activated = None, False
-        # Each GEMM runs on the dense kernel whose region holds its shape.
         gate_up_call, down_call = (
             GEMMCall(
                 m=num_tokens,
@@ -192,7 +187,6 @@ class SharedExpertMLPKernel(Kernel, SharedExpertMLPFwdInterface):
             )
             for n, k in ((ffn_size * 2, hidden_size), (hidden_size, ffn_size))
         )
-        # A dense kernel picks its own tile unless the config pins one.
         gemm_config = dict(cfg) if pinned else None
         # The template's fused epilogue stores S columns a row, which TMA takes in whole
         # 16-byte units.

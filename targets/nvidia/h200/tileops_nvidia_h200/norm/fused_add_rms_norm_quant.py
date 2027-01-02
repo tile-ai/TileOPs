@@ -552,12 +552,10 @@ class _FusedAddRMSNormPerTokenQuantBase(Kernel, FusedAddRMSNormPerTokenQuantFwdI
 
 
 class FusedAddRMSNormPerTokenQuantKernel(_FusedAddRMSNormPerTokenQuantBase):
-    """Fused residual add, RMSNorm and dynamic per-row quantization, a row held in registers.
+    """Fused residual add, RMSNorm and per-row quantization for rows held in registers.
 
-    Supports SM80+ architectures. A row is read through accesses of up to 16 bytes. On SM90 a
-    row wider than 8192 elements is split across a cluster of CTAs when the launch has SMs to
-    spare, and a row wider than one CTA holds always is. ``config["threads"]`` is the fewest
-    threads a CTA takes; see ``_threads``.
+    Serves SM80+. Accesses hold up to 16 bytes; `_held_cluster` selects SM90 clusters.
+    ``config["threads"]`` is the minimum CTA width; see ``_threads``.
     """
 
     @classmethod
@@ -618,11 +616,9 @@ class FusedAddRMSNormPerTokenQuantKernel(_FusedAddRMSNormPerTokenQuantBase):
 
 
 class FusedAddRMSNormPerTokenQuantStreamKernel(_FusedAddRMSNormPerTokenQuantBase):
-    """Fused residual add, RMSNorm and dynamic per-row quantization of rows no CTA holds.
+    """Fused residual add, RMSNorm and per-row quantization for rows no cluster holds.
 
-    Supports SM80+ architectures. One CTA a row reads the row's inputs in tiles three times:
-    to sum the squares, to find the absolute maximum, and to write the codes. Serves the rows
-    :class:`FusedAddRMSNormPerTokenQuantKernel` cannot hold in registers.
+    Serves SM80+ calls `FusedAddRMSNormPerTokenQuantKernel` refuses.
     ``config["threads"]`` and ``config["accesses"]`` set a tile: accesses of up to 16 bytes
     a thread.
     """

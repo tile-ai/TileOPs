@@ -113,8 +113,7 @@ def warp_row_shape(n: int, elem_bytes: int) -> tuple:
 
 
 def paired_width(n: int, elem_bytes: int) -> int | None:
-    """The block width giving each thread two 16-byte vectors of a row of *n*, where that
-    width is 64, 128 or 256 threads, else ``None``.
+    """Return 64, 128, or 256 threads for two 16-byte vectors each, or ``None``.
 
     Two vectors keep a thread's registers low; below 64 threads the SM's resident-block cap
     stops short of its threads.
@@ -413,8 +412,7 @@ def _warp_rows(
 
 
 def partial_fits(N, N_padded, elem_bytes, block_m, threads, smem_budget) -> bool:
-    """Whether a fragment block of *block_m* rows at *threads* threads can take a partial per
-    thread, apart from oversubscription."""
+    """Test whether a fragment block can use a partial per thread, ignoring oversubscription."""
     return (
         N_padded == N
         # A thread count that does not divide the row truncates the walk.
@@ -539,7 +537,6 @@ def _rms_norm_kernel(
                     for i in T.Parallel(block_m):
                         rrms[i] = T.rsqrt(sumsq[i] / float(N) + eps)
 
-                # y = x * rrms * weight, written from the fragment holding the row.
                 if row_guard:
                     # Every row is scaled in place before the guarded stores, so the weight
                     # loads ahead of the guard.
@@ -566,18 +563,14 @@ def _rms_norm_kernel(
 
 
 def whole_row_refusal(call: RMSNormCall) -> str | None:
-    """Why a kernel normalizing each whole row does not serve *call*, or ``None`` when it
-    does.
-    """
+    """Return why whole-row normalization refuses *call*, or ``None``."""
     if call.group_size not in (None, call.n):
         return "the kernel normalizes each whole row; group_size is not served"
     return None
 
 
 def whole_row_scale_refusal(call: RMSNormCall) -> str | None:
-    """Why a kernel normalizing each whole row and scaling it by ``weight`` does not serve
-    *call*, or ``None`` when it does.
-    """
+    """Return why whole-row normalization scaled by ``weight`` refuses *call*, or ``None``."""
     if call.zero_centered:
         return "the kernel scales by the weight itself; zero_centered is not served"
     return whole_row_refusal(call)

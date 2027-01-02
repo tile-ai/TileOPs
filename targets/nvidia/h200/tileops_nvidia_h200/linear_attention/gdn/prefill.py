@@ -193,20 +193,12 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
         num_heads: int,
         sequence_lengths: tuple[int, ...] | None,
     ) -> int:
-        """How many CTAs walk each (sequence, value head) in one kernel, or 0 when the solve
-        pass and the partitioned walk outrun it.
+        """Return CTAs per (sequence, value head), or 0 for the partitioned walk.
 
-        The one-kernel prefill forms each chunk's inverse on the SM that walks the chunk, so
-        it needs walks for most SMs: it serves the call when all walks together hold more
-        than three quarters of the SMs, or when the walks of more than half the longest
-        length hold more than half the SMs and the sequences stay whole. Walks that fit in
-        half the SMs instead split each head's value rows over two CTAs, fed by a pass that
-        forms every chunk's products first. They serve the call when the CTAs of the long
-        walks hold more than half the SMs and either the longest sequence runs at most 256
-        chunks or all the CTAs hold more than three quarters of the SMs; with the queries and
-        keys normalized in kernel, which slows the partitioned walk, 384 chunks or three
-        fifths of the SMs. Past that length, fewer CTAs leave a partitioned walk enough idle
-        SMs to win.
+        The fused walk forms each chunk's inverse on its own SM, so it needs enough walks to
+        occupy most SMs. Sparse grids split each head's value rows over two CTAs after a separate
+        chunk-products pass. Long walks on sparse grids benefit from partitioning; in-kernel
+        Q/K normalization slows the partitioned walk and raises the length threshold.
         """
         if not sequence_lengths or any(length <= 0 for length in sequence_lengths):
             return 0

@@ -1,9 +1,6 @@
-"""The radix select of a row's k-th largest key that both top-k masks run.
+"""Shared radix selection of a row's k-th largest key for top-k masks.
 
-A cluster of CTAs holds a row in registers and settles the k-th largest key one 8-bit digit
-at a time. Here are the row's layout in registers, its load, the key transform, the select
-itself, and the launch policy that decides which rows fit and how wide a row spreads. What
-each mask does with the threshold stays in its own file.
+A cluster holds each row in registers and selects one 8-bit digit per pass.
 """
 
 import operator
@@ -114,11 +111,9 @@ def row_refusal(call, threads: int, max_slots: int) -> str | None:
 def cluster_plan(call, threads: int, max_slots: int) -> dict:
     """As many CTAs per row as it takes to fill the device, each holding an equal run.
 
-    A cluster costs a barrier across its CTAs on every pass, so a batch that already fills
-    the device puts one CTA on each row and only a batch short of it spreads a row wider; a
-    row too long to hold in ``max_slots`` per thread spreads wider still. The run is then
-    exactly the row's share, since a slot no key lands in is a register the passes scan for
-    nothing.
+    Avoid cross-CTA barriers when the batch fills the device, unless a row needs more
+    than ``max_slots`` per thread. Allocate only enough slots to cover each CTA's share
+    so passes do not scan unused registers.
     """
     vec = VECTOR_ACCESS_BYTES // call.dtype.itemsize
     limit = cluster_limit(call.arch)

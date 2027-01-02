@@ -1,11 +1,4 @@
-"""Max pooling over an NCHW plane, each thread's windows read into registers.
-
-A thread takes the outputs of one output row that a 16-byte load of an input row
-covers. For each input row its windows span, it loads that run and the few elements
-the windows reach past it on either side; no block stages the plane in shared memory.
-``MaxPool2dRegisterKernel`` stores the maxima, ``MaxPool2dIndicesRegisterKernel`` the
-maxima and their positions.
-"""
+"""Max pooling over NCHW planes using registers, with optional indices."""
 
 import math
 from typing import ClassVar

@@ -173,7 +173,6 @@ class FFTC2CFourStepKernel(_FFTC2CKernel):
         for index, builder in enumerate(self.kernel):
             width, strides = self.plan.tile[index], self.plan.pad[index]
             seed = {"tw": width, **dict(zip(("row", "grp"), strides, strict=False))}
-            # The default width halved and doubled, then each stride widened by 2.
             candidates = [(tw, strides) for tw in (width, width // 2, width * 2)]
             candidates += [
                 (width, strides[:i] + (strides[i] + 2,) + strides[i + 1 :])
@@ -232,8 +231,7 @@ class FFTC2CFourStepKernel(_FFTC2CKernel):
     def _transform(self, x_pair: torch.Tensor) -> torch.Tensor:
         """Transform interleaved input, $[B \\times n \\times 2]$, one launch per factor."""
         w1, w2, twlut = self._tables_on(x_pair.device)
-        # x -> t -> y, or x -> t -> y -> t with three kernels; per-call buffers
-        # keep one kernel object safe across streams.
+        # Per-call buffers keep one kernel object safe across streams.
         t_pair = torch.empty_like(x_pair)
         y_pair = torch.empty_like(x_pair)
         programs = self.program(self._compile)

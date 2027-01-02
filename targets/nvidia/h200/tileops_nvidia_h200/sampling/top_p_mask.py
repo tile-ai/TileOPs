@@ -516,14 +516,12 @@ def _top_p_mask_kernel(
 
 
 class TopPMaskFwdKernel(RowMaskKernel, TopPMaskFwdInterface):
-    """Mask every logit the row's nucleus leaves out, reading the row about once.
+    """Mask logits below the exact nucleus cutoff, reading each row about once.
 
-    The cut is the lowest value whose strictly-above probability weight is below
-    ``p[b] * Z``. A radix search over the values' order-preserving unsigned keys finds that
-    key exactly, one digit a pass, and the chunk stays on chip across the passes. A batch
-    that leaves blocks idle splits each row across several of them. A row at ``p[b] = 1``
-    passes through whole: a split row right after its maximum's grid barrier, a row one block
-    holds by searching toward an infinite target.
+    The cutoff is the lowest value whose strictly-above probability weight is below
+    ``p[b] * Z``. A batch that leaves blocks idle splits each row across several of them.
+    A row at ``p[b] = 1`` passes through whole: a split row after its
+    maximum's grid barrier, or a single-block row by searching toward an infinite target.
     """
 
     # Keep the grid resident for split-row barriers; shrink blocks when tiles underfill it.

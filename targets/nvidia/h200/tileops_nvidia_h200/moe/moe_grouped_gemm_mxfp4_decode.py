@@ -567,16 +567,12 @@ def _moe_grouped_gemm_mxfp4_decode_kernel(num_groups: int, n: int, k: int) -> Ca
 
 
 class MoEGroupedGEMMMXFP4DecodeKernel(Kernel, MGroupedGEMMMXFP4FwdInterface):
-    """MXFP4 grouped GEMM over few rows in all: up to ``_MAX_ROWS`` tight contiguous rows of
-    ``physical_psum`` metadata under e8m0 scales.
+    """Compute MXFP4 GEMM for up to ``_MAX_ROWS`` tight ``physical_psum`` rows with e8m0 scales.
 
-    Each CTA takes one 64-row weight tile of one expert against a group of up to ``_ROW_TILES``
-    tiles of ``_ROW_TILE`` of its rows, decoding each 128-wide K step of the weights to e4m3 in
-    registers once and contracting it with the group's rows in one fp8 WGMMA chain. A group whose
-    weight rows' scales each lie in ``[2 ** -63, 2 ** 63]`` and span at most five binades within
-    every step folds each step's four sub-blocks into one contraction under the step's largest
-    scale; another contracts sub-block by sub-block, its scale products split into mantissa and
-    exponent.
+    Fold each step's four sub-blocks under its largest scale when every weight row's
+    scales lie in ``[2 ** -63, 2 ** 63]`` and span at most five binades per step.
+    Otherwise contract sub-blocks separately, splitting scale products into mantissa
+    and exponent.
     """
 
     supported_archs: list[int] = [90]
@@ -636,8 +632,7 @@ class MoEGroupedGEMMMXFP4DecodeKernel(Kernel, MGroupedGEMMMXFP4FwdInterface):
 
     @classmethod
     def entry_for(cls, call: MGroupedGEMMMXFP4Call) -> Entry:
-        """One entry for the calls of every row count, built from the first: the program takes
-        the rows as a dynamic extent, and the first call's count sizes the tuning rows."""
+        """Share an entry across dynamic row counts; the first count sizes the tuning rows."""
         return dataclasses.replace(call, m=0), lambda: cls(call)
 
     def __init__(self, call: MGroupedGEMMMXFP4Call) -> None:

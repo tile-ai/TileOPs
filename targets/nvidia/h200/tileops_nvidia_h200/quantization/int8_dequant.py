@@ -41,8 +41,7 @@ def _code_to_float(code):
 
 
 class _INT8DequantKernel(Kernel):
-    """The launch policy the INT8 dequantize kernels share: a block of ``threads`` threads
-    converts ``steps`` 16-byte vectors of ``x`` a thread."""
+    """Share INT8 dequantization launches with ``steps`` 16-byte vectors of x per thread."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
@@ -236,7 +235,6 @@ def _int8_dequant_per_tensor_kernel(
                                 )
                 if bx < full_blocks:
                     if staged:
-                        # One bulk store of the block's output.
                         T.copy(x_shared, x[bx * block : (bx + 1) * block])
                     else:
                         for r in T.unroll(steps):
@@ -441,7 +439,6 @@ def _int8_dequant_per_block_kernel(
                                 x_shared[r * chunk + tx * vec + j] = scaled(
                                     q_local, s_local, cross, r, j
                                 )
-                        # One bulk store of the block's output.
                         T.copy(x_shared, x[bx * block : (bx + 1) * block])
                     else:
                         for r in T.unroll(steps):

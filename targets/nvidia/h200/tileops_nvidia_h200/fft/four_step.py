@@ -203,7 +203,6 @@ def _build_four_step_a(factors: tuple, level: int, real_dtype: str) -> Any:
             twb[0] = pq[0] * st[0] - pq[1] * st[1]
             twb[1] = pq[0] * st[1] + pq[1] * st[0]
 
-            # Last pass, twiddle, and the store to T[k_b][j_a].
             _four_step_last(s_re, s_im, reg, lane, col, tw, row, grp, n1)
             _each(
                 _four_step_a_out,
@@ -342,7 +341,6 @@ def _build_four_step_b(factors: tuple, real_dtype: str) -> Any:
             if _factor_passes(nf) == 3:
                 _four_step_middle(s_re, s_im, reg, cw, s_w2, lane, col, tw, row, grp, nf)
 
-            # Last pass and the store to X[k_a*out_stride + k_b].
             _four_step_last(s_re, s_im, reg, lane, col, tw, row, grp, nf)
             _each(
                 _four_step_b_out,

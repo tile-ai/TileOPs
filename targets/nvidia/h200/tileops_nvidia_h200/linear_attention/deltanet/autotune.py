@@ -251,7 +251,6 @@ def tune_delta_rule_fwd(
 
     h_config: dict[str, int] | None = None
     h_block_v: int | None = None
-    # Widths whose sweep returned, having compiled.
     compiled: list[int] = []
     failures: list[tuple[str, Exception]] = []
     best_latency = float("inf")

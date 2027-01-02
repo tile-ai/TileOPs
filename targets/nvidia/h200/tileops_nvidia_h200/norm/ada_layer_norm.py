@@ -221,7 +221,6 @@ class AdaLayerNormKernel(_LayerNormRowsKernel, AdaLayerNormFwdInterface):
     """
 
     _held = AdaLayerNormHeldKernel
-    # Whether a gate multiplies the output (AdaLN-Zero).
     _gated = False
 
     @property

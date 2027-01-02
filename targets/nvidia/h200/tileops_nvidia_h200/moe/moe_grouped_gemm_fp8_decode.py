@@ -52,10 +52,7 @@ def _moe_grouped_gemm_fp8_decode_kernel(num_groups: int, n: int, k: int) -> Call
     scale_k = k // block_k
     row_tile, threads = kernel._ROW_TILE, kernel._THREADS
 
-    # Without warp specialization every thread issues its share of each stage's asynchronous
-    # copies and then contracts. With it, a producer warp-group streams the ring by TMA, and its
-    # hand-off to the math warp-group adds a latency to every K step that a decode call's few
-    # steps a CTA cannot hide.
+    # Decode's few K steps cannot hide producer-to-math warp-group handoff latency.
     @tilelang.jit(
         pass_configs={PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True},
         compile_flags=CUDA_BF16_COMPILE_FLAGS,
@@ -121,14 +118,10 @@ def _moe_grouped_gemm_fp8_decode_kernel(num_groups: int, n: int, k: int) -> Call
 
 
 class MoEGroupedGEMMFP8DecodeKernel(Kernel, MGroupedGEMMFP8FwdInterface):
-    """FP8 grouped GEMM over few rows in all: up to ``_MAX_ROWS`` tight contiguous rows of
-    ``physical_psum`` metadata.
+    """Compute FP8 grouped GEMM for up to ``_MAX_ROWS`` tight ``physical_psum`` rows.
 
-    Each CTA takes one ``block_n``-row weight tile of one expert against a group of up to
-    ``_ROW_TILE`` of its rows, contracting each 128-wide K step on one fp8 WGMMA chain with the
-    weights as the M operand and promoting it under the step's two scales, multiplied first, as
-    the general kernel does. A run longer than ``_ROW_TILE`` rows takes one group a
-    ``_ROW_TILE`` rows and reads its weights once a group.
+    Uses weights as the WGMMA M operand. Each group of at most ``_ROW_TILE`` rows reads
+    its weights once.
     """
 
     supported_archs: list[int] = [90]
@@ -171,8 +164,7 @@ class MoEGroupedGEMMFP8DecodeKernel(Kernel, MGroupedGEMMFP8FwdInterface):
 
     @classmethod
     def entry_for(cls, call: MGroupedGEMMFP8Call) -> Entry:
-        """One entry for the calls of every row count, built from the first: the program takes
-        the rows as a dynamic extent, and the first call's count sizes the tuning rows."""
+        """Share an entry across dynamic row counts; the first count sizes the tuning rows."""
         return dataclasses.replace(call, m=0), lambda: cls(call)
 
     def __init__(self, call: MGroupedGEMMFP8Call) -> None:

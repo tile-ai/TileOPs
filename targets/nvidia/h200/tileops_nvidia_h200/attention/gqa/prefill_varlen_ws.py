@@ -169,8 +169,7 @@ def _gqa_prefill_varlen_ws_kernel(
     item_tiling = GroupTiling(batch, 1)
 
     def packed_request(q_len):
-        """Whether a request of *q_len* queries packs: it needs fewer packed tiles than
-        one-head tiles; a tie keeps one head a tile."""
+        """Pack only when it needs fewer tiles than one-head tiles; ties keep one-head tiles."""
         if not packs:
             return False
         return T.ceildiv(q_len * groups, block_m) < groups * T.ceildiv(q_len, block_m)
@@ -628,8 +627,7 @@ def _gqa_prefill_varlen_ws_kernel(
 
     @T.macro
     def rank_requests(CuQ, CuKV, tile_cum, order, lane):
-        """Fill the claim order and its tile prefix sum: a lane ranks each of its requests
-        against every request and sums the tiles placed before it."""
+        """Fill the claim order and its tile prefix sum by ranking every pair of requests."""
         for i in T.unroll(T.ceildiv(batch, 32)):
             request_index = i * 32 + lane
             if request_index < batch:

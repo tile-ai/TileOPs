@@ -1,8 +1,4 @@
-"""Rotary position embedding by the caller's tables: ``y = x * cos + rotate(x) * sin``.
-
-``RoPECosSinKernel`` reads one table row a sequence position; either pairing, dense or packed
-tokens, at any strides, in place or not.
-"""
+"""Rotary position embedding by the caller's tables: ``y = x * cos + rotate(x) * sin``."""
 
 import math
 
@@ -560,7 +556,6 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         strides = [stride // vec for stride in x_strides[:3]] + [x_strides[3]]
         strides += [stride // vec for stride in y_strides[:3]] + [y_strides[3]]
         if packed:
-            # The steps of a binary search over the sequences.
             steps = (cu_seqlens.shape[0] - 2).bit_length()
             launches = [(x, y, seqlen_offsets, [x.shape[0], steps])]
         else:
@@ -597,10 +592,10 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         index: str,
         tile_heads: int,
     ):
-        """The program ``forward`` launches for *vec*-wide vectors, compiled from *cfg*;
-        *wide* gives each thread one head, *contiguous* derives its strides from the call,
-        *in_table* drops the clamp of the table row, *index* types its element offsets and a
-        block is a tile of *tile_heads* groups a token where it is positive."""
+        """Compile the rotation for *vec*-wide vectors from *cfg*.
+
+        *wide* gives each thread one head. Other layout flags follow ``_rope_cos_sin_kernel``.
+        """
         call = self.call
         kernel = _rope_cos_sin_kernel(
             call.heads,

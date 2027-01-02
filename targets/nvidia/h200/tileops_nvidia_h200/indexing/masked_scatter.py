@@ -121,7 +121,6 @@ def _masked_scatter_kernel(run_len, dtype):
                         local += T.cast(mask_s[j] != 0, "int32")
                 T.sync_threads()
 
-                # Copy: a thread loads `unroll` vectors into registers, then stores them.
                 buf = T.alloc_local((unroll, vec), dtype)
                 for q in T.serial(T.ceildiv(col_tiles, grid_cols)):
                     tile = T.cast(q * grid_cols + by, "int64")

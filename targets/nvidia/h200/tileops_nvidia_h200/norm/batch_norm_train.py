@@ -291,7 +291,6 @@ def _batch_norm_fwd_train_kernel(
                 mean_out[bc] = mean[0] + mean[1]
                 rstd_out[bc] = rstd_val
 
-                # Update running statistics, where the caller passed them.
                 if has_stats:
                     # running_var takes the unbiased variance, as PyTorch does, in the unit
                     # until the momentum has weighted it: an update in range stays in range.
@@ -316,7 +315,6 @@ def _batch_norm_fwd_train_kernel(
                 scale_val = _param(weight, bc, has_weight, 1.0) * rstd_val
                 shift_val = _param(bias, bc, has_bias, 0.0) - centre[1] * scale_val
 
-                # Pass 2 – normalize.
                 if block_l >= L:
                     # x_shared still holds the channel: no second global read.
                     for _i, j in T.Parallel(1, block_l):
@@ -445,7 +443,6 @@ def _batch_norm_fwd_train_whole_kernel(
                     rstd_val = stat[1]
                     mean_out[c] = centre[0] + centre[1]
                     rstd_out[c] = rstd_val
-                    # The affine and the normalisation fold into one multiply-add.
                     scale_val = params[0] * rstd_val
                     shift_val = params[1] - centre[1] * scale_val
 
@@ -453,9 +450,8 @@ def _batch_norm_fwd_train_whole_kernel(
                     one = T.cast(1.0, accum_dtype)
                     if has_stats:
                         running_mean[c] = (one - mom) * params[2] + mom * (centre[0] + centre[1])
-                        # running_var takes the unbiased variance, as PyTorch does. By a
-                        # constant factor: around a divide's slow path the compiler reads
-                        # running_var after the sums, its latency then on every thread's path.
+                        # Use a constant factor for unbiased variance: a divide's slow path
+                        # makes the compiler delay the running_var load until after the sums.
                         running_var[c] = (one - mom) * params[3] + mom * (
                             stat[0] * (L / (L - 1.0))
                         ) * stat[2] * stat[2]
@@ -547,8 +543,7 @@ class BatchNormFwdTrainWholeKernel(_BatchNormFwdTrain):
         )
 
     def _compile(self, cfg: dict):
-        """The program, 256 threads a block: wider than the channels it covers when there are
-        few, so the block still has enough warps to cover load latency."""
+        """Build with 256 threads to cover load latency even with few channels."""
         return self.kernel(256)
 
 

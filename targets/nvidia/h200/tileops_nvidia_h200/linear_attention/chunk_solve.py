@@ -263,7 +263,6 @@ def prefill_blocksolve_A_bthd_tl(
                     base, end, seq, first = locate_chunk(
                         tiling, T.min(cid, last), cu_seqlens, tile_cum
                     )
-                # Recurrent head ``hid`` reads the key head it shares with its group.
                 khid = hid // group
 
                 T.annotate_layout(

@@ -3,9 +3,8 @@
 A request's keys are its cache rows, whole, and its values their first ``dim_v``
 columns. A block owns 64 query rows of one request (row ``s * heads + h``).
 
-``MLAPagedSeesawKernel`` (SM90) runs the staggered seesaw of ``mla.seesaw`` over the
-pages. ``MLAPagedFwdKernel`` serves every other call: one block of query rows walks the
-tiles in a plain loop, gathering each key row through the block table.
+``MLAPagedSeesawKernel`` runs the SM90 schedule in ``mla.seesaw``;
+``MLAPagedFwdKernel`` serves other calls.
 """
 
 import tilelang

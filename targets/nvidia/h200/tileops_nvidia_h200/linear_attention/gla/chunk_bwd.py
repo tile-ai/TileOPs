@@ -482,8 +482,7 @@ def _gla_bwd_chunk_kernel(
 
 
 class GLAChunkBwdKernel(GLAChunkLaunches, Kernel, GLAChunkBwdInterface):
-    """GLA backward kernel: a chunk-parallel state-gradient update, a walk of the state
-    gradient with no matmul on its chain, and a chunk-parallel pass for dq, dk, dv and dg."""
+    """GLA backward computing dq, dk, dv and dg."""
 
     supported_archs: list[int] = [80, 89, 90]
 

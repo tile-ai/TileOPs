@@ -209,8 +209,7 @@ class AvgPool1dKernel(AvgPoolKernelBase, AvgPool1dFwdInterface):
     """Average pooling over an NCL row, with every PyTorch flag combination.
 
     Raises:
-        ValueError: When one pooling window does not fit the shared memory a block
-            stages it in, which takes a ``kernel_size`` in the tens of thousands.
+        ValueError: When one pooling window exceeds the block's static shared memory.
     """
 
     _build = staticmethod(_avg_pool1d_kernel)

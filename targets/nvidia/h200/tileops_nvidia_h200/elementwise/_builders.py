@@ -109,7 +109,6 @@ def regcopy_body(srcs, regs, y_reg, y, bx, threads, num_per_thread, lanes, op_fu
         store_block(y_reg, y, bx, block_size, whole)
     else:
         chunks = num_per_thread // lanes
-        # Whether the fast form held for every element of this thread.
         held = T.alloc_local((1,), "bool")
         held[0] = True
         for c, i, v in T.Parallel(chunks, threads, lanes):
@@ -256,9 +255,7 @@ def _row_broadcast_prim(
     """PrimFunc for a broadcast whose innermost coalesced dim reads at stride 0 or 1.
 
     The divmod chain that locates each operand runs once per block of one row, and the
-    inner loop indexes affinely, so it vectorizes. The grid takes one of these forms,
-    first that applies: bias rows, two rounds, a ragged flat grid of vectors, a flat
-    grid of vectors, packed tail blocks, one guarded block per row.
+    inner loop indexes affinely, so it vectorizes.
 
     *stage* moves the full blocks through fragments, which keeps the copies wide when
     the body cannot vectorize. *bias_rows* is how many rows a thread walks against one
@@ -442,7 +439,6 @@ def _row_broadcast_prim(
                 )
             T.copy(y_reg, y[by * inner + col0 : by * inner + col0 + block_cols])
         else:
-            # Whether the fast form held for every element of this thread.
             held = T.alloc_local((1,), "bool")
             held[0] = True
             for c, i, v in T.Parallel(stage_chunks, threads, stage_vec):
@@ -587,7 +583,6 @@ def _row_broadcast_prim(
                             y_run[r, v] = op_func(full_run[r, v], bias_run[v])
                 store_bias_rows(y, y_run, by, col)
             else:
-                # Whether the fast form held for every element of this thread.
                 held = T.alloc_local((1,), "bool")
                 held[0] = True
                 for r in T.unroll(bias_rows):
@@ -726,7 +721,6 @@ def _row_broadcast_prim(
                         row_values[0] = b[b0] if row_operand == "b" else a[a0]
                         row_values[1] = b[b1] if row_operand == "b" else a[a1]
                         if fast is not None:
-                            # Whether the fast form held for every element of this thread.
                             held = T.alloc_local((1,), "bool")
                             held[0] = True
                         for j in T.unroll(num_per_thread):
@@ -824,7 +818,6 @@ def _row_broadcast_prim(
                     )
                 store_flat_block(y, y_reg, bx)
             else:
-                # Whether the fast form held for every element of this thread.
                 held = T.alloc_local((1,), "bool")
                 held[0] = True
                 for i, j in T.Parallel(threads, num_per_thread):

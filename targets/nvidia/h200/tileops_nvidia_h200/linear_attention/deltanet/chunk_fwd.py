@@ -120,7 +120,6 @@ def _h_recurrence_tl(
 
                     T.copy(h_fp32, h_c)
 
-                    # v_new_tile = u_tile - w @ h_tile
                     T.clear(ws_frag)
                     T.gemm(w_c, h_c, ws_frag)
                     for i, j in T.Parallel(block_C, BV):
@@ -203,12 +202,10 @@ def _output_o_tl(
                 elif not late_loads:
                     T.copy(v_new[bid, hid, r0 : r0 + block_C, :], v_new_c, disable_tma=True)
 
-                # o = q @ h
                 T.clear(o_frag)
                 T.gemm(q_c, h_c, o_frag)
 
                 if from_walk:
-                    # v_new = u - w @ h
                     T.clear(ws_frag)
                     T.gemm(w_c, h_c, ws_frag)
                     for i, j in T.Parallel(block_C, dim_v):
@@ -217,7 +214,6 @@ def _output_o_tl(
                 if late_loads:
                     T.copy(k[bid, hid, r0 : r0 + block_C, :], k_c, disable_tma=True)
 
-                # attn = causal(q @ k^T)
                 T.clear(attn_frag)
                 T.gemm(q_c, k_c, attn_frag, transpose_B=True)
                 for i, j in T.Parallel(block_C, block_C):
@@ -226,7 +222,6 @@ def _output_o_tl(
                 if late_loads and not from_walk:
                     T.copy(v_new[bid, hid, r0 : r0 + block_C, :], v_new_c, disable_tma=True)
 
-                # o += attn @ v_new
                 T.gemm(attn, v_new_c, o_frag)
                 T.copy(o_frag, o[bid, hid, r0 : r0 + block_C, :], disable_tma=True)
 
@@ -270,8 +265,7 @@ class DeltaNetChunkFwdKernel(Kernel, DeltaNetChunkFwdInterface):
 
     @classmethod
     def _walks(cls, c: int, k: int, v: int, elem: int, budget: int) -> bool:
-        """Whether a call runs the walk rather than the recurrence: where it applies and its
-        programs fit *budget*, or by the shape alone with no *budget* stated."""
+        """Whether the call fits the walk's shape and, when given, shared-memory *budget*."""
         if not cls._may_walk(c, k):
             return False
         return not budget or cls._lower_bound(c, k, v, elem, True) <= budget
@@ -344,8 +338,7 @@ class DeltaNetChunkFwdKernel(Kernel, DeltaNetChunkFwdInterface):
     def _late_loads_for(
         budget: int, c: int, k: int, v: int, elem: int, walk: bool
     ) -> tuple[bool, bool]:
-        """Whether the w/u preparation and the output pass load late: only where their buffers,
-        every one loaded up front, exceed *budget*."""
+        """Return w/u and output late-load flags where loading all buffers exceeds *budget*."""
         fused = (2 * c * k + 2 * c * v + 2 * c * c + c) * elem
         output = ((3 if walk else 2) * c * k + k * v + c * v + c * c) * elem
         return fused > budget, output > budget

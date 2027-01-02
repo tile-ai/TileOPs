@@ -8,8 +8,7 @@ CHUNK_SIZE = 64
 
 
 def fp32_exponent_range(dtype):
-    """Whether *dtype*, a torch dtype or its name, keeps FP32's exponent range, so a factor in it
-    overflows and flushes where an FP32 factor would."""
+    """Whether *dtype* (a torch dtype or name) has FP32's overflow and flush range."""
     dtype = dtype if isinstance(dtype, torch.dtype) else getattr(torch, dtype)
     return torch.finfo(dtype).tiny <= torch.finfo(torch.float32).tiny
 
@@ -96,8 +95,7 @@ def launch_plan(dim, element, sequences, budget, arch, *, staged_bytes=0, walk=F
 
 
 def host_lengths(batch, seq_len, cu_seqlens, cu_seqlens_cpu):
-    """Each sequence's length as the host knows it, or ``None`` for packed offsets that live on
-    the device only."""
+    """Host sequence lengths, or ``None`` for packed offsets held only on the device."""
     if cu_seqlens is None:
         return (seq_len,) * batch
     if cu_seqlens_cpu is None:

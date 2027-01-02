@@ -1,5 +1,4 @@
-"""Pieces the per-group quantize kernels share: launch geometry, power-of-two scales, e2m1
-rounding, the rows an in-place call writes, and the kernel base.
+"""Shared per-group quantization, launch geometry, and in-place writes.
 
 The power-of-two scales are DeepSeek-V4-Flash ``inference/kernel.py``'s ``fast_round_scale``,
 so a kernel's scales equal its ``act_quant`` and ``fp4_act_quant`` bit for bit.
@@ -75,10 +74,9 @@ def float32_constant(value: float):
 
 
 def pow2_ceil_exponent(value):
-    """The biased float32 exponent of ``2 ** ceil(log2(value))`` of a positive float32, as
-    uint32: the exponent field, plus one where a mantissa bit is set.
+    """Return the uint32 biased exponent of ``2 ** ceil(log2(value))`` for positive float32.
 
-    A subnormal *value* gives 2 ** -126, as DeepSeek-V4-Flash's ``fast_log2_ceil`` does.
+    A subnormal *value* gives 2 ** -126.
     """
     bits = T.reinterpret(value, "uint32")
     exponent = (bits >> T.uint32(23)) & T.uint32(0xFF)
@@ -192,15 +190,12 @@ def store_groups(block_m: int, width: int, scale_value: Callable):
 def write_in_place(
     x: torch.Tensor, k: int, group_size: int, launch: Callable[[torch.Tensor, int, int], None]
 ) -> None:
-    """Run ``launch(rows, row_groups, row_stride)`` over *x*'s groups where they lie;
-    ``launch`` puts ``row_groups`` on the grid's y extent.
+    """Run ``launch(rows, row_groups, row_stride)`` over *x*'s groups in place.
 
-    *x* is ``[*S, k]``. Rows of unit column stride evenly spaced are written without a copy:
-    rows ``k`` apart as one run of groups, ``[groups, group_size]`` with ``row_groups`` 1,
-    and the columns of wider rows, the leading 448 of a ``[*S, 512]`` cache row for one, as
-    ``[rows, k]`` of ``k // group_size`` groups where that is at most ``MAX_GRID_YZ_BLOCKS``.
-    Other layouts, such as a slice along a middle axis, go through a contiguous copy written
-    back.
+    *x* is ``[*S, k]``. Contiguous rows use ``[groups, group_size]`` with ``row_groups=1``.
+    Evenly spaced rows with unit column stride use ``[rows, k]`` and ``k // group_size``
+    groups on the grid's y axis if that count is at most ``MAX_GRID_YZ_BLOCKS``.
+    Other layouts use a contiguous copy written back to *x*.
     """
     try:
         rows = x.view(-1, k)

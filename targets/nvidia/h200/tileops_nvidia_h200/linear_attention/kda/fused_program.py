@@ -505,7 +505,6 @@ def fused_chunk_program(
                 T.sync_threads()
                 invert(m_s, p_s, tkk)
 
-                # The chunk's step over the state this CTA carries.
                 if not compact:
                     load_state(state_s, state_f)
                 if not compact:

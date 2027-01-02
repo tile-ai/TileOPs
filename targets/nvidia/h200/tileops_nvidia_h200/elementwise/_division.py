@@ -59,8 +59,8 @@ def full_range_fdiv(num, den):
 
     It runs ``approx_fdiv`` on both operands scaled by a power of two that brings
     the divisor into that function's range. Rounded to bfloat16 it gives the IEEE
-    quotient's bfloat16 for every pair of bfloat16 operands, all 2**32 checked
-    against torch. An IEEE divide costs a range check and a branch per element.
+    quotient's bfloat16 for every pair of bfloat16 operands. An IEEE divide costs a
+    range check and a branch per element.
     """
 
     def scaled(magnitude):
@@ -95,12 +95,11 @@ def quartered_fdiv(num, den):
 def refined_reciprocal(den):
     """``1 / den`` in float32 for *den* of at least one: a reciprocal and one Newton step.
 
-    The step costs two fused multiply-adds and no branch; an IEEE divide costs a
-    range check and a branch to its slow path per element. ``approx_fdiv`` returns
-    zero for a divisor past ``2**126``, where the step would form ``inf * 0``, so a
-    zero reciprocal is kept; a NaN divisor gives NaN. Below one the domain ends: a
-    zero divisor gives NaN, not infinity. The result is not the IEEE quotient in
-    every bit, so a caller checks its rounded results.
+    The step costs two fused multiply-adds and no branch. ``approx_fdiv`` returns zero
+    for a divisor past ``2**126``, where the step would form ``inf * 0``, so a zero
+    reciprocal is kept; a NaN divisor gives NaN. Below one the domain ends: a zero divisor
+    gives NaN, not infinity. The result is not the IEEE quotient in every bit, so a caller
+    checks its rounded results.
     """
 
     def step(d, r):

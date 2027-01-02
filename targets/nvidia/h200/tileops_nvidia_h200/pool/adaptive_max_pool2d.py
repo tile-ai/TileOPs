@@ -30,7 +30,6 @@ __all__ = [
 class _PlaneStaging:
     """How many planes a block of these kernels takes, and how wide that block is."""
 
-    # The narrowest and widest block.
     _THREAD_CHOICES = (128, 256, 512)
 
     @staticmethod

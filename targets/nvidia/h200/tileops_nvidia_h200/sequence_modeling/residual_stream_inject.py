@@ -20,8 +20,7 @@ __all__ = [
 
 @target_cache(maxsize=32)
 def _residual_stream_inject_kernel(hidden, width):
-    # At four columns per thread, 128 threads cover 2560 columns in five full
-    # blocks. A 256-thread block would leave half the last block idle.
+    # At four columns per thread, 128 threads cover 2560 columns without an idle tail.
     threads = 128
     tiles = ceil_div(hidden, threads * width)
     bf = "bfloat16"

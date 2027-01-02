@@ -237,14 +237,14 @@ def _sampling_from_probs_kernel(
 
 
 class SamplingFromProbsFwdKernel(Kernel, SamplingFromProbsFwdInterface):
-    """Draw one token per row of probabilities: the first index whose inclusive prefix sum passes
-    ``u * total``, ``u`` the row's Philox uniform of seed, offset and row index.
+    """Draw one token per probability row using its Philox uniform.
 
-    One pass folds the row into per-(slot, warp) sums kept on chip; the search descends those and
-    re-reads only the winning warp's 32 vectors. A batch that leaves blocks idle splits each row
-    across blocks meeting at one grid barrier. Sums are float32 over groups the vocabulary fixes
-    and float64 above, so the token moves with the launch only where the draw point sits within a
+    Select the first index whose inclusive prefix exceeds ``u * total``. The uniform
+    depends on seed, offset, and row index. Sums use float32 over vocabulary-defined
+    groups and float64 above them, so launch changes can move the token only within a
     float64 rounding of a token boundary.
+
+    A batch that leaves blocks idle splits each row across blocks meeting at one grid barrier.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]

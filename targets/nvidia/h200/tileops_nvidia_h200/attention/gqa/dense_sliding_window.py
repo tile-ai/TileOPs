@@ -189,10 +189,8 @@ def _gqa_sw_fwd_wgmma_pipelined_kernel(
                         acc_o[i, j] *= scores_scale[i]
                 for i, j in T.Parallel(block_m, dim):
                     acc_o[i, j] /= logsum[i]
-                # Guard the swizzled o_shared round-trip against a shared-memory
-                # race under WGMMA pipelining. Any non-zero barrier slot works;
-                # a bare T.sync_threads() aliases the implicit barrier-0 and is
-                # elided.
+                # A non-zero barrier prevents a swizzled o_shared race under WGMMA pipelining.
+                # Bare T.sync_threads() aliases implicit barrier 0 and is elided.
                 T.sync_threads(3, threads)
                 T.copy(acc_o, o_shared)
                 T.sync_threads(3, threads)
@@ -523,11 +521,7 @@ class GQADenseSlidingWindowKernel(Kernel, GQADenseFwdInterface):
 
 
 class GQADenseSlidingWindowBandKernel(GQADenseSlidingWindowKernel):
-    """SM90 causal sliding window whose band fits two key tiles.
-
-    One CTA serves a (query tile, KV head): the band's key and value tiles load once and
-    serve the KV head's query heads in turn.
-    """
+    """SM90 causal sliding window whose band fits two key tiles."""
 
     preferred_over = frozenset({"gqa_dense_sliding_window"})
     _BAND_TILE = 128

@@ -61,11 +61,7 @@ __all__ = [
 
 
 class ReduceKernelBase(Kernel):
-    """Built from a `ReduceCall`; shapes an ``[M]`` result the way the op declares it.
-
-    Args:
-        call: The call this implementation serves.
-    """
+    """Build from a ``ReduceCall`` and restore the declared shape of the ``[M]`` result."""
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
@@ -468,8 +464,7 @@ class EdgeReduceKernelBase(ReduceKernelBase):
     def _rows_pass(
         self, untiled: Callable[[], Callable], tiled: Callable[[int], Callable]
     ) -> CompiledProgram:
-        """The rows pass over the ``(lead * kept, trail)`` view: the builder *untiled* returns
-        where a row fits one block pass, else the one *tiled* returns for the plan's tile."""
+        """Compile the ``(lead * kept, trail)`` rows pass, tiled when one block pass cannot fit."""
         _, _, _, planner, rows_cfg = self.edge_plan(self.call)
         builder = tiled(rows_cfg["tile_n"]) if planner.needs_tiling else untiled()
         return CompiledProgram(builder(rows_cfg["block_m"], rows_cfg["threads"]))
@@ -693,10 +688,9 @@ def _simple_reduce_kernel(M, N, op_kind, dtype, out_dtype):
 
 @target_cache(maxsize=32)
 def _simple_reduce_kernel_tiled(M, N, op_kind, dtype, tile_n, out_dtype):
-    """Tiled simple reduce for rows one tile does not hold.
+    """Reduce sum/mean/amax/amin over ``tile_n``-column chunks.
 
-    Iterates over N in chunks of ``tile_n`` columns, accumulating partial results.
-    amax and amin are `_extrema_rows_kernel`'s.
+    Amax and amin use ``_extrema_rows_kernel``.
     """
     if op_kind in ("amax", "amin"):
         return _extrema_rows_kernel(M, N, op_kind, dtype, out_dtype, tile_n)
@@ -814,7 +808,6 @@ def _extrema_rows_kernel(M, N, op_kind, dtype, out_dtype, tile_n):
 
         @T.macro
         def fold_tile(x, staged, held, slots, parts, pid_m, tx, direct):
-            # Folds one tile of each of the block's rows into ``parts``.
             for p in T.serial(passes):
                 i = p * groups + tx // lanes
                 if passes * groups > block_m:

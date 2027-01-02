@@ -415,7 +415,6 @@ def _gqa_paged_fp8_decode_kernel(
                             red = T.alloc_fragment([block_m, 8], accum)
                             partial_sums = T.alloc_fragment([block_m, 16], accum)
                             # The query is the register operand of every key product.
-                            # The tile's query rows, zero past the request's rows.
                             for i, d in T.Parallel(block_m, dim):
                                 row = T.min(row0 + i, rows - 1)
                                 query = Q[q_start + row // group, by * group + row % group, d]
@@ -480,7 +479,6 @@ def _gqa_paged_fp8_decode_kernel(
                                         policy=policy,
                                         clear_accum=True,
                                     )
-                                    # A thread skips the rescale when no row's maximum moved.
                                     moved = T.alloc_var("int32", init=0)
                                     for i in T.Parallel(block_m):
                                         if rescale[i] != 1.0:
@@ -569,7 +567,6 @@ def _gqa_paged_fp8_decode_kernel(
                             key_scores = T.alloc_fragment([block_n, block_m], accum)
                             key_sums = T.alloc_fragment([block_n, block_m], accum)
                             acc_ot = T.alloc_fragment([dim, block_m], accum)
-                            # The tile's query rows, zero past the request's rows.
                             for i, d in T.Parallel(block_m, dim):
                                 row = T.min(row0 + i, rows - 1)
                                 query = Q[q_start + row // group, by * group + row % group, d]

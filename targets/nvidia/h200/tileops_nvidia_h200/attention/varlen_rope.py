@@ -181,7 +181,6 @@ def _varlen_rope_keys_kernel(
             for i, freq in T.Parallel(block_t, half):
                 if live(base + i, kv_len, guarded):
                     d0, d1 = rope_channel_pair(rope_layout, half, freq)
-                    # Key token j of a request sits at position j.
                     pos = T.min(base + i, max_position - 1)
                     c = T.Cast(accum, rope_cos[pos, freq])
                     s = T.Cast(accum, rope_sin[pos, freq])

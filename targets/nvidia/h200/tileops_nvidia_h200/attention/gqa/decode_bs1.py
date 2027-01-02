@@ -1,9 +1,4 @@
-"""Warp-specialized batch=1 GQA decode kernel (SM90), context-split.
-
-``GQADecodeBs1Kernel`` dispatches on the runtime K/V sequence extent: RoPE calls always
-use the context split; plain calls keep the generic single-kernel path below a fixed cache
-length.
-"""
+"""Warp-specialized batch=1 GQA decode kernel (SM90), context-split."""
 
 import tilelang
 import tilelang.language as T
@@ -265,8 +260,7 @@ class GQADecodeBs1Kernel(Kernel, GQADenseFwdInterface):
         return output.unsqueeze(1)
 
     def _compile_short(self, cfg: dict, with_sinks: bool):
-        """The generic single-kernel program for a plain call below ``_PLAIN_CTX_MIN`` keys;
-        *with_sinks* says whether the call passes sinks."""
+        """Build the generic program for plain calls below ``_PLAIN_CTX_MIN`` keys."""
         return gqa_decode_kernel(
             self.batch,
             self.heads,

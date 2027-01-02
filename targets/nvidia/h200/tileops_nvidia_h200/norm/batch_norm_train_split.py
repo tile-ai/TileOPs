@@ -1,5 +1,4 @@
-"""Batch Normalization training forward with a channel across several blocks: sum, merge, then
-map.
+"""BatchNorm training forward with each channel split across blocks.
 
 Shapes and names follow `batch_norm`.
 """
@@ -230,7 +229,6 @@ def _batch_norm_fwd_train_split_kernel(
                         )
                         partial_m2[bc, bx % splits] = T.cast(end - start, accum_dtype) * raw_var
                 else:
-                    # The piece's first element.
                     lead = T.alloc_local([1], accum_dtype)
                     first = T.min(start, L - 1)
                     lead[0] = T.cast(x[first // S, bc, first % S], accum_dtype)
@@ -518,9 +516,7 @@ def _batch_norm_fwd_train_split_kernel(
                         coef_out[bc, 0] = centre[0]
                         coef_out[bc, 1] = scale_val
                         coef_out[bc, 2] = params[1] - centre[1] * scale_val
-                        # running_var follows PyTorch convention: updated with
-                        # unbiased variance (Bessel's correction), in the unit until the
-                        # momentum has weighted it.
+                        # Keep unbiased variance in the unit until momentum weights it.
                         mom = T.cast(momentum, accum_dtype)
                         one = T.cast(1.0, accum_dtype)
                         if has_stats:
@@ -686,10 +682,8 @@ class BatchNormFwdTrainSplitKernel(_SplitPath, _BatchNormFwdTrain):
                 f"{type(self).__name__} tuning built no candidate for "
                 f"C={self.C} L={self.L}: " + "; ".join(refused)
             )
-        # A tie inside the guard band breaks by distance from the seed, then
-        # the narrower block, then the smaller count: a total order, so a seed
-        # equidistant from two counts still resolves the same way.
-        # Relative spread within which two timings tie.
+        # Relative timing spread treated as a tie. Break ties deterministically by
+        # distance from the seed, then narrower blocks, then smaller split counts.
         tie_band = 0.02
         floor = min(timed)[0]
         best = min(

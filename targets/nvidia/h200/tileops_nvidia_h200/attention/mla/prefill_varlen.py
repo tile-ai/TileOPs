@@ -126,9 +126,7 @@ def _mla_varlen_fwd_kernel(
                     T.clear(logsum)
                     T.fill(scores_max, -T.infinity(accum_dtype))
 
-                    # Self-attention on the diagonal: a causal row reads no key
-                    # past its own position, so the scan stops at this tile's
-                    # last query row.
+                    # Diagonal causal masking stops the scan at the tile's last query row.
                     loop_range = (
                         T.max(0, T.ceildiv(T.min(seq_len, q_row[0] + block_m), block_n))
                         if is_causal
@@ -144,7 +142,6 @@ def _mla_varlen_fwd_kernel(
                                 k_nope_shared,
                                 disable_tma=True,
                             )
-                            # read once per token, not once per head
                             T.copy(
                                 k_pe[seq_start + tile_start : seq_start + tile_end, :],
                                 k_pe_shared,
@@ -193,7 +190,6 @@ def _mla_varlen_fwd_kernel(
                                     valid = (q_pos < seq_len) & (kv_pos < seq_len)
                                 acc_s[i, j] = T.if_then_else(valid, 0, -T.infinity(acc_s.dtype))
 
-                        # The two halves of the key, accumulated in one tile.
                         T.gemm(
                             q_nope_shared,
                             k_nope_shared,
@@ -228,9 +224,7 @@ def _mla_varlen_fwd_kernel(
                         )
                     for i, j in T.Parallel(block_m, dim_v):
                         acc_o[i, j] *= inv_logsum[i]
-                    # log-sum-exp in the natural base, so a caller merging
-                    # chunked-context partials needs nothing of this kernel's
-                    # exp2 scaling.
+                    # Natural-log LSE lets callers merge partials without exp2 scaling.
                     for i in T.Parallel(block_m):
                         row_lse[i] = T.if_then_else(
                             logsum[i] > 0,

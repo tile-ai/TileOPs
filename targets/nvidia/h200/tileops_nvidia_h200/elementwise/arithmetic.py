@@ -284,11 +284,7 @@ def _nudged_floor(num, den, dtype, fast_body):
 
 
 def _floored_tiers(num, den, dtype, limit, fast_body):
-    """``fast_body(k, q)`` as ``(value, holds)`` pairs, cheapest first.
-
-    Each tries an approximate quotient ahead of the IEEE one: a 16-bit operand the
-    nudged quotient, a float32 one the approximate floor.
-    """
+    """``fast_body(k, q)`` as ``(value, holds)`` pairs, cheapest first."""
     if str(dtype) in _NUDGED_QUOTIENT:
         cheap = _nudged_floor(num, den, dtype, fast_body)
     else:

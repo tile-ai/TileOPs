@@ -226,7 +226,6 @@ class GQADenseFP8DecodeKernel(Kernel, GQADenseFwdInterface):
     """Context-split native-FP8 Dense decode specialization."""
 
     supported_archs: list[int] = [90]
-    # A batch-1 FP8 decode against a long cache is also an FP8 call.
     preferred_over = frozenset({"gqa_dense_fp8"})
     _TARGET_CTAS = 128
     _MAX_SPLITS = 32

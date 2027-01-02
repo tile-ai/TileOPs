@@ -95,9 +95,7 @@ def _mha_decode_paged_ws_kernel(
                 bb = bg // n_groups
                 # The block's query rows share every key and value tile it loads.
                 q0 = bg % n_groups * group
-                # Every ring and barrier is declared at kernel-body level:
-                # an allocation made inside a guarded stage is not visible to
-                # the other arm.
+                # Allocate rings and barriers outside guards so both arms can see them.
                 Ks = T.alloc_shared([stages, block_N, dim], dtype)
                 Vs = T.alloc_shared([stages, block_N, dim], dtype)
                 warp_m = T.alloc_shared([group, cons_warps], accum, scope="shared")
@@ -171,7 +169,6 @@ def _mha_decode_paged_ws_kernel(
                         m_new = T.alloc_local([1], accum)
                         resc = T.alloc_local([1], accum)
                         pj = T.alloc_local([1], accum)
-                        # The cross-split merge's own registers.
                         lse = T.alloc_local([num_split], accum)
                         acc = T.alloc_local([vec], accum)
                         peak = T.alloc_local([1], accum)
@@ -253,7 +250,6 @@ def _mha_decode_paged_ws_kernel(
                                                 )
                             T.mbarrier_arrive(v_free[st])
 
-                        # Merge the warp partials into one partial per split.
                         for g in T.unroll(group):
                             l_run[g] = T.warp_reduce_sum(l_run[g])
                             for c in T.serial(vec):
@@ -344,7 +340,6 @@ class MHADecodePagedWSKernel(Kernel, MHAPagedDecodeFwdInterface):
     """SM90 paged MHA decode: hand-written warp specialization, no MMA."""
 
     supported_archs: list[int] = [90]
-    # Tile heights the kernel picks from.
     _TILE_HEIGHTS = (16, 32, 64, 128)
     # Head dims up to which a lane's output slice, dim / 32 registers per row, fits.
     _MAX_DIM = 256
@@ -559,9 +554,7 @@ class MHADecodePagedWSKernel(Kernel, MHAPagedDecodeFwdInterface):
         block_table: torch.Tensor,
     ) -> torch.Tensor:
         num_split = self.config["num_split"]
-        # torch.empty, never zeros: a fill would be one more launch in front of
-        # a kernel whose whole cost is launches, and both buffers are written in
-        # full before they are read.
+        # Both buffers are fully written before reading; avoid a zero-fill launch.
         glse = torch.empty(
             (self.batch, self.seqlen_q, self.heads, num_split), dtype=torch.float32, device=Q.device
         )

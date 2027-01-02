@@ -1,14 +1,10 @@
-"""Batched W8A16 NT GEMM: bfloat16 activations against e4m3 weights under 128x128 block scales,
-the weights widened to bfloat16 in registers and multiplied on bfloat16 WGMMA.
+"""Batched W8A16 NT GEMM with bfloat16 activations, e4m3 weights and 128x128 block scales.
 
-Each 64 weight rows of a unit take one consumer warpgroup, which computes the transposed
-product ``w @ a^T``: the weight rows run along WGMMA's 64-row axis, as its register operand, and
-the unit's activation rows along its column axis, so a decode step's single token pads to
-eight columns rather than 64 rows. A producer warpgroup fills a TMA ring with each K step's
-128 weight columns in e4m3 and the activation's in bfloat16. Every e4m3 code is a bfloat16
-value, so the widened weights and their products with the activations are exact; a K step's
-float32 sum is multiplied by its block's scale, exactly for a power-of-two scale, and added to
-the unit's float32 sum.
+The transposed product ``w @ a^T`` puts weight rows on WGMMA's 64-row axis, so a single
+activation row pads to eight columns rather than 64 rows. Weights widen to bfloat16 in
+registers. Every e4m3 code and its product with a bfloat16 activation are exact in bfloat16
+and float32, respectively. Each K step's float32 sum is multiplied by its block scale,
+exactly for power-of-two scales, and added to the unit's float32 sum.
 """
 
 from collections.abc import Callable

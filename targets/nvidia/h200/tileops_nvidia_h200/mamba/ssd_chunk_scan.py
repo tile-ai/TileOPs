@@ -68,7 +68,6 @@ def _ssd_chunk_scan_fwd_kernel(
             dt: T.Tensor((B, H, C, Q), dtype),
             out: T.Tensor((B, S, H, P), accum_dtype),
         ):
-            # Grid: (L_tiles × P_tiles, B × C, H).
             with T.Kernel(
                 T.ceildiv(Q, block_l) * T.ceildiv(P, block_p),
                 B * C,
@@ -89,7 +88,6 @@ def _ssd_chunk_scan_fwd_kernel(
                 acc = T.alloc_fragment((block_l, block_p), accum_dtype)
                 T.clear(acc)
 
-                # PART 1: history path
                 #   acc[l,p] += exp(dA_l[l]) * sum_n C[l,g,n] * prev_states[h,p,n]
 
                 hist_acc = T.alloc_fragment((block_l, block_p), accum_dtype)
@@ -199,7 +197,6 @@ def _ssd_chunk_scan_fwd_kernel(
                     exp_l[ll] = T.exp(dA_l_val - anchor)
                 T.sync_threads()
 
-                # Only iterate over s-blocks that have at least one s <= l_max.
                 for s_blk in T.serial(
                     T.ceildiv(l0 + block_l, block_s),
                     annotations=scan_annotations,
@@ -413,7 +410,6 @@ class SSDChunkScanFwdKernel(Kernel, SSDChunkScanFwdInterface):
 
     @property
     def autotune_configs(self) -> list[dict]:
-        # Varies block_s and threads around the default, plus a block_n sweep.
         block_n = min(128, align_up(self.d_state, self._gemm_k_step))
         configs = (
             [

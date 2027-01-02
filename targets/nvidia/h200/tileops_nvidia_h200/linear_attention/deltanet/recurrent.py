@@ -287,15 +287,12 @@ def _deltanet_decode_tl(
                         k[bid, hid, kk], accum_dtype
                     )
 
-                # v_new = beta * (v - S @ k)
                 for j in T.Parallel(dim_v):
                     v_new[j] = beta_val * (T.cast(v[bid, hid, j], accum_dtype) - sk_frag[j])
 
-                # o = S @ q + (q . k) * v_new
                 for j in T.Parallel(dim_v):
                     o[bid, hid, j] = T.cast(sq_frag[j] + qk_dot[0] * v_new[j], dtype)
 
-                # new_state = S + outer(k, v_new)
                 for kt in T.Pipelined(dim_k // k_tile, num_stages=num_stages):
                     T.copy(state[bid, hid, kt * k_tile, 0], h_tile, disable_tma=without_tma)
                     for kk, j in T.Parallel(k_tile, dim_v):
@@ -443,7 +440,6 @@ def _deltanet_decode_fp32_tl(
         ):
             with T.Kernel(batch, head, threads=threads) as (bid, hid):
                 h_tile = T.alloc_shared([k_tile, dim_v], dtype)
-                # Fragment accumulators for S@k and S@q (full fp32, no TF32)
                 sk_frag = T.alloc_fragment([dim_v], accum_dtype)
                 sq_frag = T.alloc_fragment([dim_v], accum_dtype)
                 v_new = T.alloc_shared([dim_v], accum_dtype)
@@ -466,15 +462,12 @@ def _deltanet_decode_fp32_tl(
                 for kk in T.Serial(dim_k):
                     qk_dot[0] += q[bid, hid, kk] * k[bid, hid, kk]
 
-                # v_new = beta * (v - S @ k)
                 for j in T.Parallel(dim_v):
                     v_new[j] = beta_val * (v[bid, hid, j] - sk_frag[j])
 
-                # o = S @ q + (q . k) * v_new
                 for j in T.Parallel(dim_v):
                     o[bid, hid, j] = sq_frag[j] + qk_dot[0] * v_new[j]
 
-                # new_state = S + outer(k, v_new)
                 for kt in T.Pipelined(dim_k // k_tile, num_stages=num_stages):
                     T.copy(state[bid, hid, kt * k_tile, 0], h_tile, disable_tma=without_tma)
                     for kk, j in T.Parallel(k_tile, dim_v):

@@ -55,13 +55,11 @@ def paged_decode_supply_prog(
     pool_pages: int,
     extra: dict[int, Callable[[], torch.Tensor]] | None = None,
 ) -> Callable:
-    """The autotuner's inputs for a paged decode program: each request *seqlen_kv* long, its
-    *width* table entries naming pages inside a pool of *pool_pages*.
+    """Supply valid lengths and page tables to the autotuner.
 
-    The int32 inputs are a length and a page table, not data: random values would index
-    outside the cache, so the candidates are fed values the kernel can legally follow. They
-    sit at positions 3 and 4 of the signature; *extra* maps further positions to their
-    makers.
+    Each request has *seqlen_kv* keys and *width* entries in a pool of *pool_pages* pages.
+    The int32 lengths and page tables are arguments 3 and 4; random values would index
+    outside the cache. *extra* maps further argument positions to their makers.
     """
     from tilelang.utils.tensor import get_tensor_supply as _get_tensor_supply
 

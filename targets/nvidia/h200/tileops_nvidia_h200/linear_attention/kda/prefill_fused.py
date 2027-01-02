@@ -83,7 +83,6 @@ class KDAFusedPrefillFwdKernel(Kernel, KDAFwdInterface):
     def __init__(self, call: KDACall) -> None:
         """Hold the call facts the fused program is built from."""
         super().__init__(device_index=call.device_index)
-        # A compact 128-wide SM89 CTA fills one SM's shared memory.
         self.compact = call.arch == 89 and call.dim_k == 128
         self.scale = call.scale
         self.l2norm = call.l2norm

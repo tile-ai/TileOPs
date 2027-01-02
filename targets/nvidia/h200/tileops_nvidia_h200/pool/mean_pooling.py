@@ -44,11 +44,9 @@ class _BlockTiling:
         return threads
 
     def default(self) -> dict:
-        """The widest block whose grid still covers the SMs, and its thread count.
+        """Choose the widest block whose grid covers the SMs, and its thread count.
 
-        A block reads one chunk's share of the width, so a narrower block buys more blocks
-        at the cost of a shorter contiguous run in each. The width is cut only until the
-        grid reaches one block per SM.
+        Narrower blocks shorten contiguous reads, so stop at one block per SM.
         """
         widths = self._widths()
         bwidth = widths[-1]
@@ -132,7 +130,6 @@ def _mean_pooling_kernel(call: MeanPoolingCall, dtype: str, accum_dtype: str) ->
                         start_token = offsets[seq_id] + local_chunk_id * chunk_size
                         end_token = T.min(start_token + chunk_size, offsets[seq_id + 1])
 
-                    # The chunk's own token count bounds the loop.
                     for s in T.serial(end_token - start_token):
                         for j in T.Parallel(bwidth):
                             if in_width(start_col + j):

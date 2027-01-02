@@ -156,11 +156,9 @@ def _rms_norm_on_chip_kernel(M, N, eps, dtype, has_weight, cluster, held_vectors
 
 
 class RMSNormOnChipKernel(Kernel, RMSNormFwdInterface):
-    """RMS normalization reading each row once, for rows wider than 40960 16-bit elements.
+    """RMS normalization reading rows wider than 40960 16-bit elements once.
 
-    1024 threads a CTA hold a share of the row in registers and the rest in shared memory.
-    A row that one CTA cannot hold is split across the smallest power-of-two cluster whose
-    CTAs can, at most a portable cluster wide.
+    Serves rows that `_plan` can hold on chip.
     """
 
     supported_archs: list[int] = [90]

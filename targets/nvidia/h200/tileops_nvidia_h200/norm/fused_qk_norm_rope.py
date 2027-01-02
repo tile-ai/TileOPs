@@ -202,7 +202,6 @@ def _fused_qk_norm_rope_kernel(
                         c = T.cast(cr[u], "float32")
                         s = T.cast(sr[u], "float32")
                         if interleaved:
-                            # Pair u is values 2u, 2u + 1 of the lane's 2 vec.
                             rotate(x, 2 * u, 2 * u + 1, c, s)
                         else:
                             rotate(x, u, vec + u, c, s)

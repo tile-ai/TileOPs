@@ -494,7 +494,6 @@ class SmoothQuantFwdKernel(_INT8QuantPerRowKernel, SmoothQuantFwdInterface):
             **self._row_launch(threads),
             "evict_first": evict_first,
             "min_blocks": min_blocks,
-            # Rows split evenly over the CTAs.
             "ctas": -(-self.rows // rows_per_cta),
         }
 

@@ -158,11 +158,9 @@ def _gqa_fwd_fp8_bn224_tma_v_kernel(
         q_shape = (batch, seq_len_q, heads, dim)
         kv_shape = (batch, seq_len_kv, heads_kv, dim)
         descale_shape = (batch, heads_kv)
-        # A long non-causal call reduces each tile's row sums across the quad. Every other
-        # call adds lane partials and reduces them once, at finalization, so that the causal
-        # boundary masking adds no quad reduction to a tile; every tile must then add
-        # partials, as a tile below the diagonal adding the reduced sum would count it four
-        # times.
+        # Long non-causal calls reduce each tile's row sums across the quad. Other calls defer
+        # this reduction to finalization to avoid it during causal boundary masking. All tiles
+        # must then add lane partials; adding a reduced sum would count it four times.
         full_row_sum_softmax = (
             None
             if defer_row_sum

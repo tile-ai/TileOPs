@@ -209,7 +209,6 @@ def _gqa_paged_fp8_ws_kernel(
                 acc_s[i, j] *= qk_descale
         if tail:
             key0 = key_tile * block_n
-            # Keys past the cache end, or past a row's position, score -inf.
             for i, j in T.Parallel(half, block_n):
                 if is_causal:
                     hidden = (key0 + j >= kv_len) | (key0 + j > q0 + (wg * half + i) % span + align)
@@ -496,12 +495,12 @@ def _gqa_paged_fp8_ws_kernel(
         Arrive,
         item_slot,
     ):
-        """Both warpgroups attend one request's rows, at most 64, held position-major in
-        ``q_frag``, over one run of its key tiles: warpgroup *wg* scans tiles wg, wg + 2, ...
-        and arrives on the others' barriers so that their phases stay shared; warpgroup 1
-        hands its normalized half to warpgroup 0, which merges. A request split into several
-        runs leaves each run's partial in global memory, and the last run to arrive combines
-        them."""
+        """Split one key-tile run across warpgroups for at most 64 position-major ``q_frag`` rows.
+
+        Warpgroup *wg* scans tiles wg, wg + 2, ... and arrives on the other's barriers to keep
+        phases shared. Warpgroup 0 merges warpgroup 1's normalized half. Multiple runs write
+        partials to global memory; the last to arrive combines them.
+        """
         rows = q_len * group
         align = kv_len - q_len
         for k in T.serial(num_key_tiles):
@@ -597,7 +596,6 @@ def _gqa_paged_fp8_ws_kernel(
                     )
                 T.sync_threads(4, half * 2)
                 if item_slot[0, meta_count + 1] == chunks - 1:
-                    # The last run of the request and KV head combines all of them.
                     for i in T.Parallel(half):
                         scores_max_prev[i] = -T.infinity(accum)
                         tile_sums[i] = 0

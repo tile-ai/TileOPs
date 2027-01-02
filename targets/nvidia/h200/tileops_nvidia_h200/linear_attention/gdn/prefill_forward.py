@@ -223,14 +223,12 @@ def _build_fused_chunk_gdr_fwd_kernel(
                     T.barrier_arrive(bar_1)
 
                     T.barrier_wait(bar_1, i_s % 2)
-                    # S = g_last * S
                     g_last_local[0] = g_exp_shared[block_S - 1]
                     for j_a, j_b in T.Parallel(state_rows, state_cols):
                         h_fragment[j_a, j_b] *= g_last_local[0]
                     T.barrier_arrive(bar_5)
 
                     T.barrier_wait(bar_5, i_s % 2)
-                    # S += K^T @ V'
                     if state_v_first:
                         T.gemm(
                             vn_shared,
@@ -301,7 +299,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                             T.reduce_sum(square_fragment, sumsq_fragment, dim=1, clear=False)
                         for j_s in T.Parallel(block_S):
                             q_rnorm_shared[j_s] = T.rsqrt(sumsq_fragment[j_s] + L2NORM_EPS)
-                    # Precompute g, g_last/g
                     for j_s in T.Parallel(block_S):
                         g_exp_shared[j_s] = T.exp2(g_shared[i_s % 2, j_s] * LOG2E)
                     for j_s in T.Parallel(block_S):
@@ -315,7 +312,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                     T.barrier_arrive(bar_1)
 
                     T.barrier_wait(bar_1, i_s % 2)
-                    # U = K @ S
                     T.gemm(
                         k_shared[i_s % 2, :, :],
                         h_shared,
@@ -324,7 +320,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                         clear_accum=True,
                     )
 
-                    # W = V - g * U
                     if l2norm:
                         for j_s, j_v in T.Parallel(block_S, block_DV):
                             u_fragment[j_s, j_v] *= (
@@ -339,7 +334,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                         v_shared[i_s % 2, j_s, j_v] = u_fragment[j_s, j_v]
 
                     T.barrier_wait(bar_3, i_s % 2)
-                    # Vd = Ag @ W
                     T.gemm(
                         a_shared[i_s % 2, :, :],
                         v_shared[i_s % 2, :, :],
@@ -349,7 +343,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                     T.copy(v_fragment, vd_shared)
                     T.barrier_arrive(bar_4)
 
-                    # V' = g_last/g Vd
                     if l2norm:
                         for j_s, j_v in T.Parallel(block_S, block_DV):
                             v_fragment[j_s, j_v] *= (
@@ -373,7 +366,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                     T.barrier_arrive(bar_0)
 
                     T.barrier_wait(bar_0, i_s % 2)
-                    # P = Q K^T
                     T.gemm(
                         q_shared[i_s % 2, :, :],
                         k_shared[i_s % 2, :, :],
@@ -382,7 +374,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                         clear_accum=True,
                     )
 
-                    # G = Lower(diag(g) @ I @ diag(1/g))
                     for j_s, j_t in T.Parallel(block_S, block_S):
                         g_fragment[j_s, j_t] = g_shared[i_s % 2, j_s] - g_shared[i_s % 2, j_t]
                     for j_s, j_t in T.Parallel(block_S, block_S):
@@ -390,7 +381,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                             g_fragment[j_s, j_t] = T.exp2(g_fragment[j_s, j_t] * LOG2E)
                         else:
                             g_fragment[j_s, j_t] = 0
-                    # Ag = G * Ar * b
                     for j_s, j_t in T.Parallel(block_S, block_S):
                         a_fragment[j_s, j_t] = a_shared[i_s % 2, j_s, j_t]
                     for j_s, j_t in T.Parallel(block_S, block_S):
@@ -401,7 +391,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                         a_shared[i_s % 2, j_s, j_t] = a_fragment[j_s, j_t]
 
                     T.barrier_wait(bar_1, i_s % 2)
-                    # O = Q @ S
                     T.gemm(
                         q_shared[i_s % 2, :, :],
                         h_shared,
@@ -410,7 +399,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                         clear_accum=True,
                     )
 
-                    # Pg = s * G * P
                     if l2norm:
                         for j_s, j_t in T.Parallel(block_S, block_S):
                             p_fragment[j_s, j_t] *= (
@@ -424,7 +412,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                             p_fragment[j_s, j_t] *= scale * g_fragment[j_s, j_t]
                     T.copy(p_fragment, p_shared)
                     T.barrier_arrive(bar_3)
-                    # O = s * g * O
                     if l2norm:
                         for j_s, j_v in T.Parallel(block_S, block_DV):
                             o_fragment[j_s, j_v] *= scale * g_exp_shared[j_s] * q_rnorm_shared[j_s]
@@ -433,7 +420,6 @@ def _build_fused_chunk_gdr_fwd_kernel(
                             o_fragment[j_s, j_v] *= scale * g_exp_shared[j_s]
 
                     T.barrier_wait(bar_4, i_s % 2)
-                    # O += Pg @ Vd
                     T.gemm(p_shared, vd_shared, o_fragment, clear_accum=False)
                     T.barrier_arrive(bar_5)
 

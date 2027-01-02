@@ -423,19 +423,11 @@ def _causal_conv1d_kernel(
 
 
 class CausalConv1dKernel(Kernel, CausalConv1dFwdInterface):
-    """Prefill over packed sequences, a warp a run of tokens of one channel strip.
+    """Convolve packed prefill sequences and update their convolution state.
 
-    A warp walks ``seg * steps`` packed tokens of ``32 * vec`` channels through a
-    ``stages``-slot cp.async ring in shared memory. A chunk lying whole inside one sequence,
-    past the outputs the chunk before computes, walks its tokens without the per-token
-    sequence checks. A chunk's channel strips run along the grid's x extent and the chunks
-    along its y extent, wrapping onto z past the most blocks y holds. The sequence count and
-    lengths are runtime values: one build serves every batch.
-    ``x`` is read where it lies, its tokens ``x_stride`` elements apart, so the columns of a
-    wider projection need no copy.
-
-    Args:
-        call: The convolution; ``CausalConv1dCall`` states its fields.
+    Sequence counts and lengths are runtime values, so one build serves every batch.
+    Tokens of ``x`` are ``x_stride`` elements apart, allowing columns of a wider
+    projection without a copy.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -698,17 +690,10 @@ def _causal_conv1d_update_kernel(
 
 
 class CausalConv1dUpdateKernel(Kernel, CausalConv1dUpdateFwdInterface):
-    """Decode steps and draft verification: each sequence's tokens in turn from its state, a
-    CTA a run of channels of one sequence.
+    """Convolve decode steps and draft tokens using shared-memory state.
 
-    The block stages its channels' ``L``-column state rows in shared memory. It copies
-    compact rows in vectors and gathers strided rows by indexing each channel and column.
-    A thread reads history from column ``num_accepted_tokens - 1``, or 0 without it, and
-    updates the first ``(W - 1) * dilation + q - 1`` columns. The block writes the rows
-    back in the original layout, preserving the remaining columns.
-
-    Args:
-        call: The decode step; ``CausalConv1dUpdateCall`` states its fields.
+    Supports compact and strided history. State writes preserve the original layout
+    and columns beyond ``(W - 1) * dilation + q - 1``.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -882,7 +867,6 @@ def _causal_conv1d_update_register_kernel(
                         out[v] = T.cast(_activate(acc[v], silu), dtype)
                     for v in T.vectorized(vec):
                         y[b, c0 + v] = out[v]
-                    # Shift each channel's window by one token.
                     for v in T.unroll(vec):
                         for k in T.unroll(span - 1):
                             st[v * span + k] = st[v * span + k + 1]
@@ -921,12 +905,9 @@ def _causal_conv1d_update_register_kernel(
 
 
 class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
-    """One decode token per sequence, a CTA a run of channels of one sequence, each thread's
-    state tokens held in registers. Handles single steps on strided history and on
-    compact history with state rows longer than one 128-byte L2 line.
+    """Convolve one decode token per sequence with state held in registers.
 
-    Args:
-        call: The decode step; ``CausalConv1dUpdateCall`` states its fields.
+    Serves strided history and compact history with rows longer than one 128-byte L2 line.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -950,7 +931,6 @@ class CausalConv1dUpdateRegisterKernel(Kernel, CausalConv1dUpdateFwdInterface):
         if call.state_strides is not None:
             slot, channel, history = call.state_strides
             # Cap at two channels per thread to keep enough blocks for small decode batches.
-            # At D=10240 and 128 threads, eight channels would give only 10 blocks per token.
             alignment = math.gcd(alignment, 2, slot, history) if channel == 1 else 1
         self.kernel = _causal_conv1d_update_register_kernel(
             call.dim,

@@ -168,13 +168,9 @@ class DeltaNetDensePrefillFwdKernel(Kernel, DeltaNetFwdInterface):
     ) -> tuple[torch.Tensor, ...] | None:
         """Where the sequences split, or ``None`` when they are walked whole.
 
-        Partitioning splits a long sequence at a chunk boundary and replays each piece from
-        a corrected state, which asks for every length on the host. A packed call that
-        passes no host copy of the offsets keeps its sequences whole instead.
-
-        A sequence that is not a whole number of chunks still partitions: every split lands
-        on a chunk boundary by construction, so only a sequence's last partition is short,
-        and it is the one partition the warmup pass skips.
+        Partitioning requires host lengths and replays each piece from a corrected state.
+        Without host offsets, packed sequences stay whole. Splits land on chunk boundaries,
+        so only each sequence's last partition can be short; the warmup pass skips it.
         """
         if sequence_lengths is None or any(length <= 0 for length in sequence_lengths):
             return None

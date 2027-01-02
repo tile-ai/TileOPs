@@ -54,9 +54,7 @@ def _paged_cache_write_kernel(
         },
     )
     def _func(threads: int) -> Callable:
-        # The tokens written are a dynamic extent: a decode step writes one row per
-        # running request, and a kernel built per token count would compile every step.
-        # It is 64-bit because the vector count, tokens * lanes, can pass 2**31.
+        # Dynamic tokens avoid recompiling each decode step; tokens * lanes can exceed 2**31.
         tokens = T.dynamic("tokens", "int64")
 
         @T.macro
@@ -216,9 +214,7 @@ class PagedKVCacheWriteKernel(Kernel, PagedKVCacheWriteFwdInterface):
         k_scale: torch.Tensor | None = None,
         v_scale: torch.Tensor | None = None,
     ) -> None:
-        # A call of no tokens writes nothing. The page pools it is handed still hold
-        # elements, so the generated empty-call rule does not skip the launch, and a
-        # zero-extent grid is not a legal one; the launch is skipped here instead.
+        # Nonempty page pools bypass the generated empty-call rule; a zero grid is illegal.
         if k.shape[0] == 0:
             return
         # A slot indexes the page pool as one flat run of rows, so the kernel reads the

@@ -1,7 +1,4 @@
-"""Write each token's MLA latent ``kv_c`` and rope key ``k_pe`` into the cache row its slot names.
-
-An FP8 cache divides by the scale and uses a saturating cast that preserves NaN.
-"""
+"""Write each token's MLA latent ``kv_c`` and rope key ``k_pe`` into the cache row its slot names."""
 
 import math
 from collections.abc import Callable
@@ -66,15 +63,13 @@ def _mla_cache_write_kernel(
     @tilelang.jit(
         out_idx=[],
         pass_configs={
-            # Two tokens write one row only if their slots are equal, and distinct slots
-            # are the caller's obligation; the checker cannot see that and reports the
-            # stores of a block's tokens as a race.
+            # Callers must supply distinct slots; the checker cannot prove this and
+            # reports stores from different tokens as a race.
             tilelang.PassConfigKey.TL_DISABLE_DATA_RACE_CHECK: True,
         },
     )
     def _func(block_rows: int, threads: int) -> Callable:
-        # The tokens written are a dynamic extent: a decode step writes one row per
-        # running request, and a kernel built per token count would compile every step.
+        # Dynamic tokens avoid recompiling for every decode step's request count.
         tokens = T.dynamic("tokens")
         rope_items = block_rows * rope_lanes
         rope_rounds = (rope_items + threads - 1) // threads
@@ -129,9 +124,8 @@ def _mla_cache_write_kernel(
                         _span_load(sin, CosSin, pos, half + lane * (span // 2), span // 2)
                     slot = Slots[token]
                     if slot >= 0:
-                        # Each product and the sum round once in float32, as the
-                        # reference evaluates them; a fused multiply-add would round once
-                        # less and move some results by one step of the stored dtype.
+                        # Round each product and sum in float32; FMA can change the stored
+                        # result by one step of its dtype.
                         if neox:
                             for v in T.unroll(span):
                                 a = T.Cast("float32", x[v])
@@ -157,7 +151,6 @@ def _mla_cache_write_kernel(
                             _span_store(Cache, slot, latent_dim + lane * span, out_x, scale)
 
         def _rounds(first, items):
-            # The rounds of the thread loop whose items fall in [first, first + items).
             return first // threads, (first + items + threads - 1) // threads
 
         def _depth(first, items):
@@ -397,9 +390,7 @@ class MLAKVCacheWriteKernel(Kernel, MLAKVCacheWriteFwdInterface):
         positions: torch.Tensor | None = None,
         cos_sin_cache: torch.Tensor | None = None,
     ) -> None:
-        # A call of no tokens writes nothing. The cache it is handed still holds elements,
-        # so the generated empty-call rule does not skip the launch, and a zero-extent grid
-        # is not a legal one; the launch is skipped here instead.
+        # A nonempty cache bypasses the generated empty-call rule; a zero grid is illegal.
         if kv_c.shape[0] == 0:
             return
         # A slot indexes the cache as one flat run of rows, so the kernel reads the

@@ -307,8 +307,6 @@ def gla_fwd_a_kernel(
                         T.reduce_max(spans, span, dim=0)
 
                 if bj < bi or (bj == bi and span[0] < BF16_SPLIT_EXP2_SPAN):
-                    # Below the diagonal the query block's first row makes both exponents
-                    # nonpositive, so neither factor can overflow.
                     for i, d in T.Parallel(block_c, dim_k):
                         q_gated[i, d] = T.cast(
                             T.cast(q_s[i, d], "float32")

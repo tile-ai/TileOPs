@@ -75,7 +75,6 @@ def _dq_land_kernel(
                     row0 = (qt - before) * block_m
                     q_start = cu_seqlens_q[b]
                     len_q = cu_seqlens_q[b + 1] - q_start
-                    # Read the tile in storage order and turn it into rows in shared memory.
                     for e in T.Parallel(tile):
                         i, d = dq_element(e)
                         out_s[i, d] = T.cast(dq_acc[h, qt, e] * scale, dtype)

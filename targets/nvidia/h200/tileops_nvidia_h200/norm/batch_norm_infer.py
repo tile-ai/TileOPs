@@ -86,9 +86,7 @@ def _batch_norm_fwd_infer_kernel(
                 y = T.Tensor([total], dtype, y_ncs.data)
                 tx = T.get_thread_binding()
                 if vector_holds_one_channel:
-                    # A thread's vectors each stay in one channel, whose scale and shift it
-                    # computes itself after issuing the read: no table and no barrier
-                    # stand between the block's start and its loads.
+                    # Issue loads before computing channel parameters to overlap latency.
                     v = T.alloc_local([steps * num_per_thread], dtype)
                     o = T.alloc_local([num_per_thread], dtype)
                     sc = T.alloc_local([1], accum_dtype)
@@ -111,9 +109,7 @@ def _batch_norm_fwd_infer_kernel(
                             for i in T.vectorized(num_per_thread):
                                 y[base + i] = o[i]
                 else:
-                    # One scale and shift per channel turns the body into a single
-                    # multiply-add, and the block builds that table once rather than
-                    # every element recomputing a root and a divide.
+                    # Cache channel parameters to avoid a root and divide per element.
                     scale = T.alloc_shared([C], accum_dtype)
                     shift = T.alloc_shared([C], accum_dtype)
                     sc = T.alloc_local([1], accum_dtype)
@@ -158,8 +154,7 @@ def _batch_norm_fwd_infer_kernel(
 class BatchNormFwdInferKernel(
     _BatchNormKernel, BatchNormInferFwdInterface, InstanceNormInferFwdInterface
 ):
-    """Inference-mode batch normalization forward kernel; parameters as in
-    `_batch_norm_fwd_infer_kernel`."""
+    """Inference forward for BatchNorm and InstanceNorm."""
 
     general: bool = True
 
@@ -199,13 +194,9 @@ class BatchNormFwdInferKernel(
 
     @property
     def default_config(self) -> dict:
-        # Elements one block covers, and its width. Each block pays the whole
-        # per-channel table as a prologue, so the span fixes the block count and the
-        # step count absorbs what the per-thread vector gives up.
+        # Keep the block span fixed to amortize the per-channel table prologue.
         block_span = 2048
         threads = 256
-        # The widest vector the element count divides, with steps keeping the
-        # block span.
         vector = _vector_elements(self.dtype)
         for num_per_thread in (vector >> k for k in range(vector.bit_length())):
             if self.total % num_per_thread == 0:
@@ -221,7 +212,6 @@ class BatchNormFwdInferKernel(
     def autotune_configs(self) -> list[dict]:
         configs = []
         vector = _vector_elements(self.dtype)
-        # Block widths, and how many per-thread vectors one block walks.
         for threads in (128, 256, 512, 1024):
             for num_per_thread in (vector >> k for k in range(vector.bit_length())):
                 if self.total % num_per_thread:

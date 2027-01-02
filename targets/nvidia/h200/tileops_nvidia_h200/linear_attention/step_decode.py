@@ -1,5 +1,4 @@
-"""What the single-step GLA and DeltaNet decode kernels share: construction from the call
-record, the launch over ``(q, k, v, gate, state)`` and the tuning sweep."""
+"""Shared construction, launches and tuning for single-step GLA and DeltaNet decode."""
 
 import warnings
 

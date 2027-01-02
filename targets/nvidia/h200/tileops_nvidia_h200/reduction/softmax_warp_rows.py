@@ -1,9 +1,6 @@
-"""Softmax / log-softmax of rows of up to 2 KB, one or several rows a warp.
+"""Softmax / log-softmax of rows up to 2 KB using warp shuffles.
 
-A row is split across a group of adjacent lanes of one warp, each lane holding a few
-16-byte vectors of it in registers. The group's lanes exchange
-the row's maximum and sum by shuffles, so a row needs no shared memory and no block
-barrier.
+No shared memory or block barriers are needed.
 """
 
 import operator

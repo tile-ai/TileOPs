@@ -226,7 +226,6 @@ def _gla_decode_fp32_tl(
 
                 T.fill(sq_frag, 0.0)
 
-                # S @ q_gated where q_gated = q * exp(gk)
                 for kk in T.Serial(dim_k):
                     gk_val = gk_shared[kk]
                     alpha_i = T.exp2(gk_val * LOG2E)
@@ -238,11 +237,9 @@ def _gla_decode_fp32_tl(
                 for kk in T.Serial(dim_k):
                     qk_dot[0] += q_shared[kk] * k_shared[kk]
 
-                # o = scale * (S @ q_gated) + scale * (q . k) * v
                 for j in T.Parallel(dim_v):
                     o[bid, hid, j] = scale * sq_frag[j] + scale * qk_dot[0] * v_shared[j]
 
-                # new_state[dk, dv] = exp(gk[dk]) * state[dk, dv] + k[dk] * v[dv]
                 # No intermediate variables inside T.Parallel: TileLang fails to bind them.
                 for kt in T.Pipelined(dim_k // k_tile, num_stages=num_stages):
                     T.copy(state[bid, hid, kt * k_tile, 0], h_tile, disable_tma=without_tma)

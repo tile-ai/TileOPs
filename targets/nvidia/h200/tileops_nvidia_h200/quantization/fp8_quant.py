@@ -40,7 +40,6 @@ def _load_groups(block_m: int, group_size: int, predicated: bool):
                     first + i < rows, input_tensor[first + i, col + j], T.cast(0, input_local.dtype)
                 )
         else:
-            # The last block re-reads its last row; the stores drop those rows.
             for i, j in T.Parallel(block_m, group_size):
                 input_local[i, j] = input_tensor[T.min(first + i, rows - 1), col + j]
 
@@ -82,8 +81,7 @@ def fp8_group_scales(block_m: int, eps: float, ue8m0: bool, amax_dtype: str):
         for i in T.Parallel(block_m):
             amax = T.max(T.cast(amax_local[i], "float32"), eps)
             if ue8m0:
-                # A product below 2 ** -126 takes 2 ** -126, as act_quant gives a subnormal
-                # one; the floor also covers a zero product, which eps=0 admits.
+                # Floor subnormal and zero products at 2 ** -126; eps=0 permits zero.
                 biased = ue8m0_scale_exponent(amax)
                 scale_local[i] = exponent_scale(biased)
                 recip_local[i] = exponent_scale(T.uint32(254) - biased)
@@ -212,9 +210,8 @@ def _fp8_fake_quant_kernel(
                 load_groups(input_tensor, first, rows, col, input_local)
                 group_scales(input_local, scale_local, recip_local)
                 ue8m0_codes(input_local, recip_local, code_local)
-                # A code times its power-of-two scale is exact in float32; the cast to the
-                # input dtype rounds as the reference's copy does, which is exact for
-                # bfloat16 and float32 and for float16 above its subnormals.
+                # Code times power-of-two scale is exact in float32. Casting is exact for
+                # bfloat16 and float32, and for float16 above its subnormals.
                 for i, j in T.Parallel(block_m, group_size):
                     output_local[i, j] = T.cast(
                         T.cast(code_local[i, j], "float32") * scale_local[i], in_dtype

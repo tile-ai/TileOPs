@@ -1,9 +1,4 @@
-"""Hadamard transforms of any served row length, staged through shared or global memory.
-
-``HadamardSharedRowsKernel`` holds whole rows in shared memory as float32 and runs the
-transform there in passes of a few bits; ``HadamardMultiPassKernel`` takes a row too long for
-shared memory through a float32 copy in global memory, one pass a few bits wide.
-"""
+"""Hadamard transforms of any served row length, staged through shared or global memory."""
 
 import functools
 import math
@@ -264,7 +259,6 @@ def _hadamard_base_pass_kernel(n: int, base: int, out_dtype: str, scale: float):
         m = n // base
         temps, outputs = base_program(base)
         total = T.dynamic("total", "int64")
-        # 256 threads, one segment position of one row each.
         threads = 256
 
         @T.prim_func
@@ -291,10 +285,8 @@ def _hadamard_base_pass_kernel(n: int, base: int, out_dtype: str, scale: float):
 class HadamardMultiPassKernel(HadamardKernel):
     """Any served row: shared-memory chunks first, then float32 passes over global memory.
 
-    The first pass transforms contiguous chunks of up to 8192 elements of each segment into a
-    float32 copy; each later pass takes four more bits of the segment index, and the base
-    product, where there is one, comes last. Each call allocates one float32 buffer the size
-    of the input, which every pass but the last writes in place.
+    Each call allocates one float32 buffer the size of the input, which every pass but the last
+    writes in place.
     """
 
     general = True
@@ -355,8 +347,6 @@ class HadamardMultiPassKernel(HadamardKernel):
         base = CompiledProgram(self._base()) if self._base is not None else None
 
         def run(flat: torch.Tensor) -> torch.Tensor:
-            # One float32 copy of the input lives through every pass; the passes before the
-            # last write it in place.
             y = chunk(flat)
             for program, in_place in passes:
                 if in_place:

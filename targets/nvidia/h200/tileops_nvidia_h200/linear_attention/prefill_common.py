@@ -7,13 +7,11 @@ import torch
 
 from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 
-# What the comparator's L2 normalization adds under the square root before taking the
-# reciprocal, from `fla.modules.l2norm.l2norm_fwd`. Every GDN, DeltaNet and KDA program that
-# normalizes rows must add the same thing.
+# Added under the square root in every GDN, DeltaNet and KDA row normalization, as
+# `fla.modules.l2norm.l2norm_fwd` adds it.
 L2NORM_EPS: float = 1e-6
 
-# The edge of the blocks the chunk inverse works in; the solve that stages them and the
-# macro that inverts them must agree on it.
+# The staging solve and inverse macro must use the same block edge.
 INVERSE_BLOCK: int = 16
 
 # Grids of fewer chunk heads (the bound on a call's chunks times its value heads) take the
@@ -111,10 +109,9 @@ def step_size(raw, beta_sigmoid: bool, allow_neg_eigval: bool):
 
 
 def softplus(x):
-    """``log(1 + exp(x))`` of a float32 expression, *x* itself above 20 as torch takes it.
+    """Float32 ``log(1 + exp(x))``, using *x* above 20.
 
-    Above 20 ``softplus(x)`` is ``x`` to within float32, which is also what keeps ``exp(x)``
-    from overflowing.
+    Above 20 the result equals *x* within float32 precision; using *x* avoids overflow.
     """
     return T.if_then_else(x > 20.0, x, T.log1p(T.exp(x)))
 

@@ -1,5 +1,4 @@
-"""The manifold hyper-connection post mix: the block output and the residual streams mixed into
-``n`` new streams, in registers."""
+"""Mix the block output and residual streams into ``n`` new streams in registers."""
 
 import math
 
@@ -143,16 +142,7 @@ def post_program(n: int, c: int, mix_dtype: str, cfg: dict, regime: str):
 
 
 class HyperConnectionPostKernel(Kernel, HyperConnectionPostFwdInterface):
-    """mHC post mix in registers; one program per regime serves any token count.
-
-    A thread holds runs of one 16-byte column vector across all ``n`` residual streams and
-    the block output, and writes the ``n`` mixed streams of those columns; a CTA covers
-    ``lanes`` runs side by side of one token, ``runs`` times over. A large call gives a
-    thread several runs, a small one a single run over more CTAs.
-
-    Args:
-        call: The mix; ``HyperConnectionPostCall`` states its fields.
-    """
+    """Compute the mHC post mix; one program per size regime serves any token count."""
 
     supported_archs: list[int] = [80, 89, 90]
 

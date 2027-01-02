@@ -33,8 +33,7 @@ def _flashattn_bwd_preprocess_kernel(
     sm_scale = dim**-0.5 if sm_scale is None else sm_scale
     # Sequence rows one CTA covers.
     blk = 64
-    # TileLang finds no fragment layout for a row sum over a width that is not a power of
-    # two, head dim 96 for one, so the rows are summed over power-of-two column tiles.
+    # TileLang row-sum fragments require power-of-two widths.
     cols = math.gcd(dim, 64)
 
     @T.macro
@@ -378,10 +377,8 @@ def _gqa_bwd_kernel(
                             dq_shared,
                             use_tma=True,
                         )
-                        # The pipeline hands a stage back after its buffer's last access, and
-                        # a WGMMA issue is not a completed read: touching q_shared and
-                        # do_shared after the wait above holds both stages until dK and dV
-                        # are done.
+                        # The pipeline releases stages after their last access, not WGMMA
+                        # completion. These post-wait reads hold Q/dO until dK/dV finish.
                         stage_hold[0] = q_shared[0, 0] + do_shared[0, 0]
                     else:
                         T.clear(dq_frag)

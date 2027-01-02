@@ -992,7 +992,6 @@ def _gemm_w4a8_decode_kernel(
                                 pch1,
                                 stores,
                             )
-                        # Each warpgroup parks its head and tail partial sums in its own two slots.
                         if parked0 == 1:
                             dst = flat_view(
                                 slots,

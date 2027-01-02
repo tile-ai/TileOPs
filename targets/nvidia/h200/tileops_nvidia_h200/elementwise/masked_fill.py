@@ -96,8 +96,7 @@ class MaskedFillFwdKernel(MultiInputElementwiseKernel, MaskedFillFwdInterface):
 
 @target_cache(maxsize=32)
 def _make_masked_fill_tensor_value_kernel(N, dtype):
-    """Build masked_fill kernel with a 0-dim Tensor fill value, passed as a length-one buffer
-    and read once before the element loop."""
+    """Build masked_fill with a 0-dim tensor value passed as a length-one buffer."""
 
     @tilelang.jit(out_idx=[3])
     def kernel(threads, num_per_thread):
@@ -129,8 +128,7 @@ def _make_masked_fill_tensor_value_kernel(N, dtype):
 class MaskedFillTensorValueFwdKernel(
     MultiInputElementwiseKernel, MaskedFillTensorValueFwdInterface
 ):
-    """MaskedFill: out = mask ? value : x with a 0-dim Tensor value; a bool input computes in
-    uint8 storage."""
+    """MaskedFill with a 0-dim tensor value; bool inputs compute in uint8 storage."""
 
     SUPPORTED_DTYPES = _MASKED_FILL_DTYPES
     INPUTS = (("x", "tile"), ("mask", "mask"), ("value", "value"))

@@ -214,11 +214,8 @@ def _identity(call, *dropped: str) -> tuple:
 class _FlatKernel(_StrategyKernel):
     """A strategy kernel whose flat programs take the element count at launch.
 
-    The untuned config names the strategy alone, and a launch of ``n`` elements runs
-    ``_launch_config(n)``; a tuned config serves only the counts whose default launch equals
-    that of ``_tune_count``, the count tuning timed. A program
-    is keyed by what it takes from the count (``m_facts``). ``self.kernel`` builds a program
-    from the launch config and, where ``counted``, the offset type ``index`` and ``whole``.
+    Untuned launches use ``_launch_config(n)``. Tuned configs apply only to counts with
+    matching defaults; ``m_facts`` supplies the program key.
     """
 
     # Whether the programs take the count at launch; a program of fixed shapes does not.
@@ -345,8 +342,7 @@ class UnaryKernel(_FlatKernel):
 
     @staticmethod
     def fits_l2_budget(n_total: int, bytes_per_element: int, l2_bytes: int) -> bool:
-        """Whether *n_total* elements of *bytes_per_element* fit three quarters of L2; the
-        other quarter is left to other cache traffic."""
+        """Whether elements fit 75% of L2, reserving 25% for other cache traffic."""
         return 4 * n_total * bytes_per_element <= 3 * l2_bytes
 
     def _launch_config(self, n: int) -> dict:
@@ -395,8 +391,7 @@ class BinaryKernel(_FlatKernel):
 
     @staticmethod
     def operand_shapes(call: BroadcastCall) -> tuple:
-        """The operand shapes a kernel for *call* is built for: none where they are one shape
-        but for leading ones, so that neither broadcasts."""
+        """Return operand shapes, or ``(None, None)`` when they differ only by leading ones."""
         a, b = call.a_shape, call.b_shape
         longer, shorter = (a, b) if len(a) >= len(b) else (b, a)
         lead = len(longer) - len(shorter)

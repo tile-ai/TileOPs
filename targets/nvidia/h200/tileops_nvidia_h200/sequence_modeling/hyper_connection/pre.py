@@ -1,13 +1,8 @@
-"""The manifold hyper-connection pre step.
+"""Compute the manifold hyper-connection pre step.
 
-The projection launch multiplies the flattened streams by ``fn`` on the tensor cores and
-sums their squares, split over the reduction axis when the tokens are too few to fill the
-device. ``fn`` takes part as three bfloat16 terms whose sum is its float32 value, so every
-product is exact, and each 64-channel step's products are added to float32 accumulators. A
-warpgroup of the projection splits each step's slice of ``fn`` as it arrives. The mix launch
-reduces the splits and, one block per token, computes the mixes, runs Sinkhorn in one warp
-and writes the weighted stream sum. A call of a few tokens runs one launch instead: its
-blocks multiply by ``fn`` in float32 on CUDA cores, and the last to finish mixes.
+Tensor-core projections split ``fn`` into three bfloat16 terms summing to its float32
+value. Products are exact and accumulate in float32 in 64-channel steps.
+Small token counts use float32 CUDA-core projections in one launch.
 """
 
 import math
@@ -877,16 +872,13 @@ def _pre_decode_kernel(
     hc_post_mult_value: float,
     sinkhorn_repeat: int,
 ):
-    """The pre step of a few tokens in one launch.
+    """Compute the pre step for a few tokens in one launch.
 
-    Each block multiplies ``_DECODE_SPAN`` channels of the tokens by ``fn``, a span the host
-    sizes ``partial`` by too, and sums their squares on CUDA cores, a warp an eighth of
-    ``fn``'s rows, and writes its sums to ``partial``. The last block to count itself in
-    ``counter`` sums the partials in block order, each thread one of ``parts`` equal shares of
-    a sum, polling each slot until it is written and emptying it after. Its first warp a token
-    computes the post and comb mixes and runs Sinkhorn; its upper half loads the streams as it
-    arrives and writes the weighted sum, 16 bytes a store. ``partial`` holds float32 bits and
-    must hold ``_EMPTY_SLOT`` and ``counter`` zero, as each launch leaves them.
+    Each block projects ``_DECODE_SPAN`` channels on CUDA cores; the host sizes ``partial``
+    by the same span. The last block sums partials in block order and computes mixes.
+    Writer loads overlap partial summation and stores are 16 bytes.
+    ``partial`` holds float32 bits initialized to ``_EMPTY_SLOT``; ``counter`` starts at zero.
+    Each launch restores both.
     """
     mix_rows = n * n + 2 * n
     k_total = n * c
@@ -1060,22 +1052,14 @@ def _post_pre_decode_kernel(
     norm_eps: float,
     pdl: bool = False,
 ):
-    """A seam of a few tokens in one launch: the post mix, the pre step on the new streams and
-    the next block's input RMSNorm.
+    """Compute the post mix, next pre step, and input RMSNorm in one small-token launch.
 
-    Block ``b`` owns ``_DECODE_SPAN`` channels of one new stream. Each warp mixes the lane's
-    channels of the block output and the old streams into that stream as
-    ``HyperConnectionPostFwdOp`` does, rounds them to bfloat16, multiplies them by its rows of
-    ``fn`` as ``_pre_decode_kernel`` does, and the first warp stores them to ``residual_out``
-    before the block counts itself in with a release. The last block to count itself in reads
-    the new streams back after its acquire and sums the partials as ``_pre_decode_kernel``
-    does. Its first warp a token writes the post and comb mixes; its upper half stands for the
-    threads of ``RMSNormFwdOp``'s held-row program on a row of ``c``, each thread holding the
-    vectors of one or more of them, and writes the weighted stream sum normalized in that
-    program's order. ``partial`` holds float32 bits and must hold ``_EMPTY_SLOT`` and
-    ``counter`` zero, as each launch leaves them. Under *pdl* every thread loads its rows of
-    ``fn``, a weight, lets the next kernel launch, and waits for the previous one before it
-    reads anything else.
+    Each block owns ``_DECODE_SPAN`` channels of one new stream, rounded to bfloat16.
+    A release publishes ``residual_out`` before the last block acquires and reads it.
+    The weighted stream sum follows ``RMSNormFwdOp``'s held-row order.
+    ``partial`` holds float32 bits initialized to ``_EMPTY_SLOT``; ``counter`` starts at zero.
+    Each launch restores both. With *pdl*, threads load ``fn``, trigger the next launch,
+    and wait for the previous launch before any other reads.
     """
     mix_rows = n * n + 2 * n
     k_total = n * c
@@ -1352,8 +1336,7 @@ def _post_pre_decode_kernel(
 
 
 def _mix_refusal(call, min_stages: int) -> str | None:
-    """Why the projection and mix programs cannot serve ``call``, which states ``n``,
-    ``sinkhorn_repeat`` and ``smem_budget``, or ``None``."""
+    """Return why the projection and mix cannot serve ``call``, or ``None``."""
     if call.n != 4:
         return f"serves four streams, got {call.n}"
     if call.sinkhorn_repeat < 1:
@@ -1392,18 +1375,15 @@ def projection_launch(
 
 
 class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
-    """The manifold hyper-connection pre step on SM90 tensor cores, for four streams.
+    """Compute the manifold hyper-connection pre step for four streams on SM90.
 
     The projection's products are exact and each 64-channel step's add into float32, so the
     mixes are as accurate as a float32 matrix product; a call of at most ``_DECODE_TOKENS``
-    tokens multiplies in float32 on CUDA cores. Past that the token count is a runtime extent:
-    a launch picks the tile and the reduction splits from it, so a new token count builds
-    programs only where it picks a new pair. Launches of one kernel run in stream order: the
-    short calls share its partials and counter.
+    tokens multiplies in float32 on CUDA cores.
 
-    Args:
-        call: The pre step. Its ``sm_count`` sizes the reduction splits and its
-            ``smem_budget`` bounds the projection's ring.
+    Above ``_DECODE_TOKENS``, token count is dynamic; new tile/split pairs build programs.
+    Launches must run in stream order because short calls share partials and a counter.
+    ``call.sm_count`` sizes reduction splits; ``call.smem_budget`` bounds the projection ring.
     """
 
     supported_archs: list[int] = [90]
@@ -1522,21 +1502,14 @@ class HyperConnectionPreKernel(Kernel, HyperConnectionPreFwdInterface):
 
 
 class HyperConnectionPostPreKernel(Kernel, HyperConnectionPostPreFwdInterface):
-    """A seam between two blocks on SM90 tensor cores, for four streams.
+    """Compute the post/pre seam and input RMSNorm for four streams on SM90.
 
-    A call of at most ``_DECODE_TOKENS`` tokens runs one launch, ``_post_pre_decode_kernel``,
-    whose outputs equal those of ``HyperConnectionPostFwdOp``, ``HyperConnectionPreFwdOp`` and
-    ``RMSNormFwdOp`` in turn bitwise. A longer call runs the post-mix program, then
-    ``HyperConnectionPreKernel``'s projection on the new streams and a mix launch that also
-    normalizes the stream sum: the new streams and the mixes equal the three ops' bitwise, and
-    the normalized input sums its squares in an order of its own. Launches of one kernel run
-    in stream order: the short calls share its partials and counter. Under ``call.pdl`` the one
-    launch is a programmatic dependent launch that reads ``fn`` before it waits; a longer call
-    runs without it.
-
-    Args:
-        call: The seam. Its ``sm_count`` sizes the reduction splits and its ``smem_budget``
-            bounds the projection's ring.
+    Up to ``_DECODE_TOKENS``, outputs match ``HyperConnectionPostFwdOp``,
+    ``HyperConnectionPreFwdOp``, and ``RMSNormFwdOp`` bitwise. Longer calls retain bitwise
+    stream and mix results but sum normalization squares in a different order.
+    Launches must run in stream order because short calls share partials and a counter.
+    ``call.pdl`` applies only to short calls, which read ``fn`` before waiting.
+    ``call.sm_count`` sizes reduction splits; ``call.smem_budget`` bounds the projection ring.
     """
 
     supported_archs: list[int] = [90]

@@ -336,8 +336,7 @@ def _dsa_decode_kernel(
                         for v in T.vectorized(8):
                             k_tail[row, col + v] = kv[b_i, indices_local[0], g_i, dim + col + v]
                 else:
-                    # Zero, not stale: the row's softmax weight is zero, and zero times a NaN
-                    # an earlier tile left in shared memory is NaN.
+                    # Zero dead rows: their zero weights would propagate stale NaNs.
                     for u in T.serial(dim // 128):
                         for v in T.vectorized(8):
                             kv_l[row, 64 * u + col + v] = 0
@@ -622,9 +621,7 @@ def _dsa_decode_basic_kernel(
                 kv_group,
                 threads=threads,
             ) as (bx, by, bz):
-                # Q/KV are split at [.., :dim] / [.., dim:] so the PV gemm can
-                # consume kv_shared directly: V is the first `dim` columns of
-                # the fused KV cache (v = kv[..., :dim]).
+                # Split Q/KV at dim so PV reads V = kv[..., :dim] directly from kv_shared.
                 q_shared = T.alloc_shared([h_per_block, dim], dtype)
                 q_tail_shared = T.alloc_shared([h_per_block, tail_cols], dtype)
                 kv_shared = T.alloc_shared([block_i, dim], dtype)
@@ -660,9 +657,7 @@ def _dsa_decode_basic_kernel(
                 T.fill(acc_o, 0)
 
                 for i_i in T.Pipelined(n_i, num_stages=num_stages):
-                    # Gather the selected KV rows; zero the rest, so that the
-                    # zero weight the mask below gives them cannot meet a NaN
-                    # an earlier tile left in shared memory.
+                    # Zero masked KV rows so their zero weights cannot propagate stale NaNs.
                     for r in T.serial(block_i):
                         kv_idx = indices[b_i, s_i, g_i, i_i * block_i + r]
                         if (kv_idx >= 0) & (kv_idx <= max_kv_i):
@@ -674,8 +669,6 @@ def _dsa_decode_basic_kernel(
                             if tail_dim > 0:
                                 T.clear(kv_tail_shared[r, :])
 
-                    # acc_s starts at 0 for valid rows / -inf for invalid
-                    # ones; the gemms below accumulate onto it.
                     for h_i, bi_i in T.Parallel(h_per_block, block_i):
                         mask_idx = indices[b_i, s_i, g_i, i_i * block_i + bi_i]
                         acc_s[h_i, bi_i] = T.if_then_else(
@@ -701,7 +694,6 @@ def _dsa_decode_basic_kernel(
 
                     softmax_step(acc_s, m_i, m_i_prev, alpha_local, sumexp, sumexp_i, acc_o, dim)
 
-                    # O += P @ V (V is kv[..., :dim]).
                     T.copy(acc_s, s_shared)
                     T.gemm(s_shared, kv_shared, acc_o, policy=T.GemmWarpPolicy.FullCol)
 

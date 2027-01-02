@@ -1,5 +1,4 @@
-"""The dense GEMM whose epilogue applies a gated activation: the persistent template over a
-``b`` that stacks the gate rows over the up rows."""
+"""Dense GEMM with a gated activation epilogue on the persistent template."""
 
 import torch
 

@@ -229,12 +229,9 @@ def gla_varlen_scan_kernel(
 ):
     """Compose one sequence's partition summaries into the state each partition starts from.
 
-    A partition maps its incoming state to ``h * exp(reach) + summary``, and that map is
-    associative, so the sequence's walk over its partitions is all that remains of the chain
-    the local pass broke. It runs on one block per value tile, over as many partitions as the
-    sequence has, which is the chunk count divided by the partition length. The state tile
-    is split both ways, because a call with few sequences and few heads has nothing else to
-    fill the device with.
+    Affine maps ``h * exp(reach) + summary`` compose associatively. One block per value tile
+    scans every partition of the sequence. Tile both state axes to fill the device even
+    with few sequences and heads.
     """
     part_tiling = GroupTiling(num_seqs, CHUNK_TOKENS * partition_chunks)
     num_partitions = part_tiling.tile_upper_bound(total_tokens)

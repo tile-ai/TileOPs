@@ -1,5 +1,4 @@
-"""What the register and the shared-memory Hadamard kernels share: the kernel base, the pass
-configs, the MMA and butterfly macros and the base-order product."""
+"""Shared Hadamard kernel base, pass configs, macros and base-order product."""
 
 import itertools
 from collections.abc import Callable
@@ -27,8 +26,7 @@ PASS_CONFIGS = {
 
 
 class HadamardKernel(Kernel, HadamardTransformFwdInterface):
-    """The architectures, the call's facts and the config-built program every Hadamard kernel
-    shares."""
+    """Shared Hadamard call state and config-built program."""
 
     # mma.m16n8k16 on 16-bit operands.
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -118,7 +116,7 @@ def base_program(base: int) -> tuple:
     Greedy common-pair elimination over the sign table: while some signed pair of operands
     recurs in two or more outputs, it becomes one temporary. Returns ``(temps, outputs)``:
     temps[k] = (u, v, s) means operand ``base + k`` is u + s * v; outputs[c] is a tuple of
-    (operand, sign) to sum. B20 takes 150 adds this way against 380 term by term.
+    (operand, sign) to sum.
     """
     rows = HADAMARD_BASES[base]
     exprs = [{(a, 1 if rows[a][c] == "+" else -1) for a in range(base)} for c in range(base)]

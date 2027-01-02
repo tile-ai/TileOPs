@@ -40,8 +40,7 @@ __all__ = [
 
 
 class _RunningStatsSlots:
-    """The five inputs ``InstanceNormFwdOp`` passes, for a GroupNorm kernel that reads neither
-    running statistic."""
+    """Accept InstanceNormFwdOp's five inputs without reading running statistics."""
 
     def forward(
         self,
@@ -495,7 +494,6 @@ class _InstanceNormTrainKernel(GroupNormNoAffineKernel, InstanceNormTrainFwdInte
     @property
     def autotune_configs(self) -> list[dict]:
         if self._warp_row_vector() is not None:
-            # One warp a sample; the block holds block_m of them.
             return [self.default_config]
         return [
             {"threads": self.block_m * t}

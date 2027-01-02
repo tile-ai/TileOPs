@@ -92,7 +92,6 @@ def fused_prepare_compute_w_u_tl(
                     beta[bid, hid, by * block_C : (by + 1) * block_C], beta_shared, disable_tma=True
                 )
 
-                # KKT = k @ k^T
                 T.clear(gram_frag)
                 T.gemm(k_shared, k_shared, gram_frag, transpose_B=True)
 
@@ -125,11 +124,9 @@ def fused_prepare_compute_w_u_tl(
                     temp_frag, Au[bid, hid, by * block_C : (by + 1) * block_C, :], disable_tma=True
                 )
 
-                # k_beta = k * beta
                 for i_s, i_k in T.Parallel(block_C, dim_k):
                     k_beta_shared[i_s, i_k] = k_shared[i_s, i_k] * beta_shared[i_s]
 
-                # w = A^{-1} @ k_beta
                 T.clear(w_frag)
                 T.gemm(S_shared, k_beta_shared, w_frag)
                 T.copy(w_frag, w[bid, hid, by * block_C : (by + 1) * block_C, :], disable_tma=True)
@@ -148,11 +145,9 @@ def fused_prepare_compute_w_u_tl(
                         disable_tma=True,
                     )
 
-                # v_beta = v * beta
                 for i, j in T.Parallel(block_C, dim_v):
                     v_beta_shared[i, j] = v_shared[i, j] * beta_shared[i]
 
-                # u = A^{-1} @ v_beta
                 T.clear(u_frag)
                 T.gemm(S_shared, v_beta_shared, u_frag)
                 T.copy(u_frag, u[bid, hid, by * block_C : (by + 1) * block_C, :], disable_tma=True)

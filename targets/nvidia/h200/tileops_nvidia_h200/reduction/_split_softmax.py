@@ -1,10 +1,7 @@
-"""Split-row softmax statistics, shared by softmax, log_softmax, and logsumexp.
+"""Split-row softmax statistics shared by softmax, log_softmax and logsumexp.
 
-A handful of long rows cannot fill the device one block per row; the split
-gives every row one block per segment. This module holds the gate, the
-fp32 ``(max, sum)`` statistics pass, the fold, and the kernel bases the two
-families plan their rows with; the pass that writes each op's output stays in
-that op's module.
+Splitting long rows fills an otherwise short grid. This module provides fp32
+``(max, sum)`` partials, their fold and row planning; each op writes its own output.
 """
 
 import functools

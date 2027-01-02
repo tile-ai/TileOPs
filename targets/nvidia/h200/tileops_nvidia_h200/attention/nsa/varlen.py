@@ -144,7 +144,6 @@ def _nsa_fwd_varlen_kernel(
 
                         rescale(acc_o, scores_scale)
 
-                        # V * softmax(Q * K)
                         T.gemm(acc_s_cast, v_shared, acc_o, policy=T.GemmWarpPolicy.FullRow)
 
                 # A token no selected block gives a key outputs zeros.
@@ -410,8 +409,7 @@ def nsa_fwd_varlen_gather_kernel(
             return T.min(block, T.ceildiv(limit, block_size)) * block_size + r % block_size
 
         def visible(block_indices, i_c, i_h, slot, r, end, limit):
-            """Whether that key is selected and visible: its slot is below the token's count,
-            and the key lies in [0, limit)."""
+            """Whether the slot is below the token's count and its key lies in [0, limit)."""
             key = key_of(block_indices, i_c, i_h, slot, r, limit)
             return (slot + r // block_size < end) & (key >= r % block_size) & (key < limit)
 
@@ -573,11 +571,8 @@ def nsa_fwd_varlen_gather_kernel(
                     transpose_B=True,
                     policy=T.GemmWarpPolicy.FullCol,
                 )
-                # The online softmax over unscaled scores: the max is taken first and only
-                # a score's distance below it is scaled (scaled_gap), so equal scores cancel
-                # exactly and no finite score overflows. A key the selection does not reach scores the
-                # lowest finite value, which no reached key's max can fall below, and weighs
-                # exactly zero.
+                # Take maxima before scaled_gap to preserve exact cancellation and avoid overflow.
+                # Unselected keys use the lowest finite score and weigh exactly zero.
                 for i, r in T.Parallel(rows, step_n):
                     seen[i, r] = T.if_then_else(
                         visible(block_indices, i_c, i_h, slot0, r, end, limit), 1, 0
@@ -870,10 +865,8 @@ class NSAFwdVarlenTMAKernel(NSAFwdVarlenKernel):
 class NSAFwdVarlenGatherKernel(Kernel, NSAFwdInterface):
     """NSA forward for any query group, block size and key layout the MMA tiles.
 
-    Each step gathers the next selected keys row by row, so blocks of a few keys fill a
-    tile; a group under 16 is padded to the MMA's 16 rows. With too few (token, KV head)
-    pairs to fill the device, each pair's selection splits across CTAs and a second kernel
-    merges the splits.
+    Each step packs selected blocks into a gathered tile; groups under 16 are padded to
+    the MMA's 16 rows.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -903,12 +896,10 @@ class NSAFwdVarlenGatherKernel(Kernel, NSAFwdInterface):
 
     @staticmethod
     def _placement(call: NSACall, num_stages: int = 2) -> tuple[dict, int] | None:
-        """The config whose steps keep the most gathered key rows in flight per SM, and how
-        many of its CTAs an SM holds; ``None`` where no step fits.
+        """Return the config maximizing gathered rows in flight per SM and its resident CTAs.
 
-        A gather is bound by the latency of row-sized loads from L2, so what counts is the
-        rows in flight across the CTAs an SM holds: two warps per CTA, the step width trading
-        rows per CTA against CTAs per SM; a tie keeps the wider step.
+        Return ``None`` if no step fits. L2 row-load latency limits gathers, so trade step
+        width against resident CTAs, with two warps per CTA. Ties keep the wider step.
         """
         element = torch.finfo(call.dtype).bits // 8
         rows = align_up(call.heads // call.heads_kv, 16)

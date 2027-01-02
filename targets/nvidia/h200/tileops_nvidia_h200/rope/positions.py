@@ -269,13 +269,11 @@ def _rope_positions_kernel(
                     )
 
         def token_position(positions, offsets, token):
-            # The token's position, plus its offset where the call has offsets.
             if offset_dtype:
                 return T.Cast("int64", positions[token]) + T.Cast("int64", offsets[token])
             return positions[token]
 
         def clamped(position):
-            # The table row a position reads: the nearest row where it is outside the table.
             return T.max(0, T.min(position, max_position - 1))
 
         @T.macro
@@ -340,7 +338,6 @@ def _rope_positions_kernel(
         @T.macro
         def rotate_token(positions, offsets, query, key, cos_table, sin_table, query_out, key_out):
             with T.Kernel(grid[0], grid[1], threads=block) as (bx, by):
-                # The block's token and its part of the token, from its grid indices.
                 token = bx if split else bx // parts
                 part = by if split else bx % parts
                 # A staged block's table loads clamp the position in their index, so it holds no
