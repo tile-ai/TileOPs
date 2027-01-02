@@ -345,7 +345,10 @@ def _required_check_loop() -> str:
 
 
 def _evaluate_checks(runs: list[tuple[str, str, str, int]]) -> tuple[str, str]:
-    """Run the workflow's own loop over synthetic check-runs."""
+    """Run the workflow's own selection and loop over synthetic check-runs."""
+    (newest,) = re.findall(
+        r"filter=latest.*?--jq '(.*?)'", _policy_script("ci-prereq", "check"), flags=re.S
+    )
     checks_json = json.dumps(
         {"check_runs": [{"name": n, "status": s, "conclusion": c, "id": i} for n, s, c, i in runs]}
     )
@@ -358,7 +361,7 @@ def _evaluate_checks(runs: list[tuple[str, str, str, int]]) -> tuple[str, str]:
     script = f"""
     set -euo pipefail
     all_runs={json.dumps(checks_json)}
-    latest_checks=$(echo "$all_runs" | jq '.check_runs | group_by(.name) | map(max_by(.id))')
+    latest_checks=$(echo "$all_runs" | jq {shlex.quote(newest)})
     [[ -n "$latest_checks" ]]
     check_ever_succeeded() {{
       local hits
@@ -399,6 +402,11 @@ def test_a_skipped_check_does_not_outrank_an_earlier_success() -> None:
     assert _evaluate_checks([("pre-commit", "completed", "failure", 20), ok[1], third]) == (
         "false",
         "pre-commit",
+    )
+    # Of two runs on one SHA, the cancelled one says nothing.
+    assert _evaluate_checks([*ok, third, ("pre-commit", "completed", "cancelled", 20)]) == (
+        "false",
+        "",
     )
     # A newer failure is the current state of a required check; an older success on
     # the same SHA must not talk the gate into spending GPU time.
