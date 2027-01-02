@@ -3,10 +3,10 @@
 An SGLang 1.0.1 plugin that runs TileOPs models' forward steps. SGLang keeps tokenization, weight
 loading, scheduling, sampling and streaming.
 
-| Architecture                      | Checkpoint             | KV cache and states     |
-| --------------------------------- | ---------------------- | ----------------------- |
-| `Qwen3_5ForConditionalGeneration` | Qwen3.8-27B, text only | SGLang's pools          |
-| `DeepseekV4ForCausalLM`           | DeepSeek-V4-Flash      | The model's, in TileOPs |
+| Checkpoint             | Adapter                                                                         |
+| ---------------------- | ------------------------------------------------------------------------------- |
+| Qwen3.8-27B, text only | [`models/qwen3_8.py`](src/tileops_sglang/models/qwen3_8.py)                     |
+| DeepSeek-V4-Flash      | [`models/deepseek_v4_flash.py`](src/tileops_sglang/models/deepseek_v4_flash.py) |
 
 ## Install
 
@@ -24,13 +24,7 @@ server stops at startup.
 
 ## Serve
 
-To serve SGLang's own model instead, set `SGLANG_PLUGINS=none`.
-
-New request shapes compile kernels, which can take minutes. In a container, keep the
-[kernel cache](../../docs/stability.md#caching-and-logging) on a volume, so that a restart does not
-compile them again.
-
-### Qwen3.8-27B
+For Qwen3.8-27B:
 
 ```bash
 sglang serve \
@@ -43,35 +37,18 @@ sglang serve \
   --max-running-requests 1
 ```
 
-The model runs text only, one request at a time.
+The adapter of another model gives its command. To serve SGLang's own model instead, set
+`SGLANG_PLUGINS=none`.
 
-### DeepSeek-V4-Flash
-
-```bash
-sglang serve \
-  --model-path <DeepSeek-V4-Flash> \
-  --json-model-override-args '{"num_hidden_layers": 10}' \
-  --disable-radix-cache \
-  --disable-decode-cuda-graph \
-  --disable-prefill-cuda-graph \
-  --disable-flashinfer-autotune \
-  --max-running-requests 32 \
-  --context-length 8192 \
-  --chunked-prefill-size 1024 \
-  --max-total-tokens 262144 \
-  --swa-full-tokens-ratio 0.25 \
-  --watchdog-timeout 3600
-```
-
-The whole model does not fit one H200, so this runs its first 10 layers, whose text means nothing.
-The model's own cache holds the requests: its size is the running requests times the context length,
-which `--max-total-tokens` must match.
+New request shapes compile kernels, which can take minutes. In a container, keep the
+[kernel cache](../../docs/stability.md#caching-and-logging) on a volume, so that a restart does not
+compile them again.
 
 ## Limits
 
 The models compute causal attention over token ids, on one GPU, and their weights stay fixed while
 the server runs. A setting known to need more of a model stops the server at startup, and such a
-request gets an error; both are named. Settings other than those under [Serve](#serve) are untested.
+request gets an error; both are named. Settings outside a model's launch command are untested.
 
 ## Test
 

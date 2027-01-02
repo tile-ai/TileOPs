@@ -1,4 +1,23 @@
-"""TileOPs' DeepSeek-V4-Flash (``DeepseekV4ForCausalLM``) for SGLang."""
+r"""TileOPs' DeepSeek-V4-Flash (``DeepseekV4ForCausalLM``) for SGLang.
+
+The whole model does not fit one H200; this serves its first 10 layers, whose text means nothing::
+
+    sglang serve \
+      --model-path <DeepSeek-V4-Flash> \
+      --json-model-override-args '{"num_hidden_layers": 10}' \
+      --disable-radix-cache \
+      --disable-decode-cuda-graph \
+      --disable-prefill-cuda-graph \
+      --disable-flashinfer-autotune \
+      --max-running-requests 32 \
+      --context-length 8192 \
+      --chunked-prefill-size 1024 \
+      --max-total-tokens 262144 \
+      --swa-full-tokens-ratio 0.25 \
+      --watchdog-timeout 3600
+
+``--max-total-tokens`` is the running requests times the context length.
+"""
 
 from __future__ import annotations
 
