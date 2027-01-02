@@ -9,16 +9,16 @@ kernel by itself. The difference between them is the forward the autograd one re
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLAGGEMS_TAG,
     TORCH_COMPILE_TAG,
     backward_of,
     compiled_reference,
     flaggems_op,
-    private_inputs,
 )
 from tileops.norm import BatchNormBwdOp, BatchNormFwdOp
+from tileops.validation import api as bench
+from tileops.validation.api import private_inputs
 
 
 def _flaggems_bn_fwd(training: bool, momentum: float, eps: float):

@@ -85,7 +85,7 @@ BMMFP8FwdOp:
 BMMW8A16FwdOp:
   family: gemm
   status: implemented
-  ref_api: workloads.gemm.bmm_w8a16_reference
+  ref_api: tileops.validation.workloads.gemm.bmm_w8a16_reference
 
   signature:
     forall: {B: Dim, M: Dim, N: Dim, K: Dim}

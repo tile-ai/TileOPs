@@ -1,5 +1,5 @@
 """GatedPoolCompressFwdOp against the torch reference in
-``workloads/attention/gated_pool_compress.py``."""
+``src/tileops/validation/workloads/attention/gated_pool_compress.py``."""
 
 import pytest
 import torch
@@ -7,12 +7,12 @@ import torch
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
 from tileops.attention import GatedPoolCompressFwdOp
-from workloads.attention.gated_pool_compress import (
+from tileops.validation.workloads.attention.gated_pool_compress import (
     GatedPoolCompressFwdCall,
     GatedPoolCompressStridedCall,
 )
-from workloads.device import run_device
-from workloads.workload_base import manifest_call, with_written_inputs
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.workload_base import manifest_call, with_written_inputs
 
 
 def _workload(dtype, *, dim, ratio, overlap, seq_lens, positions, slots=8):

@@ -21,16 +21,8 @@ from tests.models.conftest import (
     delay_side_streams,
     verified,
 )
-from tileops.models.glm5_next import (
-    Glm5NextConfig,
-    Glm5NextForCausalLM,
-    Glm5NextForConditionalGeneration,
-    Glm5NextMultimodalConfig,
-)
-from tileops.models.glm5_next.layers import Indexer, KimiDeltaAttention, Step
-from workloads.device import run_device
-from workloads.models.checkpoint import read_tensors, write_checkpoint
-from workloads.models.glm5_next import (
+from tests.models.references.checkpoint import read_tensors, write_checkpoint
+from tests.models.references.glm5_next import (
     GLM5_3_FLASH_CONFIG,
     GLM5_3_FLASH_VISION_CONFIG,
     ReferenceDraft,
@@ -43,7 +35,15 @@ from workloads.models.glm5_next import (
     torch_paths,
     vision_reference_model,
 )
-from workloads.models.rounding import check_argmax_within_rounding, check_within_rounding
+from tests.models.references.rounding import check_argmax_within_rounding, check_within_rounding
+from tileops.models.glm5_next import (
+    Glm5NextConfig,
+    Glm5NextForCausalLM,
+    Glm5NextForConditionalGeneration,
+    Glm5NextMultimodalConfig,
+)
+from tileops.models.glm5_next.layers import Indexer, KimiDeltaAttention, Step
+from tileops.validation.workloads.device import run_device
 
 pytestmark = pytest.mark.nightly
 

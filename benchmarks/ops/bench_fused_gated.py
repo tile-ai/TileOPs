@@ -10,7 +10,6 @@ which clamps and scales rows as the op does.
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLASHINFER_TAG,
     TILEKERNELS_TAG,
@@ -25,6 +24,7 @@ from tileops.elementwise import (
     GELUAndMulFwdOp,
     SiLUAndMulFwdOp,
 )
+from tileops.validation import api as bench
 
 
 def _vllm_silu_and_mul_with_clamp(x: torch.Tensor, limit: float):

@@ -7,14 +7,14 @@ from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import FixtureBase, check
 from tileops.backend import BUILTIN
 from tileops.convolution import Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp
-from workloads.convolution import (
+from tileops.validation.workloads.convolution import (
     Conv1dWorkload,
     Conv2dWorkload,
     Conv3dWorkload,
     convolution_verification,
 )
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
 
 for _op_cls in (Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp):
     register_compile_contract(_op_cls)

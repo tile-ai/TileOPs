@@ -4,7 +4,6 @@ manifest call, against FLA and torch.
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLA_TAG,
     TORCH_COMPILE_TAG,
@@ -19,6 +18,7 @@ from tileops.linear_attention import (
     DeltaNetFwdOp,
     DeltaNetRecurrentFwdOp,
 )
+from tileops.validation import api as bench
 
 
 # Chunkwise: FLA's chunk_delta_rule is required. TileOPs uses BHSD (q/k [B, H, S, DK], v [B, H, S, DV],

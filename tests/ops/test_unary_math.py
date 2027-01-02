@@ -27,8 +27,8 @@ from tileops._ops.elementwise import (
     SqrtFwdOp,
     TruncFwdOp,
 )
-from workloads.device import run_device
-from workloads.elementwise import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import (
     ElementwiseWorkload,
     ErfRoundingWorkload,
     Exhaustive16BitWorkload,
@@ -36,7 +36,7 @@ from workloads.elementwise import (
     Float32SpecialValuesWorkload,
     UnaryActivationCase,
 )
-from workloads.numerics import compare_outputs
+from tileops.validation.workloads.numerics import compare_outputs
 
 
 class MathFixture(FixtureBase):

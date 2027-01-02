@@ -4,9 +4,9 @@ import torch
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import check
 from tileops.attention import TopKSelectFwdOp
-from workloads.attention.topk_select import TopKSelectWorkload
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
+from tileops.validation.workloads.attention.topk_select import TopKSelectWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
 
 
 @pytest.mark.sm90

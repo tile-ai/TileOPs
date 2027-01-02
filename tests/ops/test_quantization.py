@@ -13,13 +13,13 @@ from tileops.quantization import (
     INT8QuantPerTokenGroupFwdOp,
     SmoothQuantFwdOp,
 )
-from workloads.device import run_device
-from workloads.quantization.int8_dequant import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.quantization.int8_dequant import (
     INT8DequantPerBlockWorkload,
     INT8DequantPerChannelWorkload,
     INT8DequantPerTensorWorkload,
 )
-from workloads.quantization.quantize import (
+from tileops.validation.workloads.quantization.quantize import (
     FP8QuantPerBlockWorkload,
     INT4QuantPerGroupWorkload,
     INT8QuantPerBlockWorkload,

@@ -4,9 +4,9 @@ import torch
 from tests.workload_test_base import check, misaligned
 from tileops.contracts.mamba import SelectiveScanCall
 from tileops.mamba import SelectiveScanFwdOp
-from workloads.device import run_device
-from workloads.mamba import SelectiveScanFwdCall
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.mamba import SelectiveScanFwdCall
+from tileops.validation.workloads.workload_base import manifest_call
 
 _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full

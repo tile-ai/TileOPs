@@ -5,7 +5,7 @@
 "Measured on H200: ..." beside a tuned value states a contract and passes.
 
 Exempt: ``lint: narration allow: <reason>`` on the line. Default scan: ``src/tileops/``, ``targets/``,
-``tests/``, ``benchmarks/``, ``workloads/``, ``integrations/``.
+``tests/``, ``benchmarks/``, ``integrations/``.
 """
 
 import re
@@ -14,7 +14,7 @@ from pathlib import Path
 
 from common import allowed_lines, lint_files, prose_lines, relative
 
-SCANNED = ("src/tileops", "targets", "tests", "benchmarks", "workloads", "integrations")
+SCANNED = ("src/tileops", "targets", "tests", "benchmarks", "integrations")
 
 _NARRATION = re.compile(
     r"\b(?:we|i)\s+(?:have\s+)?(?:tried|measured)\b"

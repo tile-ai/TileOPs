@@ -6,11 +6,11 @@
 
 A workload is defined once. A test and a benchmark each use it, and never each other.
 
-| Layer                         | Holds                                                                                                                                                           |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Workload (`workloads/`)       | `ref_program()`, `verification(*inputs)`, the input construction the manifest rows do not fix, and the workload of each op's manifest call (`workloads/calls/`) |
-| Test (`tests/ops/`)           | `check(workload, op, *inputs)`; no reference and no numerical override                                                                                          |
-| Benchmark (`benchmarks/ops/`) | `bench.Runner(op, case).compare({...})` over `bench.cases(Op)`                                                                                                  |
+| Layer                                          | Holds                                                                                                                                                                                  |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workload (`src/tileops/validation/workloads/`) | `ref_program()`, `verification(*inputs)`, the input construction the manifest rows do not fix, and the workload of each op's manifest call (`src/tileops/validation/workloads/calls/`) |
+| Test (`tests/ops/`)                            | `check(workload, op, *inputs)`; no reference and no numerical override                                                                                                                 |
+| Benchmark (`benchmarks/ops/`)                  | `bench.Runner(op, case).compare({...})` over `bench.cases(Op)`                                                                                                                         |
 
 - A benchmark imports workloads, never tests.
 - The reference lives on the narrowest class that names one operator, even when its base describes only an input shape.
@@ -52,17 +52,17 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 
 **Device:**
 
-- Tensors go on `workloads.device.run_device()`, the device `--tileops-device` names (default `cuda`).
+- Tensors go on `tileops.validation.workloads.device.run_device()`, the device `--tileops-device` names (default `cuda`).
 - A device query or control goes through `torch.accelerator` where it has an equivalent, so the test runs on any accelerator.
 - Device exclusions state a concrete requirement and do not repeat restrictions already implied by architecture or implementation requirements. Accelerator capabilities do not themselves imply CUDA.
-- An availability gate asks `workloads.device.run_device_available()`, not `torch.cuda.is_available()`.
+- An availability gate asks `tileops.validation.workloads.device.run_device_available()`, not `torch.cuda.is_available()`.
 - A test that calls `torch.compile` requests `isolated_dynamo`, which skips where Inductor cannot compile for the run device.
 - Backend-independent contracts are tested on a non-CUDA accelerator. Exclusion checks require evidence of the missing capability; unrelated failures provide none.
 - Backend runs make excluded coverage visible. Infrastructure checks do not replace per-op numerical validation on the backend.
 
 ### Shared correctness contract
 
-- A concrete workload's `verification(*inputs)` returns an `Exact`, `Partial` or `Custom` declaration from `workloads.numerics`. Tests and every benchmark tag share its reference, output coverage, structural checks (shape, dtype, device) and tolerance.
+- A concrete workload's `verification(*inputs)` returns an `Exact`, `Partial` or `Custom` declaration from `tileops.validation.workloads.numerics`. Tests and every benchmark tag share its reference, output coverage, structural checks (shape, dtype, device) and tolerance.
 - `ref_program` computes a float result at float32 or wider, never below the output's precision, and rounds once to the output dtype. It rounds an intermediate only where the op's contract stores or documents it. Integer, boolean and data-movement results are exact at their own dtype.
 - `check()` and `compare()` take no comparator, tolerance or evidence override. Operator semantics change `verification()`; only a protocol change touches the shared verifier.
 - A reference out of memory records no verification. A subject failure propagates.
@@ -133,7 +133,7 @@ No performance exploration, autotune sweep or duplicate code path.
 
 **Target and device:**
 
-- The repository-root `conftest.py` owns `--tileops-target` and `--tileops-device` for tests and benchmarks alike. A benchmark run defaults to `BUILTIN`; a backend measuring itself names its target.
+- The plugin `tileops.validation.plugin` owns `--tileops-target` and `--tileops-device`. The repository-root `conftest.py` loads it for tests and benchmarks alike. A benchmark run defaults to `BUILTIN`; a backend measuring itself names its target.
 - A benchmark runs on CUDA or on the process's accelerator, and times every implementation in a row on that device.
 - Every measurement starts from a consistent cache state. Cache preparation is excluded from the timed work and recorded with the result. Historical comparisons require matching preparation.
 - A row records how it was timed. An event-timed row's `device_busy_ms` equals its `latency_ms`, because events cannot separate execution from gaps.

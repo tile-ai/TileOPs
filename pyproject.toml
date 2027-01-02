@@ -24,6 +24,8 @@ classifiers = [
 
 [project.optional-dependencies]
 models = ["safetensors>=0.8.0,<1"]
+# What `python -m tileops.validation` needs: pytest, and the linear-attention references.
+validation = ["pytest>=8.4", "flash-linear-attention==0.6.0"]
 
 [project.urls]
 Homepage = "https://github.com/tile-ai/TileOPs"
@@ -37,13 +39,10 @@ Issues = "https://github.com/tile-ai/TileOPs/issues"
 dev = [
     "ruff==0.14.13",
     "codespell==2.4.1",
-    # Attention workloads, which tests and benchmarks import;
-    # nothing under src/ does.
-    "einops",
     # Linear-attention correctness references shared with benchmarks.
     "flash-linear-attention==0.6.0",
     # Model checkpoints and references: tileops.models loads safetensors shards, and
-    # workloads/models/ runs the authors' transformers code.
+    # tests/models/references/ runs the authors' transformers code.
     "safetensors==0.8.0",
     "transformers==5.27.1",
     "pre-commit",

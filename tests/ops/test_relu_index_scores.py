@@ -7,11 +7,11 @@ from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import check
 from tileops.attention import ReLUIndexScoresFwdOp
 from tileops.backend import OpNotAvailableError
-from workloads.attention.relu_index_scores import (
+from tileops.validation.workloads.attention.relu_index_scores import (
     ReLUIndexScoresWideOffsetsWorkload,
     ReLUIndexScoresWorkload,
 )
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 
 @pytest.mark.parametrize(

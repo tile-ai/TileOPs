@@ -1,7 +1,7 @@
 # Layer Boundaries
 
 Each layer depends only on the manifest, the op interface,
-[`workloads/`](../../workloads/) and other layers' published outputs, never on
+[`src/tileops/validation/workloads/`](../../src/tileops/validation/workloads/) and other layers' published outputs, never on
 their internals, so each can be replaced without touching the others.
 
 ## Dependencies
@@ -11,8 +11,8 @@ their internals, so each can be replaced without touching the others.
 | Validator (CI)                                              | the manifest and the roofline analysis; for an implemented entry, the op's public interface and its `roofline.func` module |
 | Generated checks, fake, operator schemas, `eval_roofline()` | the signature; `roofline` for `eval_roofline()`                                                                            |
 | Implementation                                              | the signature, through the generated checks that wrap `forward`                                                            |
-| Tests                                                       | workload rows, the reference in `workloads/`, the op interface                                                             |
-| Benchmarks                                                  | workload rows, the reference in `workloads/`, the op interface (including `eval_roofline()` and `roof_key()`)              |
+| Tests                                                       | workload rows, the workload reference, the op interface                                                                    |
+| Benchmarks                                                  | workload rows, the workload reference, the op interface (including `eval_roofline()` and `roof_key()`)                     |
 | Roofline tool                                               | benchmark output and the GPU profile; it never instantiates an op                                                          |
 | Docs site                                                   | the manifest YAML (read without torch), op docstrings, benchmark and roofline output                                       |
 | Models                                                      | the public op interface                                                                                                    |
@@ -22,6 +22,7 @@ their internals, so each can be replaced without touching the others.
 
 - Kernels do not import ops at run time; benchmarks, workloads, models and integrations reach ops only through the public op interface.
 - A kernel package, `targets/<vendor>/<device>/`, imports from the core only `tileops.contracts`, `tileops._kernels`, `tileops._perf`, `tileops.backend`, `tileops.manifest` and `tileops.trace`. The core imports no kernel package: it finds kernels through the registry.
+- `src/tileops/validation/` reaches ops only through the public op interface, and nothing else under `src/tileops/` imports it: running an op needs nothing of it.
 - Code under `src/tileops/` or `targets/` imports no inference engine.
 - Code under `src/tileops/` or `targets/` imports a single-underscore symbol only from a module in its own package directory.
 
@@ -45,7 +46,7 @@ not define a second tolerance or comparator. Tests do not import from
 [`benchmarks/`](../../benchmarks/).
 
 Input construction and the reference computation of an op that has a workload
-named for it belong in [`workloads/`](../../workloads/), not in tests. A
+named for it belong in [`src/tileops/validation/workloads/`](../../src/tileops/validation/workloads/), not in tests. A
 benchmark cannot import from `tests/` ([§Benchmark](#benchmark)), so anything
 left there gets copied and drifts.
 
@@ -74,7 +75,7 @@ package under [`integrations/<engine>/`](../../integrations/), released beside `
 - A served model's layers hold only weights and static configuration; the caller passes the request state, such as the KV cache, and each call's index metadata.
 - Nothing else under `src/`, no reference, no op test and no benchmark depends on a model.
 - A model package imports no other model package, only its own modules and the shared ones, so each model can be released alone. A computation two model packages compose moves into a shared module named by what it computes. Its reference and its tests follow the same rule.
-- A model is tested against its authors' code, which [`workloads/models/`](../../workloads/models/) runs without any TileOPs kernel.
+- A model is tested against its authors' code, which [`tests/models/references/`](../../tests/models/references/) runs without any TileOPs kernel.
 
 → Rules: [testing.md §Model tests](testing.md#model-tests)
 
@@ -94,9 +95,23 @@ those runtime identities, not inferred from source code.
 
 → Rules: [testing.md §Benchmarks](testing.md#benchmarks)
 
+## Validation
+
+[`src/tileops/validation/`](../../src/tileops/validation/) ships with TileOPs, so a kernel
+package in another repository is held to the same references and tolerances. It owns the
+cases of an op, the runner that verifies and times an implementation, and the command
+`python -m tileops.validation`. Tests and benchmarks use it; it imports neither.
+
+A validated case names the packages whose kernels ran it. A case that another package
+served, or whose reference gave no result, is not validated, whatever its output.
+
+Competitors stay in `benchmarks/`: validation compares an op with its reference alone.
+
+→ Guide: [kernel-package.md](../kernel-package.md)
+
 ## Workloads layer
 
-[`workloads/`](../../workloads/) owns input generation, reference computation and
+[`src/tileops/validation/workloads/`](../../src/tileops/validation/workloads/) owns input generation, reference computation and
 numerical verification. A concrete workload combines these through
 `gen_inputs`, `ref_program` and `verification`; related operators may share a
 parameterized workload.

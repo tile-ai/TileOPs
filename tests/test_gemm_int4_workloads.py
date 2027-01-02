@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from tests.workload_test_base import accepts
-from workloads.gemm import (
+from tileops.validation.workloads.gemm import (
     GEMMW4A8Workload,
     gemm_w4a8_reference,
     quantize_weight_int4,
@@ -17,7 +17,7 @@ from workloads.gemm import (
     repack_w4a16_weight,
     unpack_signed_int4,
 )
-from workloads.numerics import Request, compare_outputs, verify
+from tileops.validation.workloads.numerics import Request, compare_outputs, verify
 
 M, N, K, GROUP = 4, 64, 2048, 128
 

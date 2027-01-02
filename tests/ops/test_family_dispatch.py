@@ -33,7 +33,7 @@ from tileops.contracts.linear_attention import (
 )
 from tileops.contracts.norm import FusedQKNormRoPECall
 from tileops.contracts.sampling import SamplingCall
-from workloads.device import run_device_available
+from tileops.validation.workloads.device import run_device_available
 
 pytestmark = [
     pytest.mark.sm90,

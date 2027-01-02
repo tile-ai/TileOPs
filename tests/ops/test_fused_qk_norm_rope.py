@@ -10,12 +10,12 @@ from tests.workload_test_base import check, misaligned
 from tileops.backend import OpNotAvailableError
 from tileops.manifest.primitives import stacked_positions
 from tileops.norm import FusedQKNormRoPEFwdOp
-from workloads.norm import (
+from tileops.validation.workloads.norm import (
     FusedQKNormRoPEWorkload,
     FusedQKNormRoPEZeroCenteredOffsetWorkload,
 )
-from workloads.numerics import compare_outputs
-from workloads.workload_base import with_written_inputs
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import with_written_inputs
 
 
 def _packed(*lengths: int) -> list[int]:

@@ -157,7 +157,7 @@ def test_sparse_topk_positions_draw_visible_positions_and_pad():
 
 
 def test_sampling_chain_ids_allow_more_drafts_than_vocabulary():
-    from workloads.workload_base import manifest_call
+    from tileops.validation.workloads.workload_base import manifest_call
 
     call = manifest_call("ChainSpeculativeSamplingFwdOp", B=4, N=600, V=64)
     rows = call.metadata_values("draft_token_ids")

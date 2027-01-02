@@ -8,10 +8,14 @@ from tests.workload_test_base import check
 from tileops._ops.moe.fused_moe import FusedMoEFwdOp
 from tileops._ops.moe.fused_moe_shared_expert import FusedMoESharedExpertFwdOp
 from tileops._ops.moe.routed_expert import FusedMoEExpertsFwdOp, IndexedExpertMLPFwdOp
-from workloads.device import run_device
-from workloads.moe import MoEExpertsWorkload, moe_verification, ref_routed_experts
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.moe import (
+    MoEExpertsWorkload,
+    moe_verification,
+    ref_routed_experts,
+)
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 def _experts_case(dtype=torch.bfloat16, activation="silu_and_mul", some=(), **dims):

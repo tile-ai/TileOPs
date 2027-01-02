@@ -12,6 +12,18 @@ from tileops._kernels.kernel_base import Kernel
 from tileops.attention import GQADenseBwdOp, GQADenseFwdOp, GQADenseWithLSEFwdOp, GQAVarlenFwdOp
 from tileops.backend import BUILTIN, OpNotAvailableError
 from tileops.contracts.attention import AttentionCall
+from tileops.validation.workloads.attention.gqa.bwd import GQABwdCall, GQABwdWorkload
+from tileops.validation.workloads.attention.gqa.dense import (
+    GQADensePrefillWorkload,
+    GQADenseWithLSECall,
+    dense_gqa_logits,
+    dense_gqa_ref,
+    dense_gqa_verification,
+)
+from tileops.validation.workloads.attention.gqa.varlen import GQAVarlenScaledWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 from tileops_nvidia_h200.attention.gqa.decode import (
     GQADecodeKernel,
     GQADecodeNarrowGroupKernel,
@@ -26,18 +38,6 @@ from tileops_nvidia_h200.attention.gqa.varlen_fp8 import (
     GQAVarlenFP8FwdKernel,
     GQAVarlenFP8WSFwdKernel,
 )
-from workloads.attention.gqa.bwd import GQABwdCall, GQABwdWorkload
-from workloads.attention.gqa.dense import (
-    GQADensePrefillWorkload,
-    GQADenseWithLSECall,
-    dense_gqa_logits,
-    dense_gqa_ref,
-    dense_gqa_verification,
-)
-from workloads.attention.gqa.varlen import GQAVarlenScaledWorkload
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
 
 
 @pytest.mark.in_tree_kernels

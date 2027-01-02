@@ -25,6 +25,9 @@ from tileops._ops.moe.contracts import layout_call_fields
 from tileops.backend import BUILTIN
 from tileops.contracts.moe import MGroupedGEMMMXFP4Call
 from tileops.manifest import load_workloads
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.moe import MoEGroupedGEMMMXFP4Workload
+from tileops.validation.workloads.numerics import compare_outputs
 from tileops_nvidia_h200.moe.grouped_tasks import walk_smem_bytes
 from tileops_nvidia_h200.moe.moe_grouped_gemm_mxfp4 import (
     MoEGroupedGEMMMXFP4Kernel,
@@ -35,9 +38,6 @@ from tileops_nvidia_h200.moe.moe_grouped_gemm_mxfp4 import (
     _uses_tables,
 )
 from tileops_nvidia_h200.moe.moe_grouped_gemm_mxfp4_decode import MoEGroupedGEMMMXFP4DecodeKernel
-from workloads.device import run_device
-from workloads.moe import MoEGroupedGEMMMXFP4Workload
-from workloads.numerics import compare_outputs
 
 _OP = "MoEGroupedGEMMMXFP4FwdOp"
 _E8M0 = {"S": "float8_e8m0fnu"}

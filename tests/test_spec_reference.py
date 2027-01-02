@@ -19,14 +19,14 @@ from tests.roofline_binder import signature_class
 from tileops._ops._signature_codegen import leaves
 from tileops.manifest import entry_plan, instantiate, load_adts, load_manifest
 from tileops.manifest._workload import TensorSpec
-from workloads import mamba, moe, sampling
-from workloads.attention.gated_pool_compress import gated_pool_compress
-from workloads.attention.merge_states import MergeAttentionStatesWorkload
-from workloads.attention.nsa import NSAFwdWorkload
-from workloads.norm import mrope_rows, rms_norm_gated
-from workloads.quantization import int8_dequant
-from workloads.quantization import quantize as quantization
-from workloads.sequence_modeling import hc_head, hc_post, hc_pre, ngram_hash
+from tileops.validation.workloads import mamba, moe, sampling
+from tileops.validation.workloads.attention.gated_pool_compress import gated_pool_compress
+from tileops.validation.workloads.attention.merge_states import MergeAttentionStatesWorkload
+from tileops.validation.workloads.attention.nsa import NSAFwdWorkload
+from tileops.validation.workloads.norm import mrope_rows, rms_norm_gated
+from tileops.validation.workloads.quantization import int8_dequant
+from tileops.validation.workloads.quantization import quantize as quantization
+from tileops.validation.workloads.sequence_modeling import hc_head, hc_post, hc_pre, ngram_hash
 
 pytestmark = pytest.mark.smoke
 

@@ -3,7 +3,6 @@
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     TORCH_COMPILE_TAG,
     VLLM_TAG,
@@ -15,7 +14,8 @@ from tileops.moe import (
     MoEPostPermuteFwdOp,
     MoEPrePermuteWithScalesFwdOp,
 )
-from workloads.moe import gated_activation
+from tileops.validation import api as bench
+from tileops.validation.workloads.moe import gated_activation
 
 
 @pytest.mark.parametrize("case", bench.cases(MoEPrePermuteWithScalesFwdOp))

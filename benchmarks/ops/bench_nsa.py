@@ -7,10 +7,10 @@ passes also write LSE; its cached sequence metadata helpers run warm during timi
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import FLA_TAG, fla_op, optional_baseline
 from tileops.attention import NSACompressedVarlenFwdOp, NSATopKVarlenFwdOp, NSAVarlenFwdOp
-from workloads.attention.nsa import NSACompressedFwdCall, NSAFwdCall, NSATopKCall
+from tileops.validation import api as bench
+from tileops.validation.workloads.attention.nsa import NSACompressedFwdCall, NSAFwdCall, NSATopKCall
 
 
 def _fla_nsa_fwd(workload: NSAFwdCall):

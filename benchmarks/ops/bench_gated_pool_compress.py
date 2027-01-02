@@ -7,9 +7,9 @@ inductor has no single graph of it.
 
 import pytest
 
-from benchmarks import api as bench
-from benchmarks.baselines import private_written
 from tileops.attention import GatedPoolCompressFwdOp
+from tileops.validation import api as bench
+from tileops.validation.api import private_written
 
 
 @pytest.mark.parametrize("case", bench.cases(GatedPoolCompressFwdOp))

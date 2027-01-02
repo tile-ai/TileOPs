@@ -18,18 +18,18 @@ from tileops.sequence_modeling import (
     HyperConnectionPostPreFwdOp,
     HyperConnectionPreFwdOp,
 )
-from tileops_nvidia_h200.sequence_modeling.hyper_connection.pre import (
-    HyperConnectionPostPreKernel,
-    HyperConnectionPreKernel,
-)
-from workloads.device import run_device
-from workloads.sequence_modeling import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.sequence_modeling import (
     HyperConnectionHeadWorkload,
     HyperConnectionPostPreCall,
     HyperConnectionPostWorkload,
     HyperConnectionPreCall,
 )
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.workload_base import manifest_call
+from tileops_nvidia_h200.sequence_modeling.hyper_connection.pre import (
+    HyperConnectionPostPreKernel,
+    HyperConnectionPreKernel,
+)
 
 _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full

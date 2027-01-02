@@ -9,9 +9,9 @@ from typing import Any
 import pytest
 import torch
 
+from tests.models.references.rounding import check_argmax_within_rounding
 from tileops.models._components.side_streams import SideStreams
-from workloads.device import run_device
-from workloads.models.rounding import check_argmax_within_rounding
+from tileops.validation.workloads.device import run_device
 
 
 @pytest.fixture

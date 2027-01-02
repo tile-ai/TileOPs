@@ -25,7 +25,6 @@ take vLLM's ``compute_num_split`` as their split count.
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     TILEKERNELS_TAG,
     TORCH_COMPILE_TAG,
@@ -40,6 +39,7 @@ from tileops.sequence_modeling import (
     HyperConnectionPostPreFwdOp,
     HyperConnectionPreFwdOp,
 )
+from tileops.validation import api as bench
 
 
 def _vllm_mhc_pre(params: dict):

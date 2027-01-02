@@ -56,13 +56,13 @@ repos:
         name: shipped-source reference lint
         entry: python scripts/lint/shipped_refs_lint.py
         language: python
-        files: ^(src/tileops|targets|tests|benchmarks|scripts|workloads|integrations)/
+        files: ^(src/tileops|targets|tests|benchmarks|scripts|integrations)/
         types: [text]
       - id: workload-names-lint
         name: benchmark case name and workload class lint
         entry: python scripts/lint/workload_names_lint.py
         language: python
-        files: ^(benchmarks/ops|workloads)/.*\.py$
+        files: ^(benchmarks/ops|src/tileops/validation/workloads)/.*\.py$
 
       - id: bench-baseline-lint
         name: benchmark baseline lint
@@ -80,25 +80,25 @@ repos:
         name: TileLang idiom lint
         entry: python scripts/lint/tilelang_idioms_lint.py
         language: python
-        files: ^((src/tileops|targets|tests|benchmarks|workloads)/.*\.py|(src/tileops/trace|targets/[^/]+/[^/]+/[^/]+)/csrc/.*\.(h|cuh|hpp))$
+        files: ^((src/tileops|targets|tests|benchmarks)/.*\.py|(src/tileops/trace|targets/[^/]+/[^/]+/[^/]+)/csrc/.*\.(h|cuh|hpp))$
 
       - id: import-boundary-lint
         name: layer and package import boundary lint
         entry: python scripts/lint/import_boundary_lint.py
         language: python
-        files: ^(src/tileops|targets|benchmarks|workloads|scripts|tests|integrations)/.*\.py$
+        files: ^(src/tileops|targets|benchmarks|scripts|tests|integrations)/.*\.py$
 
       - id: device-literal-lint
         name: test and workload device lint
         entry: python scripts/lint/device_literal_lint.py
         language: python
-        files: ^(tests|workloads)/.*\.py$
+        files: ^(tests|src/tileops/validation/workloads)/.*\.py$
 
       - id: device-api-lint
         name: device API lint for the shared op and benchmark path
         entry: python scripts/lint/device_api_lint.py
         language: python
-        files: ^(src/tileops/(backend/.*|_kernels/.*|_ops/_signature_codegen|_ops/compile_boundary|_ops/op_base|_utils/device)|targets/.*|benchmarks/(api|baselines|conftest|report|timing))\.py$
+        files: ^(src/tileops/(backend/.*|_kernels/.*|_ops/_signature_codegen|_ops/compile_boundary|_ops/op_base|_utils/device|validation/(api|plugin|report|timing))|targets/.*|benchmarks/(baselines|conftest))\.py$
 
       - id: baseline-import-lint
         name: benchmark baseline import lint
@@ -122,13 +122,13 @@ repos:
         name: comment and docstring narration lint
         entry: python scripts/lint/comment_narration_lint.py
         language: python
-        files: ^(src/tileops|targets|tests|benchmarks|workloads|integrations)/.*\.py$
+        files: ^(src/tileops|targets|tests|benchmarks|integrations)/.*\.py$
 
       - id: comment-code-ref-lint
         name: comment and docstring code-location lint
         entry: python scripts/lint/comment_code_ref_lint.py
         language: python
-        files: ^(src/tileops|targets|tests|benchmarks|workloads|scripts|integrations)/.*\.py$
+        files: ^(src/tileops|targets|tests|benchmarks|scripts|integrations)/.*\.py$
 
       - id: manifest-label-lint
         name: manifest workload label lint
@@ -155,7 +155,7 @@ repos:
         language: python
         additional_dependencies: [pyyaml]
         pass_filenames: false
-        files: ^(src/tileops/manifest/spec/.*\.yaml|(src/tileops|targets|workloads)/.*\.py)$
+        files: ^(src/tileops/manifest/spec/.*\.yaml|(src/tileops|targets|tests/models/references)/.*\.py)$
 
       - id: manifest-spec-layout
         name: manifest spec layout
@@ -186,7 +186,7 @@ repos:
         name: C++/CUDA source strings belong in the package's csrc
         entry: '\b(import_source\s*\(|prelude\s*=|(__)?asm(__)?(\s+(__)?volatile(__)?)?\s*\()|__(device|global)__'
         language: pygrep
-        files: ^(src/tileops|targets|workloads|benchmarks|tests)/.*\.py$
+        files: ^(src/tileops|targets|benchmarks|tests)/.*\.py$
 
       - id: no-formatter-suppression
         name: Code is formatted by ruff; no fmt skip/off/on markers

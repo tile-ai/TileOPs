@@ -8,9 +8,9 @@ import torch
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops._signature_codegen import CheckError
 from tileops._ops.moe import MoEPermuteAlignFwdOp
-from workloads.device import run_device
-from workloads.moe import MoEPermuteAlignWorkload
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.moe import MoEPermuteAlignWorkload
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 class MoEPermuteAlignFixture(FixtureBase):

@@ -6,9 +6,9 @@ import torch
 from tests.ops.reduction_helpers import reduction_input
 from tests.workload_test_base import check
 from tileops._ops.reduction.cumulative import CumprodFwdOp, CumsumFwdOp
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.reduction import CumprodExceptionalWorkload, CumulativeWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.reduction import CumprodExceptionalWorkload, CumulativeWorkload
 
 _OPS = {"cumsum": CumsumFwdOp, "cumprod": CumprodFwdOp}
 

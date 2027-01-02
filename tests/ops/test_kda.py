@@ -1,4 +1,4 @@
-"""KDAFwdOp against the FP64 KDA recurrence in ``workloads/linear_attention/kda.py``."""
+"""KDAFwdOp against the FP64 KDA recurrence in ``src/tileops/validation/workloads/linear_attention/kda.py``."""
 
 import functools
 import math
@@ -21,13 +21,13 @@ from tileops._utils.utils import device_facts
 from tileops.backend import OpNotAvailableError
 from tileops.contracts.linear_attention import KDACall
 from tileops.linear_attention import KDAFwdOp
+from tileops.validation.workloads.linear_attention.kda import KDAFwdCall, KDAFwdWorkload
+from tileops.validation.workloads.workload_base import manifest_call
 from tileops_nvidia_h200.linear_attention import chunk_prefill, chunk_programs, prepare_split
 from tileops_nvidia_h200.linear_attention.chunk_prefill import run_chunk_prefill
 from tileops_nvidia_h200.linear_attention.kda import prefill as kda_prefill
 from tileops_nvidia_h200.linear_attention.prepare_fast import fast_prepare_serves
 from tileops_nvidia_h200.linear_attention.prepare_split import split_prepare_program
-from workloads.linear_attention.kda import KDAFwdCall, KDAFwdWorkload
-from workloads.workload_base import manifest_call
 
 
 def _check(*args, **kwargs):

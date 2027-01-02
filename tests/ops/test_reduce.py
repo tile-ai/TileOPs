@@ -18,9 +18,9 @@ from tileops._ops.reduction import (
     VarMeanFwdOp,
     VectorNormFwdOp,
 )
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.reduction import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.reduction import (
     ExtremaNanCase,
     ProdWorkload,
     ReduceCase,
@@ -29,7 +29,7 @@ from workloads.reduction import (
     reduction_reference,
     reduction_verification,
 )
-from workloads.workload_base import WorkloadBase
+from tileops.validation.workloads.workload_base import WorkloadBase
 
 _MIDDLE_MEAN_SMOKE = (7, 4, 2560)
 

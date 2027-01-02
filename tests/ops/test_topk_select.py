@@ -4,10 +4,10 @@ import torch
 from tests.cuda_graph_contract import CapturedGraph, check_replay
 from tests.workload_test_base import FixtureBase, check
 from tileops.attention import TopKSelectFwdOp
-from workloads.attention.topk_select import TopKSelectCall, TopKSelectWorkload
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.attention.topk_select import TopKSelectCall, TopKSelectWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 class TopKSelectFixture(FixtureBase):

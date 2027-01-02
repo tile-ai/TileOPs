@@ -27,11 +27,12 @@ SCANNED = (
     "src/tileops/_ops/compile_boundary.py",
     "src/tileops/_ops/op_base.py",
     "src/tileops/_utils/device.py",
-    "benchmarks/api.py",
+    "src/tileops/validation/api.py",
+    "src/tileops/validation/plugin.py",
+    "src/tileops/validation/report.py",
+    "src/tileops/validation/timing.py",
     "benchmarks/baselines.py",
     "benchmarks/conftest.py",
-    "benchmarks/report.py",
-    "benchmarks/timing.py",
 )
 
 # Where a call-based kernel constructor forwards the call's device.

@@ -28,9 +28,8 @@ from tileops._ops.elementwise import (
     SoftplusFwdOp,
     TanhFwdOp,
 )
-from tileops_nvidia_h200.elementwise._base import UnaryKernel
-from workloads.device import run_device
-from workloads.elementwise import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import (
     ElementwiseWorkload,
     Every16BitCase,
     Exhaustive16BitWorkload,
@@ -41,7 +40,8 @@ from workloads.elementwise import (
     SigmoidEdgeWorkload,
     UnaryActivationCase,
 )
-from workloads.numerics import compare_outputs
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops_nvidia_h200.elementwise._base import UnaryKernel
 
 
 class ReLUFixture(FixtureBase):

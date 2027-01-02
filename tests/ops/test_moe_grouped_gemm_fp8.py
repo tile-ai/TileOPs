@@ -23,11 +23,11 @@ from tileops._ops.moe.contracts import layout_call_fields
 from tileops.backend import BUILTIN
 from tileops.contracts.moe import MGroupedGEMMFP8Call
 from tileops.manifest import load_workloads
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.moe import MoEGroupedGEMMFP8Workload
 from tileops_nvidia_h200.moe.moe_grouped_gemm_fp8 import MoEGroupedGEMMFP8Kernel, _smem_bytes
 from tileops_nvidia_h200.moe.moe_grouped_gemm_fp8_decode import MoEGroupedGEMMFP8DecodeKernel
 from tileops_nvidia_h200.moe.moe_grouped_gemm_fp8_mma import MoEGroupedGEMMFP8MMAKernel
-from workloads.device import run_device
-from workloads.moe import MoEGroupedGEMMFP8Workload
 
 _OP = "MoEGroupedGEMMFP8FwdOp"
 _KEY = "grouped_gemm_fp8"

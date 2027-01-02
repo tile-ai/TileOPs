@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 import torch
 
-from workloads.numerics import Request, compare_outputs, verify
-from workloads.workload_base import FixtureBase, WorkloadBase
+from tileops.validation.workloads.numerics import Request, compare_outputs, verify
+from tileops.validation.workloads.workload_base import FixtureBase, WorkloadBase
 
 # Canonical import hub: tests import fixture types from here, not workloads.
 __all__ = [

@@ -16,18 +16,18 @@ from tileops._ops.norm.ada_layer_norm import AdaLayerNormFwdOp
 from tileops._ops.norm.ada_layer_norm_zero import AdaLayerNormZeroFwdOp
 from tileops._utils import device_facts
 from tileops.backend import BUILTIN
-from tileops_nvidia_h200.norm.ada_layer_norm import AdaLayerNormKernel, AdaLayerNormZeroKernel
-from tileops_nvidia_h200.norm.layer_norm_held import (
-    AdaLayerNormHeldKernel,
-    AdaLayerNormZeroHeldKernel,
-)
-from workloads.norm import (
+from tileops.validation.workloads.norm import (
     AdaLayerNormFarFromZeroWorkload,
     AdaLayerNormOutlierLeadWorkload,
     AdaLayerNormWorkload,
     AdaLayerNormZeroFarFromZeroWorkload,
     AdaLayerNormZeroOutlierLeadWorkload,
     AdaLayerNormZeroWorkload,
+)
+from tileops_nvidia_h200.norm.ada_layer_norm import AdaLayerNormKernel, AdaLayerNormZeroKernel
+from tileops_nvidia_h200.norm.layer_norm_held import (
+    AdaLayerNormHeldKernel,
+    AdaLayerNormZeroHeldKernel,
 )
 
 _CASES = [

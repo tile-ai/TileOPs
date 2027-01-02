@@ -2,7 +2,6 @@
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLASHINFER_TAG,
     flashinfer_paged_kv,
@@ -10,6 +9,7 @@ from benchmarks.baselines import (
     optional_baseline,
 )
 from tileops.attention import MHAPagedFwdOp
+from tileops.validation import api as bench
 
 
 def _fa3_mha_decode_paged(workload, k, v):

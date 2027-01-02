@@ -10,12 +10,11 @@
 - ``and`` / ``or`` with a non-bool constant operand in a ``@T.prim_func`` or ``@T.macro``
   body, where TIR yields a bool rather than the operand.
 - A file-level ``# ruff: noqa`` or ``# flake8: noqa``.
-- ``os.environ`` or ``os.getenv`` in ``src/tileops/``, ``targets/``, ``workloads/`` or
-  ``benchmarks/``, and ``monkeypatch.setenv`` in ``tests/`` or ``benchmarks/``; that code takes
-  arguments.
-- TileLang's ``autotune`` reached in ``src/tileops/``, ``targets/``, ``workloads/`` or
-  ``benchmarks/`` outside ``tileops._kernels.autotune``; its cache key leaves out the input
-  supplier.
+- ``os.environ`` or ``os.getenv`` in ``src/tileops/``, ``targets/``, ``benchmarks/`` or
+  ``tests/models/references/``, and ``monkeypatch.setenv`` in ``tests/`` or ``benchmarks/``;
+  that code takes arguments.
+- TileLang's ``autotune`` reached in the same four trees outside ``tileops._kernels.autotune``; its
+  cache key leaves out the input supplier.
 - A ``functools`` memo cache in ``src/tileops/_kernels/`` or ``targets/`` outside
   ``tileops._kernels.build_target`` without a documented device-independent exemption, and a JIT
   object made at module or class scope there that ``@target_cache`` does not wrap; a cached build
@@ -40,7 +39,7 @@ A ``csrc`` header among the named files runs the default scan.
 
 Exempt: an extern call carrying ``lint: extern-target allow: <reason>`` on its first line.
 ``T.Buffer`` is ruff's ``TID251``. Default scan: ``src/tileops/``, ``targets/``, ``tests/``,
-``benchmarks/``, ``workloads/``.
+``benchmarks/``.
 """
 
 import ast
@@ -57,7 +56,7 @@ import csrc_names_lint
 from common import REPO_ROOT, allowed_lines, is_kernel_class, lint_files
 from csrc_names_lint import code_text
 
-SCANNED = ("src/tileops", "targets", "tests", "benchmarks", "workloads")
+SCANNED = ("src/tileops", "targets", "tests", "benchmarks")
 
 # A literal cast to one of these rounds where it is written.
 _NARROW_FLOAT = re.compile(r"^(float16|bfloat16|float8[a-z0-9_]*)$")
@@ -67,7 +66,12 @@ _NARROW_FLOAT = re.compile(r"^(float16|bfloat16|float8[a-z0-9_]*)$")
 _DTYPE_POS = {"reinterpret": 1, "cast": 1, "Cast": 0}
 
 # Trees configured by their arguments, and the trees whose tests set arguments.
-_NO_ENV_READ_TREES = (("src", "tileops"), ("targets",), ("workloads",), ("benchmarks",))
+_NO_ENV_READ_TREES = (
+    ("src", "tileops"),
+    ("targets",),
+    ("benchmarks",),
+    ("tests", "models", "references"),
+)
 _NO_SETENV_TREES = (("tests",), ("benchmarks",))
 _ENV_READ = (
     "reads the environment — code here is configured by its arguments; "

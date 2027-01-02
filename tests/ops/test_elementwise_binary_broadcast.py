@@ -8,8 +8,8 @@ import torch
 import tileops._ops.elementwise as elementwise_mod
 from tests.run_device import requires_run_device
 from tests.workload_test_base import check
-from workloads.device import run_device
-from workloads.elementwise import ElementwiseWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import ElementwiseWorkload
 
 
 def _randn(s, d):

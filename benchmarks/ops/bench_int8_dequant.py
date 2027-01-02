@@ -6,13 +6,13 @@ dequantize kernel.
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import TORCH_COMPILE_TAG, compiled_reference
 from tileops.quantization import (
     INT8DequantPerBlockFwdOp,
     INT8DequantPerChannelFwdOp,
     INT8DequantPerTensorFwdOp,
 )
+from tileops.validation import api as bench
 
 
 def _bench(op_cls, case) -> None:

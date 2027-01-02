@@ -7,9 +7,9 @@ import torch
 from tests.workload_test_base import FixtureBase, check
 from tileops.contracts.fft import FFTC2CCall
 from tileops.fft import FFTC2CFwdOp
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.fft import FFTWorkload
 from tileops_nvidia_h200.fft.c2c import FFTC2CFourStepKernel
-from workloads.device import run_device
-from workloads.fft import FFTWorkload
 
 # One smallest or boundary case per execution structure. The range test below
 # covers every plan-table entry without allocating its tensors.

@@ -10,9 +10,9 @@ from tests.workload_test_base import FixtureBase, check
 from tileops._perf.formulas import visible_scores
 from tileops.attention import GQAVarlenFwdOp
 from tileops.backend import OpNotAvailableError
+from tileops.validation.workloads.attention.gqa.varlen import GQAVarlenFwdWorkload
+from tileops.validation.workloads.device import run_device
 from tileops_nvidia_h200.attention.varlen import VarlenKernel
-from workloads.attention.gqa.varlen import GQAVarlenFwdWorkload
-from workloads.device import run_device
 
 
 def _padded(inputs: tuple) -> tuple:

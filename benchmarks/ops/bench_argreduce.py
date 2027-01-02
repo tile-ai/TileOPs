@@ -6,7 +6,6 @@ inductor.
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLAGGEMS_TAG,
     TORCH_COMPILE_TAG,
@@ -14,6 +13,7 @@ from benchmarks.baselines import (
     flaggems_op,
 )
 from tileops.reduction import ArgmaxFwdOp, ArgminFwdOp
+from tileops.validation import api as bench
 
 
 def _implementations(baseline_fn, flaggems_name: str, dim: int, keepdim: bool, inputs) -> dict:

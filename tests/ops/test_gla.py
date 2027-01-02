@@ -12,19 +12,8 @@ from tileops.backend import BUILTIN, TensorSpec
 from tileops.backend import _registry as registry
 from tileops.contracts.linear_attention import GLACall
 from tileops.linear_attention import GLAChunkBwdOp, GLAChunkFwdOp, GLAFwdOp, GLARecurrentFwdOp
-from tileops_nvidia_h200.linear_attention.gla import recurrent as gla_recurrent
-from tileops_nvidia_h200.linear_attention.gla.chunk_bwd import GLAChunkBwdKernel
-from tileops_nvidia_h200.linear_attention.gla.chunk_fwd import GLAChunkFwdKernel
-from tileops_nvidia_h200.linear_attention.gla.dense_decode import GLADenseDecodeFwdKernel
-from tileops_nvidia_h200.linear_attention.gla.dense_prefill_partitioned import (
-    GLADensePrefillPartitionedKernel,
-)
-from tileops_nvidia_h200.linear_attention.gla.dense_prefill_subchunk import (
-    GLADensePrefillSubchunkKernel,
-)
-from tileops_nvidia_h200.linear_attention.gla.recurrent import GLADecodeFP32Kernel, GLADecodeKernel
-from workloads.device import run_device, run_device_is_cuda
-from workloads.linear_attention.gla import (
+from tileops.validation.workloads.device import run_device, run_device_is_cuda
+from tileops.validation.workloads.linear_attention.gla import (
     GLAChunkwiseCall,
     GLADecodeWorkload,
     GLAFwdWorkload,
@@ -37,8 +26,19 @@ from workloads.linear_attention.gla import (
     gla_recurrent_bwd_torch,
     inference_verification,
 )
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
+from tileops_nvidia_h200.linear_attention.gla import recurrent as gla_recurrent
+from tileops_nvidia_h200.linear_attention.gla.chunk_bwd import GLAChunkBwdKernel
+from tileops_nvidia_h200.linear_attention.gla.chunk_fwd import GLAChunkFwdKernel
+from tileops_nvidia_h200.linear_attention.gla.dense_decode import GLADenseDecodeFwdKernel
+from tileops_nvidia_h200.linear_attention.gla.dense_prefill_partitioned import (
+    GLADensePrefillPartitionedKernel,
+)
+from tileops_nvidia_h200.linear_attention.gla.dense_prefill_subchunk import (
+    GLADensePrefillSubchunkKernel,
+)
+from tileops_nvidia_h200.linear_attention.gla.recurrent import GLADecodeFP32Kernel, GLADecodeKernel
 
 
 def _chunkwise_call(op_cls, dtype, B, T, H, K, V, BC, scale, **params) -> GLAChunkwiseCall:

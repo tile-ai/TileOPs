@@ -6,8 +6,8 @@ import torch
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import FixtureBase, check
 from tileops.attention import FP8LightningIndexerFwdOp
-from workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkload
-from workloads.device import run_device
+from tileops.validation.workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkload
+from tileops.validation.workloads.device import run_device
 
 
 @pytest.mark.smoke

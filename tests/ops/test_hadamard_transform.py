@@ -5,8 +5,8 @@ from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops.contracts.transform import HadamardTransformCall
 from tileops.transform import HadamardTransformFwdOp
-from workloads.device import run_device
-from workloads.transform import HadamardTransformWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.transform import HadamardTransformWorkload
 
 # One case per kernel and per end of its range.
 _SMOKE = pytest.mark.smoke

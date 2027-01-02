@@ -19,10 +19,10 @@ from tileops._ops.elementwise import MulFwdOp, ReLUFwdOp, SoftplusFwdOp
 from tileops._ops.op_base import Op
 from tileops.backend import BUILTIN
 from tileops.gemm import BMMFP8FwdOp, BMMFwdOp, GEMMFwdOp
-from workloads.device import run_device
-from workloads.elementwise import ElementwiseWorkload, UnaryActivationCase
-from workloads.gemm import BMMFP8Workload, BMMWorkload, GEMMWorkload
-from workloads.workload_base import WorkloadBase
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import ElementwiseWorkload, UnaryActivationCase
+from tileops.validation.workloads.gemm import BMMFP8Workload, BMMWorkload, GEMMWorkload
+from tileops.validation.workloads.workload_base import WorkloadBase
 
 pytestmark = pytest.mark.smoke
 

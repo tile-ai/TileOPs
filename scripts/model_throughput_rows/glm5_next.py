@@ -25,10 +25,10 @@ from scripts.model_throughput_rows.common import (
     stream_layers,
     wall_seconds,
 )
+from tests.models.references import glm5_next as glm_reference
 from tileops.models.glm5_next import Glm5NextConfig, Glm5NextForCausalLM, Glm5NextVisionConfig
 from tileops.models.glm5_next import loader as glm_loader
 from tileops.models.glm5_next.vision import VisionEncoder
-from workloads.models import glm5_next as glm_reference
 
 __all__ = ["ROWS", "glm_layer_by_layer", "time_model", "time_vision"]
 

@@ -24,15 +24,8 @@ from tests.models.conftest import (
     delay_side_streams,
     verified,
 )
-from tileops.models._loader import read_checkpoint
-from tileops.models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
-from tileops.models.deepseek_v4_flash.cache import RequestCache
-from tileops.models.deepseek_v4_flash.layers import Step
-from tileops.models.deepseek_v4_flash.loader import load_outside
-from tileops.models.deepseek_v4_flash.ops import RoPETable
-from workloads.device import run_device
-from workloads.models.checkpoint import write_checkpoint
-from workloads.models.deepseek_v4_flash import (
+from tests.models.references.checkpoint import write_checkpoint
+from tests.models.references.deepseek_v4_flash import (
     DEEPSEEK_V4_FLASH_CONFIG,
     check_index_selection,
     check_selection_agreement,
@@ -40,7 +33,14 @@ from workloads.models.deepseek_v4_flash import (
     official_model,
     random_checkpoint,
 )
-from workloads.models.rounding import check_argmax_within_rounding, check_within_rounding
+from tests.models.references.rounding import check_argmax_within_rounding, check_within_rounding
+from tileops.models._loader import read_checkpoint
+from tileops.models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
+from tileops.models.deepseek_v4_flash.cache import RequestCache
+from tileops.models.deepseek_v4_flash.layers import Step
+from tileops.models.deepseek_v4_flash.loader import load_outside
+from tileops.models.deepseek_v4_flash.ops import RoPETable
+from tileops.validation.workloads.device import run_device
 
 pytestmark = pytest.mark.nightly
 

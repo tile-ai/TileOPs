@@ -6,9 +6,9 @@ import torch
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.elementwise import EqFwdOp, GeFwdOp, GtFwdOp, LeFwdOp, LtFwdOp, NeFwdOp
 from tileops.backend import BUILTIN
-from workloads.device import run_device
-from workloads.elementwise import BinarySameShapeCase, ElementwiseWorkload
-from workloads.numerics import compare_outputs
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import BinarySameShapeCase, ElementwiseWorkload
+from tileops.validation.workloads.numerics import compare_outputs
 
 _CMP_OP_CASES = [
     (EqFwdOp, torch.eq),

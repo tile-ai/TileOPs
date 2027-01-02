@@ -3,16 +3,16 @@
 import pytest
 import torch
 
+from tests.models.references.qwen3_8_flash_next import (
+    QWEN3_8_FLASH_NEXT_CONFIG,
+    decoder_inputs,
+    random_layer,
+)
 from tileops.models._components.step import rope_cos_sin
 from tileops.models.qwen3_8_flash_next.config import Qwen3_8FlashNextConfig
 from tileops.models.qwen3_8_flash_next.layers import DecoderLayer, Step
 from tileops.models.qwen3_8_flash_next.loader import load_layer
 from tileops.models.qwen3_8_flash_next.ops import ModelOps
-from workloads.models.qwen3_8_flash_next import (
-    QWEN3_8_FLASH_NEXT_CONFIG,
-    decoder_inputs,
-    random_layer,
-)
 
 pytestmark = [pytest.mark.nightly, pytest.mark.sm90]
 

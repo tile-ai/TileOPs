@@ -8,7 +8,6 @@ do not take. logsumexp has no flag_gems entry point.
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLAGGEMS_TAG,
     QUACK_TAG,
@@ -18,6 +17,7 @@ from benchmarks.baselines import (
     quack_op,
 )
 from tileops.reduction import LogSoftmaxFwdOp, LogSumExpFwdOp, SoftmaxFwdOp
+from tileops.validation import api as bench
 
 
 def _bench(op_cls: type, case: bench.Case, flaggems_name: "str | None") -> None:

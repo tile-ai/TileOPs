@@ -19,7 +19,7 @@ from benchmarks.baselines import (
     flaggems_op,
     vllm_op,
 )
-from workloads.numerics import Exact, Request, reference_tolerance, verify
+from tileops.validation.workloads.numerics import Exact, Request, reference_tolerance, verify
 
 # flag_gems refuses to import without a device, so its tests need one.
 _BOTH_LIBRARIES = (
@@ -161,7 +161,7 @@ def test_compiled_reference_warmup_updates_state_once():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA SDPA backward")
 def test_gqa_backward_adapter_survives_input_restore_and_returns_bshd():
     from benchmarks.ops.bench_gqa import _torch_gqa_bwd
-    from workloads.attention.gqa.bwd import GQABwdWorkload
+    from tileops.validation.workloads.attention.gqa.bwd import GQABwdWorkload
 
     workload = GQABwdWorkload(1, 4, 2, 32, 64, True, torch.float16)
     inputs = workload.gen_inputs()

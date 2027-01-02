@@ -22,10 +22,10 @@ import functools
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import TORCH_COMPILE_TAG, VLLM_TAG, compiled_reference, vllm_op
 from tileops.moe import MoEGroupedGEMMFP8FwdOp, MoEGroupedGEMMMXFP4FwdOp
-from workloads.moe import valid_rows
+from tileops.validation import api as bench
+from tileops.validation.workloads.moe import valid_rows
 
 
 @functools.cache

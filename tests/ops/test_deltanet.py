@@ -16,14 +16,8 @@ from tileops.linear_attention import (
     DeltaNetFwdOp,
     DeltaNetRecurrentFwdOp,
 )
-from tileops_nvidia_h200.linear_attention.deltanet import chunk_fwd as deltanet_chunk_fwd
-from tileops_nvidia_h200.linear_attention.deltanet.recurrent import (
-    DeltaNetDecodeFP32Kernel,
-    DeltaNetDecodeKernel,
-    DeltaNetDecodeWarpKernel,
-)
-from workloads.device import run_device
-from workloads.linear_attention.deltanet import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.linear_attention.deltanet import (
     DeltaNetChunkwiseCall,
     DeltaNetChunkwiseWorkload,
     DeltaNetDecodeWorkload,
@@ -31,8 +25,14 @@ from workloads.linear_attention.deltanet import (
     decode_verification,
     deltanet_decode_torch,
 )
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
+from tileops_nvidia_h200.linear_attention.deltanet import chunk_fwd as deltanet_chunk_fwd
+from tileops_nvidia_h200.linear_attention.deltanet.recurrent import (
+    DeltaNetDecodeFP32Kernel,
+    DeltaNetDecodeKernel,
+    DeltaNetDecodeWarpKernel,
+)
 
 # SM89 and SM90 prefill run different implementations. Each architecture's copy
 # carries its marker, so ``-m sm89`` selects the SM89 copies.

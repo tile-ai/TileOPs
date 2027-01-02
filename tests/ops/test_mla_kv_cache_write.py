@@ -6,10 +6,10 @@ import torch
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.workload_test_base import check
 from tileops.attention import MLAKVCacheWriteFwdOp
-from workloads.attention.mla_cache_write import (
+from tileops.validation.workloads.attention.mla_cache_write import (
     MLAKVCacheWriteWorkload,
 )
-from workloads.workload_base import with_written_inputs
+from tileops.validation.workloads.workload_base import with_written_inputs
 
 BF16, FP16, FP32, FP8 = torch.bfloat16, torch.float16, torch.float32, torch.float8_e4m3fn
 

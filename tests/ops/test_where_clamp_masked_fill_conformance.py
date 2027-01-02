@@ -7,8 +7,12 @@ import torch
 import tileops._ops.elementwise as elementwise_mod
 from tests.workload_test_base import check
 from tileops._ops.elementwise import ClampFwdOp, MaskedFillFwdOp, WhereFwdOp
-from workloads.device import run_device
-from workloads.elementwise import ElementwiseWorkload, Every16BitCase, FullRangeCase
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import (
+    ElementwiseWorkload,
+    Every16BitCase,
+    FullRangeCase,
+)
 
 # WhereFwdOp full broadcasting
 

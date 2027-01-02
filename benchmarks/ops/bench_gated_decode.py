@@ -2,8 +2,6 @@
 
 import pytest
 
-from benchmarks import api as bench
-from benchmarks.baselines import private_written
 from tileops.sequence_modeling import (
     FusedGatedDeltaNetDecodeFwdOp,
     GatedResidualMixFwdOp,
@@ -12,6 +10,8 @@ from tileops.sequence_modeling import (
     IndexedMoEResidualFwdOp,
     MoEResidualMergeFwdOp,
 )
+from tileops.validation import api as bench
+from tileops.validation.api import private_written
 
 
 @pytest.mark.parametrize("case", bench.cases(GatedResidualMixFwdOp))

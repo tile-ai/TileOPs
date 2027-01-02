@@ -10,8 +10,8 @@ from tileops._ops.elementwise import (
     BitwiseOrFwdOp,
     BitwiseXorFwdOp,
 )
-from workloads.device import run_device
-from workloads.elementwise import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import (
     BitwiseCase,
     BitwiseNotWorkload,
     ElementwiseWorkload,

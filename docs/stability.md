@@ -12,6 +12,7 @@ This page defines what TileOPs supports as public API and what a release may cha
 | `tileops.contracts.<family>` | What a kernel package implements: the kernel interfaces of one family and the call specs they take.              |
 | `tileops.authoring`          | The classes code outside TileOPs uses to write a new op.                                                         |
 | `tileops.manifest`           | The names in its `__all__`, the `tileops.manifest.primitives` module, and the spec format.                       |
+| `tileops.validation.api`     | The cases of an op, and the runner that checks and times an op on one; `python -m tileops.validation`.           |
 | `tileops.trace`              | The in-kernel timeline tracer.                                                                                   |
 | `tileops.models.<model>`     | One model and its config.                                                                                        |
 

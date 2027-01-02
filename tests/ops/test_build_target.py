@@ -6,7 +6,7 @@ import torch
 from tests.build_target_facts import arch, compiles, described, other_arch, sm
 from tests.workload_test_base import check
 from tileops.norm import RMSNormFwdOp
-from workloads.norm import RMSNormWorkload
+from tileops.validation.workloads.norm import RMSNormWorkload
 
 pytestmark = [pytest.mark.in_tree_kernels, pytest.mark.smoke]
 

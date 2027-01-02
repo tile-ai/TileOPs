@@ -2,9 +2,9 @@
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import DEEPSPEED_TAG, deepspeed_op
 from tileops.quantization import INT4QuantPerGroupFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(INT4QuantPerGroupFwdOp))

@@ -8,7 +8,7 @@ from tests.workload_test_base import check
 from tileops._ops._signature_codegen import CheckError
 from tileops.attention import MLAPagedFwdOp
 from tileops.backend import BUILTIN
-from workloads.attention.mla import MLAPagedWorkload
+from tileops.validation.workloads.attention.mla import MLAPagedWorkload
 
 BF16, FP16, FP8 = torch.bfloat16, torch.float16, torch.float8_e4m3fn
 

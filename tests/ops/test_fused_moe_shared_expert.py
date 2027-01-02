@@ -12,11 +12,11 @@ from tests.workload_test_base import add_kernel, check
 from tileops._ops.moe import FusedMoESharedExpertFwdOp, SharedExpertMLPFwdOp
 from tileops._ops.moe.fused_moe import FusedMoEFwdOp
 from tileops.contracts.gemm import GEMMCall
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.moe import FusedMoESharedExpertWorkload, SharedExpertMLPWorkload
+from tileops.validation.workloads.workload_base import manifest_call
 from tileops_nvidia_h200.gemm.dense import GEMMTMAKernel
 from tileops_nvidia_h200.moe.shared_expert_mlp import SharedExpertMLPKernel
-from workloads.device import run_device
-from workloads.moe import FusedMoESharedExpertWorkload, SharedExpertMLPWorkload
-from workloads.workload_base import manifest_call
 
 
 def _workload(T, E, K, H, F, S=None, **params) -> FusedMoESharedExpertWorkload:

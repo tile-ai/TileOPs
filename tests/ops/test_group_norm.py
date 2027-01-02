@@ -7,15 +7,15 @@ import torch
 from tests.workload_test_base import FixtureBase, check, failing_at, misaligned, smoke_first
 from tileops._ops._signature_codegen import CheckError
 from tileops._ops.norm.group_norm import GroupNormFwdOp
-from tileops_nvidia_h200.norm.group_norm_split import GroupNormSplitKernel
-from workloads.device import run_device
-from workloads.norm import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.norm import (
     GroupNormFarFromZeroWorkload,
     GroupNormOutlierWorkload,
     GroupNormWorkload,
     normalization_verification,
 )
-from workloads.numerics import compare_outputs
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops_nvidia_h200.norm.group_norm_split import GroupNormSplitKernel
 
 _FAR_ROWS = ["constant", "noisy", "huge"]
 # The other kernel of a path (with or without the affine) shares its statistics: it takes

@@ -4,16 +4,10 @@ pool, vLLM."""
 import pytest
 import torch
 
-from benchmarks import api as bench
-from benchmarks.baselines import (
-    FLA_TAG,
-    VLLM_TAG,
-    baseline_module,
-    private_inputs,
-    vllm_op,
-    vllm_state_lines,
-)
+from benchmarks.baselines import FLA_TAG, VLLM_TAG, baseline_module, vllm_op, vllm_state_lines
 from tileops.linear_attention import KDAFwdOp
+from tileops.validation import api as bench
+from tileops.validation.api import private_inputs
 
 
 @pytest.mark.parametrize("case", bench.cases(KDAFwdOp))

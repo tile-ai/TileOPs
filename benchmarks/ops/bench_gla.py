@@ -4,7 +4,6 @@ against FLA and torch.
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLA_TAG,
     TORCH_COMPILE_TAG,
@@ -14,7 +13,8 @@ from benchmarks.baselines import (
     optional_baseline,
 )
 from tileops.linear_attention import GLAChunkBwdOp, GLAChunkFwdOp, GLAFwdOp, GLARecurrentFwdOp
-from workloads.linear_attention.gla import fla_chunkwise_verification
+from tileops.validation import api as bench
+from tileops.validation.workloads.linear_attention.gla import fla_chunkwise_verification
 
 fused_recurrent_gla = optional_baseline("fla.ops.gla", "fla", "fused_recurrent_gla")
 

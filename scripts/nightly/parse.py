@@ -5,7 +5,7 @@ import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 
-from benchmarks.outcomes import UNAVAILABLE_PROPERTY
+from tileops.validation.outcomes import UNAVAILABLE_PROPERTY
 
 # Measurement properties carried from the benchmark XML through to the report.
 # Parsing and aggregation must read the same set.

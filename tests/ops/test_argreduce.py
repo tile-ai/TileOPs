@@ -10,9 +10,9 @@ from tests.ops.reduction_helpers import check_reduction
 from tests.workload_test_base import check
 from tileops._ops.reduction import ArgmaxFwdOp, ArgminFwdOp
 from tileops.contracts.reduction import ArgreduceCall
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.reduction import ArgreduceCase, reduction_verification
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.reduction import ArgreduceCase, reduction_verification
 
 _OPS = {"argmax": ArgmaxFwdOp, "argmin": ArgminFwdOp}
 

@@ -63,7 +63,7 @@ REJECTED = [
             "src/tileops/_ops/op.py",
             "src/tileops/models/model.py",
             "benchmarks/ops/bench_x.py",
-            "workloads/workload.py",
+            "src/tileops/validation/workloads/workload.py",
             "integrations/sglang/src/tileops_sglang/plugin.py",
         )
     ),
@@ -122,10 +122,22 @@ REJECTED = [
         id="benchmark-imports-kernel",
     ),
     pytest.param(
-        "workloads/x.py",
+        "src/tileops/validation/workloads/x.py",
         "from tileops._ops._spatial import f\n",
         "public op interface",
         id="workload-imports-op",
+    ),
+    pytest.param(
+        "tests/models/references/x.py",
+        "import tileops_nvidia_h200.norm\n",
+        "public op interface",
+        id="model-reference-imports-kernel-package",
+    ),
+    pytest.param(
+        "src/tileops/_ops/x.py",
+        "from tileops import validation\n",
+        "imports tileops.validation",
+        id="op-imports-validation",
     ),
     pytest.param(
         "src/tileops/models/m.py",

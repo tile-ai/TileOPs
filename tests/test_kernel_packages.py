@@ -29,6 +29,7 @@ from tileops.backend import (
     register_kernels,
     set_default_target,
 )
+from tileops.contracts.moe import MGroupedGEMMCall, MGroupedGEMMFwdInterface
 from tileops.contracts.norm import RMSNormCall, RMSNormFwdInterface
 from tileops.manifest import load_manifest
 
@@ -215,6 +216,64 @@ def test_kernels_registered_for_a_composite_are_refused() -> None:
     register_kernels(op="FusedMoEExpertsFwdOp", package="acme", load=lambda: {"fill": _kernel(2)})
     with pytest.raises(ValueError, match="implement none of its kernel interfaces"):
         FusedMoEExpertsFwdOp(target="acme")
+
+
+@pytest.mark.usefixtures("default_kernel")
+def test_an_op_names_every_package_whose_kernels_it_built() -> None:
+    """A call the named package does not take runs the default one, which is then listed too."""
+    _package({"fill": _kernel(2, refusal=_serves(32))})
+    op = RMSNormFwdOp((32,), target="acme")
+    assert op.serving_packages() == set()
+    _result(op, 32)
+    _result(op, 32)
+    assert op.serving_packages() == {"acme"}
+    wide = RMSNormFwdOp((N,), target="acme")
+    _result(wide)
+    assert (wide.serving_target, wide.serving_packages()) == ("acme", {"nvidia-h200"})
+
+
+def test_a_class_both_packages_register_counts_for_the_one_asked_first(monkeypatch) -> None:
+    shared = _kernel(2)
+    add_kernel(monkeypatch, RMSNormFwdOp, "fill", shared)
+    _package({"fill": shared})
+    op = RMSNormFwdOp((N,), target="acme")
+    _result(op)
+    assert op.serving_packages() == {"acme"}
+
+
+def test_a_whole_op_target_is_added_to_the_packages_that_prepared_its_inputs(monkeypatch) -> None:
+    """A method such as ``repack`` runs a default kernel before the target serves the call."""
+    register_kernel_builder(
+        op="RMSNormFwdOp",
+        target="whole",
+        build_kernel=lambda *inputs, **params: lambda x, weight: torch.full_like(x, 3),
+    )
+    add_kernel(monkeypatch, RMSNormFwdOp, "fill", _kernel(1))
+    op = RMSNormFwdOp((N,), target="whole")
+    call = RMSNormCall(device=torch.device("cpu"), n=N, dtype=DTYPE)
+    op.kernel_for("rms_norm", lambda: call)
+    assert _result(op) == 3
+    assert op.serving_packages() == {"nvidia-h200", "whole"}
+
+
+def test_a_composite_lists_the_packages_of_the_sub_ops_that_built_kernels() -> None:
+    class Dense(Kernel, MGroupedGEMMFwdInterface):
+        devices = frozenset({"cpu"})
+
+        @classmethod
+        def entry_for(cls, call):
+            return cls, cls
+
+        def forward(self, a, b, layout_metadata, out=None, *, bias=None):
+            raise NotImplementedError
+
+    register_kernels(op="MoEGroupedGEMMFwdOp", package="acme", load=lambda: {"dense": Dense})
+    op = FusedMoEExpertsFwdOp(target="acme")
+    gate_up = op._gate_up()
+    assert op.serving_packages() == set()
+    call = MGroupedGEMMCall(device=torch.device("cpu"))
+    gate_up.kernel_for("grouped_gemm", lambda: call)
+    assert op.serving_packages() == {"acme"}
 
 
 @pytest.mark.parametrize("first", ["tileops", "acme_tileops"])

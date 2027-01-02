@@ -8,7 +8,7 @@ from tests.workload_test_base import check
 from tileops.elementwise import SiLUAndMulFwdOp
 from tileops.moe import MaskedLayoutSpec, MoEGroupedGateUpFP8FwdOp, MoEGroupedGEMMFP8FwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
-from workloads.moe import MoEGroupedGateUpFP8Workload, valid_rows
+from tileops.validation.workloads.moe import MoEGroupedGateUpFP8Workload, valid_rows
 
 _OP = "MoEGroupedGateUpFP8FwdOp"
 

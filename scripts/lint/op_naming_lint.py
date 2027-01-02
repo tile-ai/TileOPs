@@ -6,7 +6,7 @@ M2  An entry name holds no ``AGENTIVE`` noun, unless ``AGENTIVE_EXCEPTIONS`` lis
 M3  Among entries sharing one ``ref_api``, the plain ``<Stem>FwdOp`` / ``<Stem>BwdOp`` is
     flagged, since it does not say which variant it is, unless ``DEFAULTED_SWITCH`` lists
     the API; the plain name is then the default side.
-M4  M1 over every class under ``src/tileops/``, ``targets/`` and ``workloads/``.
+M4  M1 over every class under ``src/tileops/``, ``targets/`` and ``tests/models/references/``.
 
 Reads the manifest through ``tileops.manifest.load_manifest``.
 """
@@ -88,7 +88,7 @@ def findings(ops: dict, locations: dict[str, str] | None = None) -> list[str]:
     return out
 
 
-CLASS_ROOTS = ("src/tileops", "targets", "workloads")
+CLASS_ROOTS = ("src/tileops", "targets", "tests/models/references")
 
 
 def class_findings() -> list[str]:

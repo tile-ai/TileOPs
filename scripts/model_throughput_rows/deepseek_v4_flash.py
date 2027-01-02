@@ -25,11 +25,11 @@ from scripts.model_throughput_rows.common import (
     sample_layer,
     sample_outside,
 )
+from tests.models.references import deepseek_v4_flash as deepseek_reference
 from tileops.models._components.hyper_connection import MixedLater
 from tileops.models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
 from tileops.models.deepseek_v4_flash import loader as deepseek_loader
 from tileops.models.deepseek_v4_flash.layers import Step
-from workloads.models import deepseek_v4_flash as deepseek_reference
 
 __all__ = ["ROWS", "deepseek_layer_by_layer", "time_model"]
 

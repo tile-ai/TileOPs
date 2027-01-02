@@ -8,7 +8,6 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLASHINFER_TAG,
     backward_of,
@@ -26,6 +25,7 @@ from tileops.attention import (
     MLAVarlenBwdOp,
     MLAVarlenFwdOp,
 )
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(MLADenseDecodeFwdOp))

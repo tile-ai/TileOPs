@@ -1,4 +1,4 @@
-"""Structural gates for the workloads layer (docs/design/layer-boundaries.md §Test and
+"""Structural gates for the validation code (docs/design/layer-boundaries.md §Test and
 §Workloads layer)."""
 
 import ast
@@ -11,13 +11,16 @@ pytestmark = pytest.mark.smoke
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONSUMERS = ("tests/ops", "benchmarks/ops")
+VALIDATION = "src/tileops/validation"
 
 
 def _offenders(directories: Iterable[str], hits_of: Callable[[ast.AST], str | None]) -> dict:
     """Map each file under *directories* to the descriptions *hits_of* gives its nodes."""
     offenders = {}
     for directory in directories:
-        for path in sorted((REPO_ROOT / directory).rglob("*.py")):
+        paths = sorted((REPO_ROOT / directory).rglob("*.py"))
+        assert paths, f"{directory} holds no file to check"
+        for path in paths:
             if path.resolve() == Path(__file__).resolve():
                 continue
             tree = ast.parse(path.read_text(), filename=str(path))
@@ -46,24 +49,44 @@ def test_tests_do_not_author_gen_inputs() -> None:
 
 def test_workloads_carry_no_consumer_execution() -> None:
     names = ("check", "calculate_flops", "calculate_memory")
-    assert _offenders(["workloads"], _methods_named(*names)) == {}
+    assert _offenders([f"{VALIDATION}/workloads"], _methods_named(*names)) == {}
 
 
-def test_workloads_do_not_import_the_benchmark_layer() -> None:
-    """The benchmark layer consumes the workload contract; the dependency never runs back."""
+def _imports_of(banned: Callable[[str], bool]) -> Callable[[ast.AST], str | None]:
+    """A node test matching an import of a module or name *banned* accepts."""
 
-    def imports_benchmarks(node: ast.AST) -> str | None:
+    def hits_of(node: ast.AST) -> str | None:
         if isinstance(node, ast.ImportFrom):
-            modules = [node.module or ""]
+            names = [f"{node.module}.{alias.name}" for alias in node.names]
         elif isinstance(node, ast.Import):
-            modules = [alias.name for alias in node.names]
+            names = [alias.name for alias in node.names]
         else:
             return None
-        return (
-            f"line {node.lineno}" if any(m.split(".")[0] == "benchmarks" for m in modules) else None
-        )
+        return f"line {node.lineno}" if any(map(banned, names)) else None
 
-    assert _offenders(["workloads"], imports_benchmarks) == {}
+    return hits_of
+
+
+def test_validation_does_not_import_what_is_not_shipped() -> None:
+    """Benchmarks and tests use the validation code; the dependency never runs back."""
+    unshipped = _imports_of(lambda name: name.split(".")[0] in ("benchmarks", "tests"))
+    assert _offenders([VALIDATION], unshipped) == {}
+
+
+def test_model_references_do_not_import_the_benchmarks() -> None:
+    benchmarks = _imports_of(lambda name: name.split(".")[0] == "benchmarks")
+    assert _offenders(["tests/models/references"], benchmarks) == {}
+
+
+def test_workloads_do_not_import_the_runner() -> None:
+    """The runner, its timing and its reports consume the workloads."""
+    runner = _imports_of(
+        lambda name: (
+            name.startswith("tileops.validation")
+            and not name.startswith("tileops.validation.workloads")
+        )
+    )
+    assert _offenders([f"{VALIDATION}/workloads"], runner) == {}
 
 
 def test_workloads_do_not_seed_the_global_rng() -> None:
@@ -86,7 +109,8 @@ def test_workloads_do_not_seed_the_global_rng() -> None:
         )
         return f"line {node.lineno}" if seeds else None
 
-    assert _offenders(["workloads"], seeds_global_rng) == {}
+    trees = [f"{VALIDATION}/workloads", "tests/models/references"]
+    assert _offenders(trees, seeds_global_rng) == {}
 
 
 def test_consumers_do_not_override_workload_contract():

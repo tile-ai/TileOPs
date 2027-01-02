@@ -1,4 +1,4 @@
-"""The sampling ops against the references in ``workloads/sampling.py``.
+"""The sampling ops against the references in ``src/tileops/validation/workloads/sampling.py``.
 
 Each correctness case checks the reference first and skips when no implementation serves
 the op. The random ops are compared by support, structure and distribution: a kernel's
@@ -16,9 +16,9 @@ from tileops.sampling import (
     SamplingFromProbsFwdOp,
     TopKTopPMaskFwdOp,
 )
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.sampling import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.sampling import (
     ChainSpeculativeSamplingWorkload,
     MinPMaskWorkload,
     SamplingFromProbsWorkload,
@@ -33,7 +33,7 @@ from workloads.sampling import (
     top_p_mask,
     top_p_mask_verification,
 )
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.workload_base import manifest_call
 
 _DTYPES = ["float16", "bfloat16", "float32"]
 _INF = float("inf")

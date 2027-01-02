@@ -2,7 +2,7 @@
 
 import pytest
 
-from workloads.device import run_device_available
+from tileops.validation.workloads.device import run_device_available
 
 # Test modules import this during collection, after the root conftest sets the run device;
 # a conftest importing it would read the device before that.

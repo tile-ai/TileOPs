@@ -8,8 +8,8 @@ from tileops.contracts.norm import FusedRMSNormRoPECall
 from tileops.norm import FusedRMSNormRoPEFwdOp, RMSNormFwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
 from tileops.rope import RoPECosSinFwdOp
-from workloads.device import run_device
-from workloads.norm import FusedRMSNormRoPEWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.norm import FusedRMSNormRoPEWorkload
 
 _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full

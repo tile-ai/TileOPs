@@ -2,9 +2,9 @@
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import TORCH_COMPILE_TAG, compiled_reference
 from tileops.fft import FFTC2CFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(FFTC2CFwdOp))

@@ -215,6 +215,15 @@ def kernels_of(
         return kernels
 
 
+def served_ops(name: str) -> set[str]:
+    """The manifest keys of the ops kernel package or target *name* registered for."""
+    ensure_loaded()
+    if name == DEFAULT_KERNEL_PACKAGE:
+        _register_default_package()
+    with _LOCK:
+        return {op for op, owner in (*KERNEL_LOADERS, *BUILDERS) if owner == name}
+
+
 def kernel_modules() -> set[str]:
     """The top-level modules of the default package and of the kernels loaded so far."""
     modules = {k.__module__ for kernels in tuple(LOADED_KERNELS.values()) for k in kernels.values()}

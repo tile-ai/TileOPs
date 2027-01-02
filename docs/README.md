@@ -12,6 +12,7 @@ Design-first, spec-driven documentation for TileOPs. [`src/tileops/manifest/`](.
 - [development.md](development.md) — install from source, the dev Docker image, test tiers, lint, benchmarks, packaging checks.
 - [releasing.md](releasing.md) — how to cut a release.
 - [code-style.md](code-style.md) — code rules a reader applies by hand; the mechanical ones are `pre-commit` hooks.
+- [kernel-package.md](kernel-package.md) — writing and validating a kernel package in another repository.
 - [stability.md](stability.md) — public modules, compatibility promise, support scope, writing an op outside TileOPs.
 
 ## Design

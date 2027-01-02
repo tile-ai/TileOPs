@@ -14,7 +14,7 @@ def test_a_cuda_availability_gate_is_flagged() -> None:
 
 
 def test_the_run_device_gate_passes() -> None:
-    source = "from workloads.device import run_device_available\n\nok = run_device_available()\n"
+    source = "from tileops.validation.workloads.device import run_device_available\n\nok = run_device_available()\n"
     assert device_literal_lint.availability_findings(source) == []
 
 

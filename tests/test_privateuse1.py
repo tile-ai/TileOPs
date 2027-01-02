@@ -14,7 +14,7 @@ from tileops.backend import registered_targets
 from tileops.manifest import entry_plan, load_adts, load_manifest, load_workloads
 from tileops.manifest._expr import names, parse
 from tileops.manifest._values import ADTValue
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 pytestmark = pytest.mark.smoke
 

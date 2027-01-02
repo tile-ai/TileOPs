@@ -4,9 +4,9 @@ import functools
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import TORCH_COMPILE_TAG, VLLM_TAG, compiled_reference, vllm_op
 from tileops.quantization import FP8QuantPerBlockFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(FP8QuantPerBlockFwdOp))

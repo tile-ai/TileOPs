@@ -9,8 +9,8 @@ from tests.workload_test_base import add_kernel, check
 from tileops._ops.elementwise._base import ELEMENTWISE
 from tileops._utils import forget_device_properties
 from tileops.backend import BUILTIN
-from workloads.device import run_device, run_device_available
-from workloads.elementwise import ElementwiseWorkload
+from tileops.validation.workloads.device import run_device, run_device_available
+from tileops.validation.workloads.elementwise import ElementwiseWorkload
 
 pytestmark = [
     pytest.mark.in_tree_kernels,

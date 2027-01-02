@@ -1,4 +1,4 @@
-"""Tests for Ascend NPU CANN FFTS/STARS timing and its integration in ``benchmarks.timing``."""
+"""Tests for Ascend NPU CANN FFTS/STARS timing and its integration in ``tileops.validation.timing``."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 import torch
 
-from benchmarks import msprof, timing
-from benchmarks.msprof import (
+from tileops._utils.cupti import Sample
+from tileops.validation import msprof, timing
+from tileops.validation.msprof import (
     L2_FLUSH_ISOLATED,
     L2_FLUSH_SESSION,
     MsprofAttributionError,
@@ -22,7 +23,6 @@ from benchmarks.msprof import (
     partition_session,
     resolve_kernel_names,
 )
-from tileops._utils.cupti import Sample
 
 _MARKER_NAME = "_tilelang_profiler_cache_flush_int32"
 

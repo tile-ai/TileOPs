@@ -5,9 +5,10 @@ from math import prod
 import pytest
 import torch
 
-from benchmarks import api as bench
-from benchmarks.baselines import VLLM_TAG, private_inputs, vllm_op
+from benchmarks.baselines import VLLM_TAG, vllm_op
 from tileops.attention import PagedKVCacheGatherFwdOp
+from tileops.validation import api as bench
+from tileops.validation.api import private_inputs
 
 
 def _vllm_gather(inputs):

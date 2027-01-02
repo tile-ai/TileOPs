@@ -19,12 +19,15 @@ from tileops.moe import (
     MoEPrePermuteWithScalesFwdOp,
 )
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
+from tileops.validation.workloads.moe import (
+    IndexedExpertDownFP8Workload,
+    IndexedExpertGateUpFP8Workload,
+)
+from tileops.validation.workloads.workload_base import manifest_call
 from tileops_nvidia_h200.moe.indexed_expert_fp8 import (
     IndexedExpertDownFP8Kernel,
     IndexedExpertGateUpFP8Kernel,
 )
-from workloads.moe import IndexedExpertDownFP8Workload, IndexedExpertGateUpFP8Workload
-from workloads.workload_base import manifest_call
 
 _WORKLOADS = {
     IndexedExpertGateUpFP8FwdOp: IndexedExpertGateUpFP8Workload,

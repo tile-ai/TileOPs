@@ -10,9 +10,9 @@ import torch
 
 from tests.workload_test_base import accepts
 from tileops.manifest import load_manifest
-from workloads.moe import MoEPermuteAlignWorkload
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.moe import MoEPermuteAlignWorkload
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 def _workload(total_tokens: int, top_k: int, num_experts: int, block_size: int):

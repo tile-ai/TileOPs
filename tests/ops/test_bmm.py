@@ -14,10 +14,8 @@ from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops.backend import OpNotAvailableError
 from tileops.contracts.gemm import BMMCall, BMMW8A16Call
 from tileops.gemm import BMMFP8FwdOp, BMMFwdOp, BMMW8A16FwdOp
-from tileops_nvidia_h200.gemm.bmm import BMMKernel, BMMPingPongKernel
-from tileops_nvidia_h200.gemm.w8a16 import _ring_config, _tile_config
-from workloads.device import run_device
-from workloads.gemm import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.gemm import (
     BMMBatchStridedWorkload,
     BMMFP8Workload,
     BMMW8A16BasisWorkload,
@@ -25,7 +23,9 @@ from workloads.gemm import (
     BMMW8A16Workload,
     BMMWorkload,
 )
-from workloads.numerics import compare_outputs
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops_nvidia_h200.gemm.bmm import BMMKernel, BMMPingPongKernel
+from tileops_nvidia_h200.gemm.w8a16 import _ring_config, _tile_config
 
 # Covering the [B,K,N] path is the point of these tests, so the perf hint
 # BMMFP8FwdOp emits for it is expected output, not a signal.

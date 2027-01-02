@@ -13,9 +13,9 @@ import torch
 import triton
 import triton.language as tl
 
-from benchmarks import api as bench
 from benchmarks.baselines import VLLM_TAG, vllm_op
 from tileops.moe import MoEPermuteAlignFwdOp
+from tileops.validation import api as bench
 
 
 @triton.jit

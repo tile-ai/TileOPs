@@ -181,6 +181,8 @@ class _Plan:
 class _KernelLayer(NamedTuple):
     """The kernels an op installs from one source, checked against its interfaces."""
 
+    # The kernel package they come from; ``None`` for an op that brings its own.
+    package: str | None
     kernel_types: Mapping[str, type[Kernel]]
     # Each key mapped to the keys its kernel is preferred over, transitively.
     preferred_over: Mapping[str, frozenset[str]]
@@ -568,21 +570,24 @@ class Op(ABC):
         # A package serves only the ops of tileops, which it knows by their manifest keys.
         if not in_tree(type(self)):
             package = None
-        sources = [self.kernel_types] if self.interfaces or self.kernel_types else []
+        default = DEFAULT_KERNEL_PACKAGE if in_tree(type(self)) else None
+        sources = [(default, self.kernel_types)] if self.interfaces or self.kernel_types else []
         if package not in (None, DEFAULT_KERNEL_PACKAGE):
             # Of a composite too: the check refuses kernels for an op without an interface.
             kernels = kernels_of(type(self).__name__, package, check=self._layer)
             if self.interfaces:
-                sources.insert(0, kernels)
+                sources.insert(0, (package, kernels))
         # Replaced together, once every source is loaded and checked.
-        self._layers = tuple(self._layer(types) for types in sources)
+        self._layers = tuple(self._layer(types, source) for source, types in sources)
         self._kernel_package = package
         self._entries_by_call = {}
         self._built_entries = {}
 
     @classmethod
-    def _layer(cls, kernel_types: Mapping[str, type[Kernel]]) -> "_KernelLayer":
-        """*kernel_types* as one layer, its preferences closed and each kernel checked.
+    def _layer(
+        cls, kernel_types: Mapping[str, type[Kernel]], package: str | None = None
+    ) -> "_KernelLayer":
+        """The layer of *package*'s *kernel_types*, its preferences closed and each kernel checked.
 
         Raises:
             ValueError: What :meth:`_check_and_index_keys` raises.
@@ -599,6 +604,7 @@ class Op(ABC):
                     pending.extend(getattr(kernel_types[above], "preferred_over", ()))
             preferred[key] = frozenset(seen)
         return _KernelLayer(
+            package,
             MappingProxyType(dict(kernel_types)),
             MappingProxyType(preferred),
             cls._check_and_index_keys(kernel_types, preferred),
@@ -1483,6 +1489,23 @@ class Op(ABC):
                     if id(kernel) not in seen:
                         seen.add(id(kernel))
                         yield kernel
+
+    def serving_packages(self) -> frozenset[str]:
+        """The names of the kernel packages and targets this op and the sub-ops it holds have
+        built kernels from. A kernel that was built and never ran counts.
+
+        Empty until a call builds a kernel. The kernels an op written outside TileOPs brings
+        belong to no package.
+        """
+        names = set()
+        for op in self._walk_ops():
+            for entries in tuple(op._built_entries.values()):
+                for cls, *_ in tuple(entries):
+                    # Selection asks the layers in order, so the first that has the class served.
+                    names.add(next(x.package for x in op._layers if cls in x.kernel_types.values()))
+            if op._target_kernels:
+                names.add(op._serving_target)
+        return frozenset(names - {None})
 
     def _target_kernels_by_device(self) -> Iterator[tuple["Op", "torch.device", object]]:
         """Yield each kernel a target built for this op or the ops it runs, with the op that

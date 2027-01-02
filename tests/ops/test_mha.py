@@ -6,7 +6,7 @@ import torch
 from tests.workload_test_base import FixtureBase, check
 from tileops.attention import MHAPagedFwdOp
 from tileops.backend import OpNotAvailableError
-from workloads.attention.mha import MHADecodePagedWorkload
+from tileops.validation.workloads.attention.mha import MHADecodePagedWorkload
 
 
 class MHADecodePagedFixture(FixtureBase):
