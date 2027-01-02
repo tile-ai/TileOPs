@@ -4,7 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 import sglang
+import torch
 from sglang.srt.model_executor.cuda_graph_config import Backend, CudaGraphConfig, PhaseConfig
+from sglang.srt.model_executor.model_runner_components.weight_updater import (
+    _unsupported_derived_weight_cache_error,
+)
 from sglang.srt.models.registry import ModelRegistry
 
 import tileops_sglang
@@ -116,3 +120,12 @@ def test_deepseek_refuses_logits_at_prompt_positions(readout):
     _refuse_request(_manager("Qwen3_5ForConditionalGeneration"), asked, [1, 2])
     with pytest.raises(ValueError, match="positions"):
         _refuse_request(served, asked, [1, 2])
+
+
+@pytest.mark.parametrize("adapter", [Qwen3_5ForConditionalGeneration, DeepseekV4ForCausalLM])
+def test_sglang_refuses_to_update_the_weights(adapter):
+    """A load binds new tensors, and decode graphs captured before it keep the old ones'
+    addresses."""
+    served = adapter.__new__(adapter)
+    torch.nn.Module.__init__(served)
+    assert "does not update" in _unsupported_derived_weight_cache_error(served)

@@ -104,9 +104,9 @@ model, such as parallelism, speculative decoding, LoRA or model overrides other 
 `num_hidden_layers`, are neither supported nor refused.
 
 It refuses requests with input embeddings, of the whole prompt or of single tokens, or a
-bidirectional prompt prefix. With DeepSeek-V4-Flash it also refuses requests for logprobs with a
-`logprob_start_len`, whose positions may lie in the prompt, or for logits at chosen prompt
-positions, and updates of the weights while it runs.
+bidirectional prompt prefix, and updates of the weights while it runs. With DeepSeek-V4-Flash it
+also refuses requests for logprobs with a `logprob_start_len`, whose positions may lie in the
+prompt, or for logits at chosen prompt positions.
 
 ## Test
 
