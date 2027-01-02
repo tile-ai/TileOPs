@@ -90,26 +90,9 @@ kernels, which takes minutes while every request waits. Keep the kernel cache, a
 
 ## Limits
 
-With Qwen3.8-27B, the server refuses at startup:
-
-- tensor or pipeline parallelism;
-- a page size other than 64 or a running-request limit other than 1;
-- a prefill CUDA graph, a breakable decode CUDA graph or the radix cache;
-- unified memory, speculative decoding, multi-item scoring or embedding serving;
-- model overrides other than `language_model_only`.
-
-With DeepSeek-V4-Flash, the server refuses at startup:
-
-- SGLang's CUDA graphs, FlashInfer autotuning or the radix cache;
-- a context length that is not a multiple of 128;
-- tensor, pipeline or data parallelism, speculative decoding, LoRA or returned hidden states;
-- streaming sessions or more than one tokenizer worker;
-- model overrides other than `num_hidden_layers`.
-
-With either model, it refuses requests with input embeddings, of the whole prompt or of single
-tokens, or a bidirectional prompt prefix, and updates of the weights while it runs. With
-DeepSeek-V4-Flash it also refuses requests for logprobs with a `logprob_start_len`, whose positions
-may lie in the prompt, or for logits at chosen prompt positions.
+The models compute causal attention over token ids, on one GPU, and their weights stay fixed while
+the server runs. A setting known to need more of a model stops the server at startup, and such a
+request gets an error; both are named. Settings other than those under [Serve](#serve) are untested.
 
 ## Test
 
