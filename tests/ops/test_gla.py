@@ -632,7 +632,7 @@ def test_gla_fwd_roofline_counts_packed_states(seeded: bool) -> None:
 def test_gla_dense_prefill_matches_fla(
     dtype: torch.dtype, seq_len: int, dim: int, states: list[bool]
 ) -> None:
-    """Each of *states* is a program that compiles for a minute: whether a call has a state."""
+    """*states* lists whether each call passes a state; each value builds its own program."""
     torch.manual_seed(2160)
     workload = GLAFwdWorkload(2, seq_len, 4, dim, dim, dtype, has_initial_state=True)
     _skip_unless_kernel_serves(GLADensePrefillSubchunkKernel, workload)
