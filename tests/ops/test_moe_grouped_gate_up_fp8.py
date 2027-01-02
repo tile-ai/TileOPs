@@ -3,19 +3,12 @@
 import pytest
 import torch
 
-from tests.ops.moe_grouped_gemm_helpers import SIZES, contiguous_call, contiguous_layout
+from tests.ops.moe_grouped_gemm_helpers import SIZES, contiguous_layout, gate_up_workload
 from tests.workload_test_base import check
 from tileops.elementwise import SiLUAndMulFwdOp
 from tileops.moe import MaskedLayoutSpec, MoEGroupedGateUpFP8FwdOp, MoEGroupedGEMMFP8FwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
-from tileops.validation.workloads.moe import MoEGroupedGateUpFP8Workload, valid_rows
-
-_OP = "MoEGroupedGateUpFP8FwdOp"
-
-
-def _workload(layout: dict, sizes: list, **dims) -> MoEGroupedGateUpFP8Workload:
-    dims = {"N": 512, "K": 512, "swiglu_limit": 10.0, "eps": 1e-4, **dims}
-    return MoEGroupedGateUpFP8Workload(contiguous_call(_OP, layout, sizes, **dims))
+from tileops.validation.workloads.moe import valid_rows
 
 
 def _staged(layout, inputs, swiglu_limit: float, eps: float) -> tuple:
@@ -71,7 +64,7 @@ _LAYOUT_CASES = [
 def test_the_op_equals_the_staged_ops_bit_for_bit(layout: dict, sizes: list, dims: dict) -> None:
     """Short tight tails, an empty and a one-row expert, runs over several tiles and CTAs
     running several tasks; the clamp binds on some gate and up values."""
-    workload = _workload(layout, sizes, **dims)
+    workload = gate_up_workload(layout, sizes, **dims)
     spec = workload.call.arguments()["layout"]
     op = MoEGroupedGateUpFP8FwdOp(spec, 10.0, 1e-4)
     a, a_scale, b, b_scale, metadata = workload.gen_inputs()
@@ -91,7 +84,9 @@ def test_the_op_equals_the_staged_ops_bit_for_bit(layout: dict, sizes: list, dim
 @pytest.mark.sm90
 @pytest.mark.smoke
 def test_an_unclamped_zero_group_takes_the_eps_floor() -> None:
-    workload = _workload(contiguous_layout("tight", "physical_psum"), SIZES, swiglu_limit=0.0)
+    workload = gate_up_workload(
+        contiguous_layout("tight", "physical_psum"), SIZES, swiglu_limit=0.0
+    )
     op = MoEGroupedGateUpFP8FwdOp(**workload.call.arguments())
     inputs = list(workload.gen_inputs())
     # The 300-row expert's second group of gate rows.
@@ -108,7 +103,7 @@ def test_an_unclamped_zero_group_takes_the_eps_floor() -> None:
 @pytest.mark.smoke
 def test_the_tuned_op_matches_the_reference() -> None:
     """``request_tune`` times the kernel's candidates on the call's rows, then runs the best."""
-    workload = _workload(contiguous_layout("tight", "physical_psum"), SIZES)
+    workload = gate_up_workload(contiguous_layout("tight", "physical_psum"), SIZES)
     op = MoEGroupedGateUpFP8FwdOp(**workload.call.arguments())
     op.request_tune()
     check(workload, op, *workload.gen_inputs())

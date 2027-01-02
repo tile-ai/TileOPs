@@ -8,19 +8,14 @@ from tests.workload_test_base import check
 from tileops._ops.elementwise import (
     ErfFwdOp,
 )
-from tileops.validation.workloads.device import run_device
 from tileops.validation.workloads.elementwise import (
     UnaryActivationCase,
 )
 
 
-def _randn(n: int, dtype: torch.dtype) -> torch.Tensor:
-    return torch.randn(n, device=run_device(), dtype=dtype)
-
-
 def _erf_launch_bounds(n_total: int, dtype: torch.dtype) -> tuple[int, list]:
     """Check erf on *n_total* elements of *dtype*; return its program's threads and launch bounds."""
-    workload = UnaryActivationCase(n_total, dtype, "ErfFwdOp", gen_fn=_randn)
+    workload = UnaryActivationCase(n_total, dtype, "ErfFwdOp")
     op = ErfFwdOp()
     check(workload, op, *workload.gen_inputs())
     return elementwise_launch_bounds(op)

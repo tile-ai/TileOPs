@@ -35,7 +35,7 @@ def test_tune_configures_every_kernel_of_a_four_step_plan(monkeypatch: pytest.Mo
     tuned: list = []
 
     def fake_tune(self, _builder, candidates, seed_config, **_kwargs):
-        # Any candidate but the default, so keeping the defaults cannot pass.
+        # Any candidate but the default, so the config check fails on kept defaults.
         won = next(c for c in candidates if c != seed_config)
         tuned.append(won)
         return SimpleNamespace(config=won)
@@ -46,3 +46,8 @@ def test_tune_configures_every_kernel_of_a_four_step_plan(monkeypatch: pytest.Mo
     op = FFTC2CFwdOp()
     op.request_tune()
     check(FFTWorkload(x.shape[-1], x.dtype), op, x)
+    (kernel,) = op.iter_kernels()
+    assert kernel.config == {
+        "tile": tuple(won["tw"] for won in tuned),
+        "pad": tuple(tuple(won[k] for k in ("row", "grp") if k in won) for won in tuned),
+    }

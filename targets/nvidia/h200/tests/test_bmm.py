@@ -159,8 +159,8 @@ def test_bmm_general_kernel_defaults_to_16_rows_at_most_16_rows(
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 def test_bmm_template_runs_the_config_its_kernel_publishes(monkeypatch):
-    """The template launch follows the published config: the description of the first
-    launch compiles the same instantiation again, and another config compiles its own."""
+    """The template launch follows the published config: a second call builds nothing, and
+    another config compiles its own instantiation."""
     skip_off_a_132_sm_h200()
     built = record_specs(monkeypatch)
     workload = BMMWorkload(16, 512, 512, 1280, torch.bfloat16)
@@ -168,8 +168,7 @@ def test_bmm_template_runs_the_config_its_kernel_publishes(monkeypatch):
     op = BMMFwdOp()
     check(workload, op, *inputs)
     check(workload, op, *inputs)
-    first, again = built[0], built[-1]
-    assert again == first
+    (first,) = built
     (kernel,) = op.iter_kernels()
     kernel.config = {**kernel.config, "num_stages": first.num_stages - 1}
     check(workload, op, *inputs)

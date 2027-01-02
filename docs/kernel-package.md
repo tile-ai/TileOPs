@@ -42,8 +42,11 @@ op.serving_packages()  # {"acme-cuda"}
 
 ```bash
 pip install 'tileops[validation]'
+pip install --no-deps cupti-python==13.2.0
 python -m tileops.validation --target acme-cuda
 ```
+
+Timing reads CUPTI through `cupti-python`. Install it with `--no-deps`: its dependencies can replace the CUDA bindings that torch resolved.
 
 The command runs the workloads of every op the package registers. It checks each result against the op's reference within the op's tolerance, then times it, so a new kernel needs no test file of its own. `--op <name>` selects one op, `--verify-only` skips timing, and `--help` lists the other options; pytest receives the options the command leaves unlisted.
 

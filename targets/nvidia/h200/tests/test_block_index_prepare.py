@@ -2,15 +2,9 @@
 
 import pytest
 
-from tests.ops.block_index_prepare_helpers import block_index_workload
-from tests.workload_test_base import check
+from tests.ops.block_index_prepare_helpers import block_index_workload, check_block_index
 from tileops.attention import BlockIndexPrepareFwdOp
 from tileops.backend import OpNotAvailableError
-from tileops.validation.workloads.workload_base import with_written_inputs
-
-
-def _check(workload, op, inputs):
-    check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
 @pytest.mark.smoke
@@ -35,7 +29,7 @@ def test_block_index_prepare_dynamic_batch_capacity_and_table(shapes):
     generation = None
     for batch, keys in shapes:
         workload = block_index_workload(batch=batch, keys=keys, position=3)
-        _check(workload, op, workload.gen_inputs())
+        check_block_index(workload, op, workload.gen_inputs())
         (kernel,) = op.iter_kernels()
         if generation is None:
             generation = kernel._generation

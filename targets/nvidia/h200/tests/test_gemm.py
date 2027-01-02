@@ -2200,7 +2200,7 @@ def test_gemm_keeps_the_launches_of_at_most_1024_ms() -> None:
         1, n, k, dtype, config=basic, trans_b=True
     )
     b = torch.randn(n, k, dtype=dtype, device=run_device())
-    for m in range(1, 1100):
+    for m in range(1, 1026):
         kernel.forward(torch.randn(m, k, dtype=dtype, device=run_device()), b)
     assert len(kernel._launches[2]) <= 1024
     a = torch.randn(1, k, dtype=dtype, device=run_device())

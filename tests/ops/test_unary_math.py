@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from tests.ops.activation_helpers import randn
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.elementwise import (
     AbsFwdOp,
@@ -51,10 +52,6 @@ class MathFixture(FixtureBase):
     ]
 
 
-def _randn(n: int, dtype: torch.dtype) -> torch.Tensor:
-    return torch.randn(n, device=run_device(), dtype=dtype)
-
-
 def _positive(n: int, dtype: torch.dtype) -> torch.Tensor:
     return torch.rand(n, device=run_device(), dtype=dtype).clamp(min=0.01) + 0.01
 
@@ -83,23 +80,23 @@ def _make_math_test(n_total, dtype, gen_fn, op_cls):
 @pytest.mark.parametrize(
     "op_cls, gen_fn",
     [
-        pytest.param(ExpFwdOp, _randn, id="exp"),
+        pytest.param(ExpFwdOp, randn, id="exp"),
         pytest.param(LogFwdOp, _positive, id="log"),
         pytest.param(SqrtFwdOp, _positive, id="sqrt"),
         pytest.param(RsqrtFwdOp, _positive, id="rsqrt"),
-        pytest.param(AbsFwdOp, _randn, id="abs"),
-        pytest.param(NegFwdOp, _randn, id="neg"),
+        pytest.param(AbsFwdOp, randn, id="abs"),
+        pytest.param(NegFwdOp, randn, id="neg"),
         pytest.param(ReciprocalFwdOp, _nonzero, id="reciprocal"),
-        pytest.param(SignFwdOp, _randn, id="sign"),
-        pytest.param(SinFwdOp, _randn, id="sin"),
-        pytest.param(CosFwdOp, _randn, id="cos"),
-        pytest.param(FloorFwdOp, _randn, id="floor"),
-        pytest.param(CeilFwdOp, _randn, id="ceil"),
-        pytest.param(RoundFwdOp, _randn, id="round"),
-        pytest.param(TruncFwdOp, _randn, id="trunc"),
-        pytest.param(ErfFwdOp, _randn, id="erf"),
+        pytest.param(SignFwdOp, randn, id="sign"),
+        pytest.param(SinFwdOp, randn, id="sin"),
+        pytest.param(CosFwdOp, randn, id="cos"),
+        pytest.param(FloorFwdOp, randn, id="floor"),
+        pytest.param(CeilFwdOp, randn, id="ceil"),
+        pytest.param(RoundFwdOp, randn, id="round"),
+        pytest.param(TruncFwdOp, randn, id="trunc"),
+        pytest.param(ErfFwdOp, randn, id="erf"),
         pytest.param(Log1pFwdOp, _log1p_input, id="log1p"),
-        pytest.param(Expm1FwdOp, _randn, id="expm1"),
+        pytest.param(Expm1FwdOp, randn, id="expm1"),
     ],
 )
 @MathFixture
