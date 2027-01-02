@@ -15,19 +15,26 @@ from tests.ops.moe_staged_helpers import (
     check_every_defined_row_written,
     gemm_call,
 )
+from tests.run_device import requires_run_device
 from tests.tuning_stubs import FAIL_ON_SKIPPED_CANDIDATE
+from tests.workload_test_base import check
 from tileops._ops.moe import (
     ContiguousLayoutSpec,
     MoEGroupedGEMMFwdOp,
+    MoEPrePermuteWithScalesFwdOp,
 )
+from tileops.backend import BUILTIN
 from tileops.contracts.moe import (
     MGroupedGEMMCall,
 )
 from tileops.validation.workloads.moe import (
     MoEGroupedGEMMWorkload,
+    MoEPrePermuteWithScalesWorkload,
 )
 from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 from tileops_nvidia_h200.gemm.persistent.heuristics import GEMMType
+from tileops_nvidia_h200.moe.pre_permute_with_scales import MoEPrePermuteContiguousKernel
 
 
 def _specs_of_checked_rows(*args, **kwargs) -> list:
@@ -472,3 +479,41 @@ def test_grouped_gemm_refuses_what_the_template_cannot_run(layout, activation, f
     op = MoEGroupedGEMMFwdOp(spec, **({"activation": activation} if activation else {}))
     with pytest.raises(ValueError, match=reason):
         op.key_for("grouped_gemm", _grouped_call(**facts))
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+@requires_run_device
+@pytest.mark.parametrize("experts", [256, 1500])
+def test_pre_permute_compiles_once_per_schedule(
+    experts: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Token counts of several schedules, in an order that grows and shrinks, compile once a
+    schedule, one token's among them, and each call's result is its own, with fewer and with
+    more experts than a block has threads."""
+    compiled = []
+    compile_programs = MoEPrePermuteContiguousKernel._compile
+
+    def counted(self, config):
+        compiled.append(self)
+        return compile_programs(self, config)
+
+    monkeypatch.setattr(MoEPrePermuteContiguousKernel, "_compile", counted)
+    op = MoEPrePermuteWithScalesFwdOp(
+        ContiguousLayoutSpec.tight_physical_psum(), num_local_experts=experts, target=BUILTIN
+    )
+    for tokens in (4096, 1, 50, 257, 16400, 33, 600, 32, 512, 2047, 12289, 2048, 5, 4097):
+        call = manifest_call(
+            "MoEPrePermuteWithScalesFwdOp",
+            {"D": "float8_e4m3fn", "S": "float8_e8m0fnu"},
+            T=tokens,
+            H=64,
+            K=2,
+            G=2,
+            num_local_experts=experts,
+            some=["hidden_scales", "topk_weights"],
+            layout=TIGHT_MOE_GROUPED_GEMM,
+        )
+        workload = MoEPrePermuteWithScalesWorkload(call)
+        check(workload, op, *workload.gen_inputs())
+    assert len(compiled) == 9
