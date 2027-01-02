@@ -2644,7 +2644,8 @@ def test_gemm_bias_on_selected_kernels(
             False,
             True,
             False,
-            {**_PINGPONG, "block_n": 128},
+            # 64-column chunks: both consumers' float32 staging fits beside the ring.
+            {**_PINGPONG, "block_n": 128, "stage_n": 64},
             marks=pytest.mark.full,
             id="pingpong",
         ),
@@ -3013,11 +3014,13 @@ def test_gemm_builds_an_entry_per_config_and_a_program_per_m_facts(
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.smoke
-def test_gemm_split_k_respects_static_launcher_precedence() -> None:
-    """A higher-priority static launcher still needs the exact M with coop2_splitk set."""
-    for flag in ("coop2s", "coop2", "coop2_swap", "pingpong"):
+def test_gemm_split_k_respects_launcher_precedence() -> None:
+    """With coop2_splitk set, a launcher tried first keeps its own facts: the exact M for a
+    static one, B's eviction for a persistent grid."""
+    for flag in ("coop2s", "coop2_swap", "coop2", "pingpong"):
         cfg = {flag: True, "coop2_splitk": True}
-        assert GEMMTMAKernel.m_facts(cfg, 129, torch.bfloat16, False) is None, flag
+        facts = GEMMTMAKernel.m_facts(cfg, 129, torch.bfloat16, False)
+        assert facts == (None if flag in ("coop2s", "coop2_swap") else ("evict_first",)), flag
 
 
 @pytest.mark.in_tree_kernels
@@ -3106,10 +3109,88 @@ def test_gemm_entry_shared_across_ms_serves_each_m_after_its_config_changes(
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
+    ("flag", "trans_a", "n", "k", "ms"),
+    [
+        # Narrow tiles over 7, 12 and 8 rows: three schedules of one program.
+        pytest.param(
+            "coop2", False, 8192, 5120, (1409, 772, 1927), marks=pytest.mark.smoke, id="coop2"
+        ),
+        # B is evicted first over up to two row tiles.
+        pytest.param(
+            "coop2",
+            False,
+            16480,
+            5120,
+            (256, 385, 193),
+            marks=pytest.mark.full,
+            id="coop2-eviction",
+        ),
+        pytest.param(
+            "pingpong", False, 8192, 5120, (1542, 1283, 2305), marks=pytest.mark.full, id="pingpong"
+        ),
+        pytest.param("swap_ab", False, 5120, 6144, (8, 3, 5), marks=pytest.mark.full, id="swap-ab"),
+        # A uniform grid 28 tiles wide.
+        pytest.param("coop2", True, 7168, 4096, (688, 928), marks=pytest.mark.full, id="coop2-tn"),
+    ],
+)
+def test_gemm_entry_runs_each_m_on_a_program_per_m_facts(
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str,
+    trans_a: bool,
+    n: int,
+    k: int,
+    ms: tuple[int, ...],
+) -> None:
+    """Calls whose selector configs differ only in a persistent grid's schedule, or not at
+    all, run one entry and a program per facts of M, each M's result its own."""
+    built = _counting_launcher(monkeypatch)
+    dtype = torch.bfloat16
+    trans_b = not trans_a
+    op = GEMMFwdOp(trans_a=trans_a, trans_b=trans_b, target=BUILTIN)
+    facts = set()
+    for m in ms:
+        workload = GEMMWorkload(m, n, k, dtype, trans_a, trans_b)
+        check(workload, op, *workload.gen_inputs())
+        call = GEMMCall(
+            m=m, n=n, k=k, dtype=dtype, trans_a=trans_a, trans_b=trans_b, device=run_device()
+        )
+        cfg = GEMMTMAKernel.selected_config(m, n, k, trans_a, trans_b, dtype, call)
+        facts.add(GEMMTMAKernel.m_facts(cfg, m, dtype, trans_a))
+    if call.calibration != "h200" or call.sm_count != 132:
+        return
+    (kernel,) = op.iter_kernels()
+    assert kernel.config.get(flag) is True
+    assert len(built) == len(facts) < len(ms)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.smoke
+def test_gemm_keeps_the_launches_of_at_most_1024_ms() -> None:
+    """A kernel launched over more distinct Ms than it keeps launches for still serves the
+    first M again."""
+    n, k, dtype = 256, 256, torch.bfloat16
+    basic = {"block_m": 64, "block_n": 128, "block_k": 64, "num_stages": 2, "panel_size": 0}
+    kernel = GEMMTMAKernel(  # lint: test-placement allow: the op spreads Ms over entries
+        1, n, k, dtype, config=basic, trans_b=True
+    )
+    b = torch.randn(n, k, dtype=dtype, device=run_device())
+    for m in range(1, 1100):
+        kernel.forward(torch.randn(m, k, dtype=dtype, device=run_device()), b)
+    assert len(kernel._launches[2]) <= 1024
+    a = torch.randn(1, k, dtype=dtype, device=run_device())
+    torch.testing.assert_close(kernel.forward(a, b), a @ b.T, rtol=1e-2, atol=1e-2)
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.sm90
+@pytest.mark.parametrize(
     ("n", "k", "ms"),
     [
         pytest.param(8192, 5120, (100, 121), marks=pytest.mark.smoke, id="basic"),
         pytest.param(5120, 17408, (11, 9), marks=pytest.mark.full, id="split-k"),
+        # One coop2 program, its narrow schedule bound into each graph.
+        pytest.param(8192, 5120, (772, 1409), marks=pytest.mark.full, id="coop2"),
     ],
 )
 def test_gemm_graphs_of_two_ms_replay_one_program(
