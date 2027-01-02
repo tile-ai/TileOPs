@@ -49,4 +49,4 @@ A call is supported under these conditions:
 
 ## Writing an op outside TileOPs
 
-A new op subclasses `tileops.authoring.Op`. It provides its spec as the class attribute `spec`, in the schema of a manifest entry ([manifest.md](design/manifest.md)), its kernels in `kernel_types`, and the places it calls one in `interfaces`. Its `forward` gets each kernel from `kernel_for(interface, call)`. The op is then called like a built-in one.
+A new op subclasses `tileops.authoring.Op`. It provides its spec as the class attribute `spec`, in the schema of a manifest entry ([manifest.md](design/manifest.md)), its kernels in `kernel_types`, and the places it calls one in `interfaces`. Its `__init__` assigns the spec's parameters, then calls `super().__init__(target=target)`. Its `forward` gets each kernel from `kernel_for(interface, call)`. The op is then called like a built-in one.
