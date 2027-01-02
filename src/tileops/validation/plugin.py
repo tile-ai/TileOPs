@@ -193,7 +193,7 @@ def pytest_runtest_call(item):
 
 
 def pytest_terminal_summary(terminalreporter) -> None:
-    """List what the validation suite found of each case: checked, run by whom, device time."""
+    """List what the validation suite found of each case: checked, whose kernels, device time."""
     rows = []
     for outcome in ("passed", "failed"):
         for report in terminalreporter.getreports(outcome):
@@ -204,7 +204,7 @@ def pytest_terminal_summary(terminalreporter) -> None:
                 rows.append((name, outcome, found["checked"], found["served_by"], time))
     if not rows:
         return
-    rows.insert(0, ("case", "result", "checked", "run by", "device ms"))
+    rows.insert(0, ("case", "result", "checked", "built by", "device ms"))
     widths = [max(len(row[i]) for row in rows) for i in range(4)]
     terminalreporter.section("validation")
     for row in rows:

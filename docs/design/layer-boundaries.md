@@ -22,7 +22,7 @@ their internals, so each can be replaced without touching the others.
 
 - Kernels do not import ops at run time; benchmarks, workloads, models and integrations reach ops only through the public op interface.
 - A kernel package, `targets/<vendor>/<device>/`, imports from the core only `tileops.contracts`, `tileops._kernels`, `tileops._perf`, `tileops.backend`, `tileops.manifest` and `tileops.trace`. The core imports no kernel package: it finds kernels through the registry.
-- `src/tileops/validation/` reaches ops only through the public op interface, and nothing else under `src/tileops/` imports it: running an op needs nothing of it.
+- `src/tileops/validation/` imports no kernel and no internal op module, and nothing else under `src/tileops/` imports it: running an op needs nothing of it.
 - Code under `src/tileops/` or `targets/` imports no inference engine.
 - Code under `src/tileops/` or `targets/` imports a single-underscore symbol only from a module in its own package directory.
 
@@ -102,10 +102,11 @@ package in another repository is held to the same references and tolerances. It 
 cases of an op, the runner that verifies and times an implementation, and the command
 `python -m tileops.validation`. Tests and benchmarks use it; it imports neither.
 
-A validated case names the packages whose kernels ran it. A case that another package
-served, or whose reference gave no result, is not validated, whatever its output.
+A case for which the op built a kernel of another package, or whose reference gave no
+result, is not validated, whatever its output.
 
-Competitors stay in `benchmarks/`: validation compares an op with its reference alone.
+Benchmarks choose the competitors and pass them to the runner; the command compares an op
+with its reference alone.
 
 → Guide: [kernel-package.md](../kernel-package.md)
 
