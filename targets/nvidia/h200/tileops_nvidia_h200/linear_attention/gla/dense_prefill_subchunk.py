@@ -13,7 +13,7 @@ from tileops.contracts.linear_attention import GLACall, GLAFwdInterface
 from tileops_nvidia_h200.linear_attention._common import StateInput, gla_dense_refusal
 from tileops_nvidia_h200.linear_attention.gla.chunk_fwd import GLATuningSweep
 from tileops_nvidia_h200.linear_attention.gla.pass_configs import PASS_CONFIGS
-from tileops_nvidia_h200.linear_attention.v_tile import GEMM_MIN_N, min_gemm_n
+from tileops_nvidia_h200.linear_attention.value_tile import GEMM_MIN_N, min_gemm_n
 
 __all__ = ["GLADensePrefillSubchunkKernel"]
 

@@ -172,9 +172,8 @@ def _chunk_inverse(l, beta, row, nb, xb, out, stage, t, barrier, dtype):
 
     With Ld the 16 x 16 diagonal blocks of L, Lo the rest, Xd = (I + Ld)^-1 and N = Xd Lo:
     I + L = (I + Ld)(I + N), N is strictly block lower so N^4 = 0, and T = (I - N + N^2 - N^3)
-    Xd. Xd is block diagonal, so warp w forms Xd_w and its own row blocks N_wj = Xd_w Lo_wj
-    alone. Block (w, j) of T then needs only N_10, N_20, N_21 and Xd_0 to Xd_2 from the other
-    warps:
+    Xd. Warp w forms Xd_w and its row blocks N_wj = Xd_w Lo_wj alone; its blocks of T then need
+    only N_10, N_20, N_21 and Xd_0 to Xd_2 from the other warps:
 
         T_ww = Xd_w;  T_10 = -N_10 Xd_0;
         T_20 = (N_21 N_10 - N_20) Xd_0;  T_21 = -N_21 Xd_1;
@@ -183,7 +182,7 @@ def _chunk_inverse(l, beta, row, nb, xb, out, stage, t, barrier, dtype):
 
     every Xd_j taken as Xd_j diag(beta_j). Every product takes float16 operands and
     accumulates in float32. Block (w, b) of a 64 x 64 accumulator is registers 8 b to 8 b + 7
-    of warp w: the eight floats a 16 x 16 mma.sync accumulator holds.
+    of warp w, as a 16 x 16 mma.sync accumulator holds them.
     """
     warp = t // 32
     lane = t % 32
@@ -604,11 +603,10 @@ def _build_fused_prefill_kernel(
     # producer thread lags a whole ring behind and waits on a release that never comes.
     producer_lanes = 32 if products else chunk
 
-    # Registers a thread of each group may hold. A state group keeps S^T (64 floats), its
-    # bfloat16 copy and three 64 x 64 accumulators live at once; the auxiliary group's inverse
-    # fits in 104; the producer only issues copies and scalar work. Under products the lone
-    # state group and the output group, which holds one accumulator, share what the second
-    # state group and the inverse leave.
+    # Registers a thread of each group may hold. A state group keeps S^T (64 floats), its bfloat16
+    # copy and three 64 x 64 accumulators live at once; the auxiliary group's inverse fits in 104;
+    # the producer issues copies and scalar work. Under products the lone state group and the output
+    # group share what the others leave.
     state_regs, aux_regs, producer_regs = 192, 104, 24
     if products:
         state_regs, aux_regs, producer_regs = 232, 160, 40

@@ -15,13 +15,11 @@ def _case(tokens=17, streams=4, hidden=2560):
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "streams,hidden",
-    [pytest.param(2, 2560, marks=pytest.mark.smoke), pytest.param(4, 513, marks=pytest.mark.full)],
-)
-def test_gated_stream_mean_refusal(streams, hidden):
-    with pytest.raises(OpNotAvailableError, match="four streams"):
-        GatedStreamMeanFwdOp()(*_case(streams=streams, hidden=hidden).gen_inputs())
+@pytest.mark.smoke
+def test_gated_stream_mean_refusal():
+    for streams, hidden in ((2, 2560), (4, 513)):
+        with pytest.raises(OpNotAvailableError, match="four streams"):
+            GatedStreamMeanFwdOp()(*_case(streams=streams, hidden=hidden).gen_inputs())
 
 
 @pytest.mark.in_tree_kernels

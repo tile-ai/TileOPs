@@ -11,7 +11,7 @@ from tileops.contracts.attention import (
     FP8LightningIndexerCall,
     FP8LightningIndexerFwdInterface,
 )
-from tileops_nvidia_h200.attention.ws_roles import mark_role_branches
+from tileops_nvidia_h200.attention.warpgroup_roles import mark_role_branches
 from tileops_nvidia_h200.constants import SETMAXNREG_GRANULARITY, SM90_REGISTERS
 
 __all__ = [
@@ -383,10 +383,8 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
         # The roles synchronize by mbarriers; an inserted CTA-wide barrier between the serving
         # warpgroup's loop and the consumers' would deadlock them.
         tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
-        # Every global load outside TMA reads a query row below seq_len by its clamp, and not
-        # below 0 since each CTA's query block is below q_blocks. TileLang's own check, unable
-        # to bound that block, puts each window and weight load behind its own branch, which
-        # serializes the window loads before the CTA barrier.
+        # Global loads outside TMA are in range by their clamp and by q_blocks. TileLang's own check
+        # would put each window and weight load behind a branch, which serializes the window loads.
         tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
     },
     compile_flags=list(CUDA_COMPILE_FLAGS),

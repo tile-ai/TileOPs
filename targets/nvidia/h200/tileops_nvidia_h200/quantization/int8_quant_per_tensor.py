@@ -179,10 +179,9 @@ def _int8_quant_per_tensor_kernel(n: int, dtype: str, grid: int, threads: int):
                     acc[c] = 0
                 for c in T.serial(width):
                     extra[0, c] = T.cast(0, held)
-                # The ragged tile, or the tail past the last whole tile, which is shorter
-                # than a tile and ends in a partial vector when ``n`` is not a whole number
-                # of vectors. Only the last CTA has a tail, and it has no ragged tile. Both
-                # are read first and held in registers.
+                # The ragged tile, or the tail past the last whole tile, which ends in a partial
+                # vector when ``n`` is not a whole number of vectors. Only the last CTA has a tail,
+                # and it has no ragged tile. Both are read first and held in registers.
                 if ragged > 0 and bx < ragged:
                     load16_evict_first(extra, (0, 0), x, at(whole, bx, tx))
                 if tail > 0 and bx == grid - 1:

@@ -164,7 +164,7 @@ How to write each element:
 Two that bite:
 
 - **Double every backslash.** A docstring is a regular string literal, so
-  `\\times` is a tab followed by `imes`. Write `\\\\times`, or make the docstring raw.
+  `\times` is a tab followed by `imes`. Write `\\times`, or make the docstring raw.
 - **A shape is a product of dimensions.** `` `(flops, bytes)` `` is a return pair
   and stays code.
 

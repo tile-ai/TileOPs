@@ -35,9 +35,8 @@ def _max_pool2d_register_kernel(
 
     A thread owns ``outputs`` outputs of one output row: a ``run`` of each input row
     its windows span, ``pad_w`` elements before it and ``after`` past it, held in
-    ``window`` in float32. A row or column past the plane is read at the plane's edge
-    and reports that edge's position: padding is at most half a window, so that edge
-    lies in the same window, and neither the maximum nor its position changes. The
+    ``window`` in float32. A row or column past the plane reads the plane's edge, which lies in
+    the same window since padding is at most half a window, so the result does not change. The
     program also returns the positions when ``with_indices``. ``load_policy`` names the
     L2 policy of the 16-byte row loads: ``evict_first``, ``evict_last`` or ``default``.
     """
@@ -102,11 +101,10 @@ def _max_pool2d_register_kernel(
                         window[pad_w + run + i] = T.cast(
                             x[plane, row, column(start, pad_w + run + i)], ACCUM_DTYPE
                         )
-                # Taps in torch's order, row by row, left to right. Strict > keeps the
-                # first maximum; a NaN takes the position and holds it, so the last NaN
-                # in the window wins. The test is written inline so that it lowers to FSEL.
-                # The first tap seeds the window, so a window of nothing but -inf reports
-                # it, as torch does; the explicit unroll folds the test away.
+                # Taps in torch's order, row by row. Strict > keeps the first maximum; a NaN takes
+                # the position and holds it, so the last NaN in the window wins. The first tap seeds
+                # the window, so one of nothing but -inf reports it, as torch does. The test is
+                # inline so that it lowers to FSEL.
                 for e in T.unroll(outputs, explicit=True):
                     for kw in T.unroll(kernel_w, explicit=True):
                         tap = window[e * stride_w + kw]

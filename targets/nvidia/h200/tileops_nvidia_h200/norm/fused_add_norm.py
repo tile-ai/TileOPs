@@ -31,7 +31,7 @@ from tileops_nvidia_h200.norm._config import (
     select_row_configs,
 )
 from tileops_nvidia_h200.norm.layer_norm import _LayerNormRowsKernel
-from tileops_nvidia_h200.norm.layer_norm_held import FusedAddLayerNormHeldKernel
+from tileops_nvidia_h200.norm.layer_norm_register import FusedAddLayerNormHeldKernel
 from tileops_nvidia_h200.tiling import ALIGNMENT, align_up
 from tileops_nvidia_h200.warp_reduce import warp_reduce
 
@@ -198,15 +198,12 @@ def _rms_span(n: int) -> int:
 def _fused_add_rms_norm_kernel(N, eps, dtype, splits, vec, zero_centered, round_before_norm):
     """Return the factory for one CTA per ``(row, chunk)`` pair.
 
-    A CTA reduces a whole row and writes one chunk of it. Nothing is written until the
-    reduction has settled, so the two reads and the two writes reach memory as two runs
-    rather than interleaved.
+    A CTA reduces a whole row and writes one chunk of it, writing nothing until the reduction
+    has settled, so reads and writes reach memory as separate runs. With ``splits > 1`` the
+    CTAs sharing a row each reduce the whole row, which L2 serves.
 
-    Only the schedule rounds the width up. Masked reads contribute zero to the sum of
-    squares, and both outputs keep the input width without staging padded tensors.
-
-    With ``splits > 1`` the CTAs sharing a row each reduce the whole row, paying reads
-    that L2 serves to put a single row on more than one SM in one launch.
+    Only the schedule rounds the width up: masked reads contribute zero to the sum of
+    squares, and both outputs keep the input width.
     """
     N_padded = _rms_span(N)
     chunk = N_padded // splits

@@ -29,12 +29,12 @@ from tileops.attention import (
 )
 from tileops.validation import api as bench
 from tileops.validation.timing import bench_device
-from tileops.validation.workloads.attention.gqa.bwd import GQABwdCall
 from tileops.validation.workloads.attention.gqa.dense import (
     GQADenseDecodeCall,
     GQADensePrefillCall,
     GQADenseWithLSECall,
 )
+from tileops.validation.workloads.attention.gqa.dense_bwd import GQABwdCall
 from tileops.validation.workloads.attention.gqa.varlen import (
     GQAVarlenCall,
     GQAVarlenScaledCall,

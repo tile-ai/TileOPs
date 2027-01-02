@@ -227,11 +227,9 @@ def _gla_fwd_output_kernel(
 
     One block a (batch, head, chunk). The causal attention A[i, j] = scale * sum_d q[i, d]
     k[j, d] exp(g[i, d] - g[j, d]) is a tensor-core product of the factors q * exp(g) and
-    k * exp(-g) while the chunk's gate decay keeps both representable; a chunk that decays
-    further takes the exact per-pair form. Each factor is held as a bfloat16 pair, its
-    leading part and the remainder, and the product sums the three terms that carry
-    float32-level precision: bfloat16 has float32's exponent range, which the factors span.
-    The factors are formed and multiplied 64 key channels at a time.
+    k * exp(-g); a chunk whose decay leaves either unrepresentable takes the exact per-pair
+    form. Each factor is held as a bfloat16 pair, its leading part and the remainder, which
+    keeps float32-level precision. The factors are multiplied 64 key channels at a time.
     """
     accum_dtype = "float32"
     num_chunks = seq_len // chunk_size

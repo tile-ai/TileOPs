@@ -149,14 +149,13 @@ def _gla_bwd_chunk_kernel(
     - dg_t = sum_{t' >= t} (q dq - k dk_intra) + sum_{t' < t} k dk_state, the last row also
       taking exp(G_last) sum_v S D, where dk_state is dk's term in D and dk_intra the rest.
 
-    Products with q exp(G) and k exp(-G) run on tensor cores; a chunk whose decay leaves
-    those factors unrepresentable takes the exact per-pair form. A 16-bit input holds each
-    factor and dA as a bfloat16 pair, which keeps float32-level precision.
+    A chunk whose decay leaves q exp(G) or k exp(-G) unrepresentable takes the exact per-pair
+    form instead of tensor cores. A 16-bit input holds each factor and dA as a bfloat16 pair,
+    which keeps float32-level precision.
 
-    With *late_dv_state*, dv's state term follows v's last product, so the decayed keys take
-    v's place in shared memory; every accumulator takes the same products in the same order.
-    With *compact*, factors are recomputed and state operands reloaded to shorten their
-    shared-memory lifetimes without changing any accumulator's product order.
+    *late_dv_state* stores the decayed keys in v's place once v is spent, and *compact*
+    recomputes factors and reloads state operands. Both save shared memory and keep every
+    accumulator's product order.
     """
     accum_dtype = "float32"
     # Every product into an accumulator must run on one instruction type.

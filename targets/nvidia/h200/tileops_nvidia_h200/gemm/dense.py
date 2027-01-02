@@ -391,11 +391,10 @@ def _gemm_kernel(
                     smem.append(c_smem)
                 T.annotate_layout({buf: tilelang.layout.make_swizzled_layout(buf) for buf in smem})
                 if native_wgmma:
-                    # The accumulator layout T.wgmma_gemm gives a 64 x block_n tile; the
-                    # native WGMMA writes the same registers. TileLang copies a 16-bit tile out
-                    # with stmatrix, which places the warpgroup by the branch's threads, and
-                    # a float32 one with a loop over the layout's own threads, which must be
-                    # the consumer's: from threads 0-127 it stores nothing.
+                    # The accumulator layout T.wgmma_gemm gives a 64 x block_n tile. TileLang copies
+                    # a float32 tile out with a loop over the layout's own threads, which must be
+                    # the consumer's; stmatrix (16-bit) places the warpgroup by the branch's
+                    # threads.
                     T.annotate_layout(
                         {
                             c_local: native_acc_layout(
@@ -748,11 +747,10 @@ def _gemm_coop2_kernel(
         # of K over 64-wide K steps; other K steps keep T.wgmma_gemm.
         wide_wgmma = (256 % block_n or mixed) and block_k == 64
 
-        # The accumulator layout T.wgmma_gemm gives one consumer's 64 x block_n tile; the
-        # native WGMMA writes the same registers. TileLang places the warpgroup by the branch's
-        # threads when it copies a 16-bit tile out with stmatrix, or a float32 one in
-        # chunks, but copies a whole float32 tile with a loop over the layout's own
-        # threads: then the layout starts at the consumer's first thread.
+        # The accumulator layout T.wgmma_gemm gives one consumer's 64 x block_n tile. TileLang
+        # copies a whole float32 tile out with a loop over the layout's own threads, so that layout
+        # starts at the consumer's first thread; the other copies place the warpgroup by the
+        # branch's threads.
         acc_first = WARPGROUP_THREADS if not cast and n_chunks == 1 else 0
 
         # TMA addresses the output only where its rows are a whole number of 16-byte
@@ -3032,20 +3030,17 @@ def _gemv_row_kernel(
 ) -> Callable:
     """One-row GEMV, ``c[0, :] = a[0, :] @ b.T``, each row split over ``split`` warps.
 
-    A row's products are added in the order :func:`_gemm_small_batch_kernel` adds them with
+    The products are added in the order :func:`_gemm_small_batch_kernel` adds them with
     ``reduce_threads`` threads, so both give the same bits: ring lane ``t`` sums K positions
     ``[i * reduce_threads * 8 + t * 8, +8)`` in order of ``i``, each warp of lanes folds its
     sums from the farthest lane, and the warps' sums are added pairwise from the farthest.
-    Each of a row's warps stands in for ``reduce_threads / 32 / split`` of the ring's warps:
-    its lanes load their 16-byte slices straight into registers, ``depth / split`` slices a
-    burst, and a split row's warps hand their sums to its first warp through shared memory.
-    An unsplit warp holds ``rows`` rows. A warp unrolls its bursts where
-    :func:`gemv_unrolled` says it fits. A build asks ptxas for the blocks an SM
-    :func:`gemv_row_bound` gives it. Buffer extents predicate the K-tail loads, which read
-    zero. A nonzero *bias_len* adds ``bias[col]``, or ``bias[0]`` at 1, after the reduction;
-    C is *out_dtype*, or *dtype* when it is ``None``. Under *pdl* every thread first lets the
-    next kernel launch, then waits for the previous one: ``b`` is read after the wait too,
-    since loading it before slowed decode seams.
+    Each of a row's warps stands in for ``reduce_threads / 32 / split`` of the ring's warps and
+    loads ``depth / split`` 16-byte slices a lane per burst; an unsplit warp holds ``rows`` rows.
+
+    Buffer extents predicate the K-tail loads, which read zero. A nonzero *bias_len* adds
+    ``bias[col]``, or ``bias[0]`` at 1, after the reduction; C is *out_dtype*, or *dtype* when
+    it is ``None``. Under *pdl* every thread first lets the next kernel launch, then waits for
+    the previous one; ``b`` is read after the wait too, since loading it before slowed decode.
 
     Returns:
         JIT factory taking ``(reduce_threads, warps, rows, depth, split)`` and producing C:

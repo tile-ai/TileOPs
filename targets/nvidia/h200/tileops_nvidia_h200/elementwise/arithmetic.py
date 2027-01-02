@@ -257,23 +257,18 @@ _NUDGED_QUOTIENT = {"float16": float(1 << 8), "bfloat16": float(1 << 11)}
 def _nudged_floor(num, den, dtype, fast_body):
     """``(fast_body(k, q), holds)``, with ``k = floor(a / b)`` wherever ``holds``.
 
-    For two operands of 16-bit *dtype*, with ``q`` the quotient ``a * (1 / b)``.
-    Operands of p significant bits leave a quotient that is not whole at least
-    ``2**-p`` of itself, or ``2**-p``, from every whole number, so below the limit it
-    is further from one than the error of ``q`` plus the nudge. The nudge lifts an
-    exact whole quotient ``q`` left short back onto it, so the floor of the nudged
-    quotient is k, and a nonzero ``q`` carries the sign of ``a / b``. ``holds`` fails
-    on a zero, NaN or infinite ``q`` and on one past the limit: every zero, infinite
-    or NaN operand, every quotient that underflows and every divisor
-    ``T.fast_rcp`` does not cover. It also fails on a ``|q|`` of at most ``2**-26`` of
-    the limit, where ``|q| - limit / 2`` rounds to ``-limit / 2``; such a quotient takes
-    the IEEE tier.
+    For two operands of 16-bit *dtype*, with ``q`` the quotient ``a * (1 / b)``. A quotient of
+    p-bit operands that is not whole lies at least ``2**-p`` of itself, or ``2**-p``, from
+    every whole number, which below the limit exceeds the error of ``q`` plus the nudge. The
+    nudge lifts an exact whole quotient ``q`` left short back onto it. ``holds`` fails on a
+    zero, NaN or infinite ``q`` and on one past the limit, which covers every zero, infinite or
+    NaN operand and every divisor ``T.fast_rcp`` does not cover. It also fails on a ``|q|`` of
+    at most ``2**-26`` of the limit, where ``|q| - limit / 2`` rounds to ``-limit / 2``.
     """
     half = T.cast(_NUDGED_QUOTIENT[str(dtype)] / 2, "float32")
-    # One reciprocal serves every element that shares b. ``T.fast_rcp`` is one MUFU.RCP,
-    # two ulp for a normal b whose reciprocal is normal; it reads a subnormal b as a zero
-    # and returns an infinity, and returns a zero for a reciprocal that would be
-    # subnormal. ``holds`` refuses both, so those operand pairs reach the exact body.
+    # One reciprocal serves every element that shares b. ``T.fast_rcp`` is two ulp for a normal b
+    # whose reciprocal is normal; it gives an infinity for a subnormal b and a zero for a subnormal
+    # reciprocal. ``holds`` refuses both, so those pairs reach the exact body.
     quotient = num * T.fast_rcp(den)
 
     def value(q):

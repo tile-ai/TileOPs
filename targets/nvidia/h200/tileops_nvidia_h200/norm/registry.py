@@ -14,7 +14,7 @@ from tileops_nvidia_h200.norm.batch_norm_train import (
 from tileops_nvidia_h200.norm.batch_norm_train_split import BatchNormFwdTrainSplitKernel
 from tileops_nvidia_h200.norm.batch_norm_train_wide import BatchNormFwdTrainWideKernel
 from tileops_nvidia_h200.norm.fused_add_norm import FusedAddLayerNormKernel, FusedAddRMSNormKernel
-from tileops_nvidia_h200.norm.fused_add_rms_norm_quant import (
+from tileops_nvidia_h200.norm.fused_add_rms_norm_per_token_quant import (
     FusedAddRMSNormPerTokenQuantKernel,
     FusedAddRMSNormPerTokenQuantStreamKernel,
 )
@@ -29,13 +29,13 @@ from tileops_nvidia_h200.norm.instance_norm import (
     InstanceNormNoAffineKernel,
 )
 from tileops_nvidia_h200.norm.layer_norm import LayerNormKernel
-from tileops_nvidia_h200.norm.layer_norm_held import (
+from tileops_nvidia_h200.norm.layer_norm_register import (
     AdaLayerNormHeldKernel,
     AdaLayerNormZeroHeldKernel,
     FusedAddLayerNormHeldKernel,
     LayerNormHeldKernel,
 )
-from tileops_nvidia_h200.norm.layer_norm_warp_row import LayerNormWarpRowKernel
+from tileops_nvidia_h200.norm.layer_norm_warp_rows import LayerNormWarpRowKernel
 from tileops_nvidia_h200.norm.rms_norm import (
     RMSNormKernel,
     RMSNormPairedKernel,

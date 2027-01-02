@@ -17,10 +17,9 @@ from tileops_nvidia_h200.constants import WARP_LANES
 
 __all__ = ["HyperConnectionHeadKernel"]
 
-# Bounds are checked only where written here: every access is in bounds by a clamped index or
-# a written compare. TileLang's own check guards each clamped hidden_states row with rows >= 1,
-# and nvcc duplicates the streamed K loop on that guard; the copy that never runs holds every
-# hc_fn vector at once and sets the program's register count.
+# Every access is in bounds by a clamped index or a written compare. TileLang's own check would
+# guard each hidden_states row with rows >= 1, and nvcc would duplicate the streamed K loop on that
+# guard; the copy that never runs sets the program's register count.
 _UNCHECKED = {tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True}
 
 
@@ -320,10 +319,9 @@ class HyperConnectionHeadKernel(Kernel, HyperConnectionHeadFwdInterface):
             # No streams: each token's weighted sum is empty.
             return torch.zeros(shape, dtype=torch.bfloat16, device=hidden_states.device)
         tokens = hidden_states.numel() // (self.n * self.c)
-        # (kind, tokens a CTA, most tokens an SM): the first program whose bound covers the
-        # call serves it. More tokens a CTA share each hc_fn vector among more tokens; fewer
-        # keep enough CTAs to fill the SMs, and a resident CTA, all of whose loads are in
-        # flight at once, needs fewer of them than a streamed one.
+        # (kind, tokens a CTA, most tokens an SM): the first program whose bound covers the call
+        # serves it. More tokens a CTA share each hc_fn vector; fewer keep enough CTAs to fill the
+        # SMs. A resident CTA has all its loads in flight at once, so fewer of them do.
         programs = (
             ("resident", 1, 1),
             ("resident", 2, 2),

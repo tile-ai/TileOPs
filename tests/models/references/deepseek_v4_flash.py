@@ -18,7 +18,7 @@ import types
 import torch
 
 from tests.models.references.checkpoint import dequant_blocks
-from tileops.validation.workloads.quantization.fp8_quant import fp8_quant_per_group
+from tileops.validation.workloads.quantization.fp8_quant_per_token_group import fp8_quant_per_group
 from tileops.validation.workloads.quantization.quantize import fp4_quant_per_group, unpack_e2m1
 from tileops.validation.workloads.sequence_modeling.hyper_connection import hc_split_mixes
 from tileops.validation.workloads.transform import hadamard_transform

@@ -18,8 +18,7 @@ from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops.contracts.linear_attention import DeltaNetChunkBwdInterface, DeltaNetChunkCall
 from tileops_nvidia_h200.linear_attention._common import head_count_refusal
 from tileops_nvidia_h200.linear_attention.deltanet.autotune import tune_program
-from tileops_nvidia_h200.linear_attention.deltanet.compute_w_u_bwd import compute_w_u_bwd_tl
-from tileops_nvidia_h200.linear_attention.deltanet.walk import (
+from tileops_nvidia_h200.linear_attention.deltanet.chunk_walk import (
     extent_refusal,
     walk_block_v,
     walk_block_v_options,
@@ -28,7 +27,8 @@ from tileops_nvidia_h200.linear_attention.deltanet.walk import (
     walk_threads,
     walk_tl,
 )
-from tileops_nvidia_h200.linear_attention.v_tile import (
+from tileops_nvidia_h200.linear_attention.deltanet.compute_w_u_bwd import compute_w_u_bwd_tl
+from tileops_nvidia_h200.linear_attention.value_tile import (
     fit_launches,
     gemm_threads,
     min_gemm_n,

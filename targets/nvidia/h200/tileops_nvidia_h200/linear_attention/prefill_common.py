@@ -15,8 +15,8 @@ L2NORM_EPS: float = 1e-6
 INVERSE_BLOCK: int = 16
 
 # Grids of fewer chunk heads (the bound on a call's chunks times its value heads) take the
-# 32-lane diagonal Gram form for normalized rows, which ``prepare_fused`` lacks.
-# ``prepare_fast`` serves its calls at any grid size.
+# 32-lane diagonal Gram form for normalized rows, which ``chunk_prepare_fused`` lacks.
+# ``chunk_prepare_tensor_core`` serves its calls at any grid size.
 SMALL_GRID_CHUNK_HEADS: int = 48
 
 
@@ -89,10 +89,8 @@ def token_stride(tensor: torch.Tensor) -> int | None:
 def step_size(raw, beta_sigmoid: bool, allow_neg_eigval: bool):
     """The delta-rule step size, from what the op handed the kernel.
 
-    The sigmoid runs in float32 and the result returns to *raw*'s dtype, which is what a
-    caller transforming ``beta`` itself would hand every stage. Keeping the wider value
-    would give the triangular solve and the recurrence two different step sizes, since the
-    solve stores it at the activation dtype and the recurrence in float32.
+    The sigmoid runs in float32 and the result returns to *raw*'s dtype, so that the triangular
+    solve, which stores it at the activation dtype, and the recurrence use one step size.
 
     Args:
         raw: The value read from ``beta``, already indexed.
@@ -174,11 +172,9 @@ def block_inverse_macro(accum_dtype: str, solve_dtype: str):
 
     @T.macro
     def invert(tx, base, lower, inv, partial, acc0, acc1, acc2, acc3, steps, parity):
-        # Diagonal block w's inverse X solves X = I - L_ww X one row after another. Lane l
-        # of warp w carries columns 2l and 2l + 1 in float32 registers; they share each
-        # row of L_ww, and each column sums odd and even terms apart to shorten its chain.
-        # The rows are stored once all are formed, so no row's loads wait behind the
-        # previous row's stores.
+        # Diagonal block w's inverse X solves X = I - L_ww X row by row. Lane l of warp w carries
+        # columns 2l and 2l + 1, each summing odd and even terms apart to shorten its chain. The
+        # rows are stored once all are formed, so no row's loads wait behind a store.
         warp = (tx - base) // 32
         lane = (tx - base) % 32
         if lane < c // 2:

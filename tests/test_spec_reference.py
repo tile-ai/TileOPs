@@ -21,7 +21,9 @@ from tileops.manifest import entry_plan, instantiate, load_adts, load_manifest
 from tileops.manifest._workload import TensorSpec
 from tileops.validation.workloads import mamba, moe, sampling
 from tileops.validation.workloads.attention.gated_pool_compress import gated_pool_compress
-from tileops.validation.workloads.attention.merge_states import MergeAttentionStatesWorkload
+from tileops.validation.workloads.attention.merge_attention_states import (
+    MergeAttentionStatesWorkload,
+)
 from tileops.validation.workloads.attention.nsa import NSAFwdWorkload
 from tileops.validation.workloads.norm import mrope_rows, rms_norm_gated
 from tileops.validation.workloads.quantization import int8_dequant

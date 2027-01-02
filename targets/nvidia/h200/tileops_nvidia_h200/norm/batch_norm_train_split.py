@@ -88,9 +88,8 @@ def _batch_norm_fwd_train_split_kernel(
 ) -> Callable:
     """Return the three-stage training-forward factories for a long channel.
 
-    The grid is over elements, not channels: *splits* blocks sum each channel,
-    one block merges the partial sums into a per-channel scale and shift, and a
-    flat map applies them. A shape with fewer channels than SMs still fills the
+    *splits* blocks sum each channel, one block merges the partial sums into a per-channel
+    scale and shift, and a flat map applies them, so fewer channels than SMs still fill the
     device.
 
     Returns:

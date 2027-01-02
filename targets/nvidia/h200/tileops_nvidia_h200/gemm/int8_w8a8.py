@@ -80,8 +80,8 @@ def _gemm_int8_ws_kernel(
 ) -> Callable:
     """Warp-specialized persistent INT8 GEMM over 64-row tiles: one producer, one consumer.
 
-    Where ``a`` has fewer rows than a tile, its box loads only the rows ``a`` has; the
-    shared rows it leaves unwritten feed only accumulator rows past ``m``, never stored.
+    Where ``a`` has fewer rows than a tile, the shared rows left unwritten feed only
+    accumulator rows past ``m``, never stored.
 
     Args:
         m: Rows of ``a`` and of the output.
@@ -91,8 +91,7 @@ def _gemm_int8_ws_kernel(
         per_token: ``scale_a`` is ``[m, 1]``; otherwise ``[1, 1]``.
         per_channel: ``scale_b`` is ``[1, n]``; otherwise ``[1, 1]``.
         has_bias: Whether the compiled function reads a ``[n]`` bias.
-        sm_count: Persistent grid width, the device SM count; part of the cache key so a
-            kernel built for one GPU is never reused on another.
+        sm_count: Persistent grid width, the device SM count.
 
     Returns:
         A ``@tilelang.jit`` factory; calling it with ``(block_n, num_stages, group_size_m,
@@ -549,10 +548,9 @@ def _gemm_int8_pingpong_kernel(
                             if per_token
                             else scale_a[0, 0]
                         )
-                    # The tile's column scales and bias, staged in shared memory: fragments
-                    # indexed by column would hold block_n / 4 registers each beside the
-                    # accumulators. The last tile's dequantization is done with them once
-                    # this barrier passes.
+                    # The tile's column scales and bias stay in shared memory: fragments would hold
+                    # block_n / 4 registers each beside the accumulators. The last tile's
+                    # dequantization is done with them once this barrier passes.
                     T.sync_threads(barrier_id=bar, arrive_count=128)
                     for col in T.Parallel(vec_n):
                         scale_b_smem[col] = (

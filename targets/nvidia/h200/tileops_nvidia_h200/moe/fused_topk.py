@@ -306,12 +306,11 @@ def _fused_topk_kernel(
         def select_packed(logits, scores, lane, shift, ids, weights):
             """Merge the sorted queues by score, breaking ties by lower expert ID."""
             queue = T.alloc_local([ELEMS_PER_THREAD], "int32")
-            # BF16 logits are densest near zero, where distinct logits can round
-            # to the same score. Center a window of exact FP32 score bits at
-            # exp(0 - shift). Nonzero scores for |logit| <= 1/8 fit inside:
-            # exp(1/8) changes the center by < 14%, well inside the window.
-            # Outside, adjacent BF16 logits differ by at least 2^-11, larger
-            # than FP32 rounding over the non-underflowing exp range.
+            # BF16 logits are densest near zero, where distinct logits can round to the same score,
+            # so center a window of exact FP32 score bits at exp(0 - shift). It holds every nonzero
+            # score for |logit| <= 1/8, which moves the center by under 14%. Outside, adjacent BF16
+            # logits differ by at least 2^-11, more than FP32 rounding wherever exp does not
+            # underflow.
             edge = SCORE_LIMIT - (1 << 15)
             center = T.alloc_var(T.int32)
             center = T.max(T.reinterpret(T.exp(-shift), "int32"), T.int32(0x00800000))

@@ -277,10 +277,8 @@ def prefill_blocksolve_A_bthd_tl(
                     }
                 )
 
-                # A row past its sequence's end repeats the last real row's accumulated
-                # gate and takes a zero step size. Its row of the strictly lower matrix is
-                # then zero, so its row of the inverse is the identity's and a chunk that
-                # runs off the end is the same program as a whole one.
+                # A row past its sequence's end repeats the last real row's accumulated gate and
+                # takes a zero step size, so its row of the inverse is the identity's.
                 if use_gate:
                     for t in T.Parallel(block_t):
                         g_s[t] = g[0, T.min(base + t, end - 1), hid]
@@ -306,9 +304,8 @@ def prefill_blocksolve_A_bthd_tl(
                 for kt in T.Serial(dim_k // block_k):
                     koff = kt * block_k
                     # A chunk lying whole inside its sequence stages the four sub-blocks as
-                    # contiguous runs the copy engine can issue ahead. Only a sequence's
-                    # last chunk reads rows that are not all its own, and it clamps the row
-                    # index instead, which costs that one chunk the pipelined copy.
+                    # contiguous runs the copy engine can issue ahead. A partial last
+                    # chunk clamps the row index instead.
                     if base + block_t <= end:
                         T.async_copy(k[0, base : base + block_c, khid, koff : koff + block_k], k0)
                         T.async_copy(
@@ -354,10 +351,9 @@ def prefill_blocksolve_A_bthd_tl(
                     T.gemm(k3, k3, G33, transpose_B=True)
 
                 if l2norm:
-                    # A row's sum of squares is already on the Gram matrix's diagonal, so
-                    # normalizing the key costs this solve no pass and no reduction: the
-                    # Gram matrix of the normalized key is this one scaled by the outer
-                    # product of the two rows' reciprocal norms.
+                    # A row's sum of squares is already on the Gram matrix's diagonal, and the Gram
+                    # matrix of the normalized key is this one scaled by the rows' reciprocal norms,
+                    # so normalizing needs no pass over the key.
                     for i, j in T.Parallel(block_c, block_c):
                         if i == j:
                             rnorm_s[i] = T.rsqrt(G00[i, j] + L2NORM_EPS)
@@ -455,10 +451,9 @@ def prefill_blocksolve_A_bthd_tl(
                     a_s[8, i, j] = G32[i, j] * s32
                 T.sync_threads()
 
-                # Each diagonal block's inverse X solves X = I + a X, a being the block's
-                # negated strictly lower part, one row after another. A lane carries two
-                # adjacent columns of one block in float32 registers; they share each row of
-                # a, and each column sums odd and even terms apart to shorten its chain.
+                # Each diagonal block's inverse X solves X = I + a X, a being the block's negated
+                # strictly lower part, row by row. A lane carries two adjacent columns of one block,
+                # and each column sums odd and even terms apart to shorten its chain.
                 x0 = T.alloc_local([block_c], accum_dtype)
                 x1 = T.alloc_local([block_c], accum_dtype)
                 lane = T.get_thread_binding()

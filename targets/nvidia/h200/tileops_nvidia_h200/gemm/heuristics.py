@@ -341,11 +341,9 @@ def _enumerate(
         fits = [w for w in widths if rows * math.ceil(n / w) <= sm_count]
         if fits and rows * math.ceil(n / fits[0]) >= wave_15_16:
             one_wave = fits[0]
-    # With one full row tile, just past a wave of 256 columns per SM, a 128-wide
-    # grid spills into a third wave. The next native width fills two waves more
-    # evenly than 192 and fits five stages with the whole output tile in SMEM.
-    # Allow 16 K steps to amortize the extra CTAs. At N = 33800 on H200 the
-    # narrower tile loses to 192 at 1, 4 and 8 steps and wins at 16.
+    # With one full row tile, just past a wave of 256 columns per SM, a 128-wide grid spills into a
+    # third wave. This width fills two waves more evenly than 192 and fits five stages beside the
+    # whole output tile; the extra CTAs pay off only from 16 K steps.
     two_wave_n, two_wave_k = 144, 64
     if (
         nt
@@ -922,17 +920,14 @@ def best_config(
             constants come from.
         l2_bytes: L2 cache of the target device, in bytes; it sets the raster group
             of a persistent coop2 or ping-pong tile.
-        out_bytes: Bytes of one output element: 2 for an output in the operands' 16-bit
-            dtype, 4 for a float32 one, whose staging tiles take twice the shared memory.
+        out_bytes: Bytes of one output element: 2 for the operands' 16-bit dtype, 4 for float32.
 
     Returns:
-        ``None`` when no profile carries this board's ranking constants, so the
-        caller takes its own default rather than a ranking measured elsewhere.
-        Otherwise a config dict in ``GEMMTMAKernel`` schema — either the single-consumer
-        form (``block_m/block_n/block_k/num_stages/panel_size/split_k``,
-        optionally ``simple``) or a structure-flagged form (``coop2s`` /
-        ``coop2`` / ``coop2_splitk`` / ``coop2_swap`` / ``pingpong`` / ``stream`` /
-        ``swap_ab``). A fresh dict per call, which the caller may mutate.
+        ``None`` when no profile carries this board's ranking constants. Otherwise a fresh config
+        dict in ``GEMMTMAKernel`` schema: either the single-consumer form
+        (``block_m/block_n/block_k/num_stages/panel_size/split_k``, optionally ``simple``) or a
+        structure-flagged form (``coop2s`` / ``coop2`` / ``coop2_splitk`` / ``coop2_swap`` /
+        ``pingpong`` / ``stream`` / ``swap_ab``).
     """
     cal = _calibration(calibration)
     if cal is None:

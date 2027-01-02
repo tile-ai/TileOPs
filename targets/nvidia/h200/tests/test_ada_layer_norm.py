@@ -20,7 +20,7 @@ from tileops.validation.workloads.norm import (
     AdaLayerNormZeroFarFromZeroWorkload,
     AdaLayerNormZeroOutlierLeadWorkload,
 )
-from tileops_nvidia_h200.norm.layer_norm_held import (
+from tileops_nvidia_h200.norm.layer_norm_register import (
     AdaLayerNormHeldKernel,
     AdaLayerNormZeroHeldKernel,
 )

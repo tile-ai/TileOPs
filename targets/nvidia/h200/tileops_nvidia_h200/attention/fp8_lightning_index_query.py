@@ -26,7 +26,7 @@ from tileops_nvidia_h200.quantization.group_quant import (
     ue8m0_scale_exponent,
 )
 from tileops_nvidia_h200.rope.positions import rotate_adjacent_pair
-from tileops_nvidia_h200.transform.hadamard_register import (
+from tileops_nvidia_h200.transform.hadamard_transform_register import (
     butterflies,
     first_bits,
     mma_operand_dtype,

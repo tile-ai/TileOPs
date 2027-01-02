@@ -1,4 +1,4 @@
-"""TODO doc"""
+"""GatedPoolCompressFwdOp on the H200 kernel: what only its fast math does."""
 
 import pytest
 import torch

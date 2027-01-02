@@ -18,7 +18,7 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops.contracts.attention import DSAPagedCall, DSAPagedFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.attention.dsa.combine import dsa_paged_combine_kernel
-from tileops_nvidia_h200.attention.ws_roles import mark_role_branches
+from tileops_nvidia_h200.attention.warpgroup_roles import mark_role_branches
 from tileops_nvidia_h200.constants import WARPGROUP_THREADS
 
 __all__ = ["DSAPagedClusterKernel", "DSAPagedKernelBase", "DSAPagedWSKernel"]

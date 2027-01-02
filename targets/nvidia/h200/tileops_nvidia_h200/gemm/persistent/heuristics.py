@@ -418,12 +418,10 @@ class GEMMDesc:
     """What a call asks for; the selector's input.
 
     ``static_dims`` names the dimensions baked into the kernel; the others stay
-    dynamic. ``expected_m`` feeds the cost
-    model only and defaults to the call's own ``m``; for the per-group layouts
-    it is the rows per group the model should plan for, which a caller who
-    knows the routing is skewed sets to the large experts' size rather than
-    the mean. ``m_alignment`` is the segment alignment of an m-grouped layout
-    and fixes ``block_m`` for it.
+    dynamic. ``expected_m`` feeds the cost model only and defaults to the call's own ``m``; for
+    the per-group layouts it is the rows per group to plan for, which a caller with skewed
+    routing sets to the large experts' size. ``m_alignment`` is the segment alignment of an
+    m-grouped layout and fixes ``block_m`` for it.
     """
 
     gemm_type: GEMMType

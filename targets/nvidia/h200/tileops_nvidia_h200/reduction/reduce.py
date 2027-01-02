@@ -87,10 +87,9 @@ class ReduceKernelBase(Kernel):
     def _planner_for(call: ReduceCall, n: int) -> BlockConfigPlanner:
         """The block planner for rows of *n* elements of *call*'s dtype and kind."""
         slots = 2 if call.op_kind in ("std", "var", "var_mean") else 1
-        # The tiled simple reduce's reduction across threads takes one fp32 per thread of
-        # shared memory besides its tile, at the widest thread count the tuner offers.
-        # Welford's plan already counts a second tile, held only in its second pass and
-        # wider than this.
+        # The tiled simple reduce takes one fp32 per thread of shared memory besides its tile, at
+        # the widest thread count the tuner offers. Welford's plan already counts a second, wider
+        # tile, held only in its second pass.
         tiled_workspace_bytes = max(AUTOTUNE_THREADS) * 4
         return BlockConfigPlanner(
             align_up(n, ALIGNMENT),
@@ -773,11 +772,9 @@ def _extrema_rows_kernel(M, N, op_kind, dtype, out_dtype, tile_n):
 
         @T.macro
         def fold_row(x, staged, held, slots, parts, pid_m, p, i, lane, direct):
-            # A whole tile is read from ``staged``, ``width`` contiguous elements a thread;
-            # the tile past the row end, *direct*, from ``x``, masked, in loads of ``chunk``
-            # elements, adjacent threads on adjacent loads: its rows start no wider apart
-            # than ``row_vec`` elements, so staging it would buy no wider load for its
-            # extra barriers. A load lies wholly inside or past the row, as ``chunk``
+            # A whole tile is read from ``staged``, ``width`` contiguous elements a thread. The tile
+            # past the row end, *direct*, comes masked from ``x`` in loads of ``chunk`` elements,
+            # which staging would not widen. A load lies wholly inside or past the row, as ``chunk``
             # divides N.
             chunk = min(width, row_vec)
             for c in T.serial(width):

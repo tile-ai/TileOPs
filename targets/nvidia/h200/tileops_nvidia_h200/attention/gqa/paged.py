@@ -1003,11 +1003,10 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
 
     def _unsplit_builder(self, config: dict, page_rows: int, row_stride: int, head_stride: int):
         """The unsplit scan's builder for *config*'s tile, with the warp roles it wants."""
-        # TileLang infers a producer warpgroup for the key-tile copy, which doubles the block
-        # and takes registers per thread to 240. A single warpgroup scanning a key tile of at
-        # most one WGMMA's rows runs faster without it; a wider key tile and the two-warpgroup
-        # query tile keep it, and so does the split scan, whose chunk is too short to absorb
-        # the copy any other way.
+        # TileLang infers a producer warpgroup for the key-tile copy, which doubles the block and
+        # takes registers per thread to 240. One warpgroup whose key tile is at most one WGMMA's
+        # rows runs faster without it; wider key tiles, two-warpgroup query tiles and the split scan
+        # keep it.
         producer = config["threads"] > WARPGROUP_THREADS or config["block_N"] > WGMMA_ROWS
         return _gqa_paged_varlen_kernel(
             *self._builder_args, producer, False, page_rows, row_stride, head_stride
@@ -1049,10 +1048,9 @@ class GQAPagedFwdKernel(Kernel, GQAPagedFwdInterface):
                 "threads": 2 * WARPGROUP_THREADS,
             }
         elif wide:
-            # One warpgroup over the wide query tile holds the fp32 score tile, its 16-bit
-            # copy and the fp32 output accumulator. On SM90, once they fill a consumer
-            # thread's registers they spill, and a second warpgroup halves them; where they
-            # fit, one warpgroup runs faster.
+            # One warpgroup over the wide query tile holds the fp32 scores, their 16-bit copy and
+            # the fp32 output. A second warpgroup halves them where they would spill on SM90; where
+            # they fit, one runs faster.
             block_m = 2 * WGMMA_ROWS
             row_bytes = block_n * (4 + self.dtype.itemsize) + 4 * self.dim
             registers = block_m * row_bytes // (4 * WARPGROUP_THREADS)

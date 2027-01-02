@@ -20,9 +20,8 @@ __all__ = ["AdaptiveAvgPool2dFwdOp", "AdaptiveMaxPool2dFwdOp", "AdaptiveMaxPool2
 class _AdaptivePool2dFwdOpBase(Op):
     """Generic adaptive 2D pooling forward over CHW/NCHW inputs.
 
-    Concrete subclasses set ``interfaces`` and inherit this ``__init__``.
-    A CHW input is handed to the kernel as it is; the kernel adds and drops
-    the batch axis.
+    Concrete subclasses set ``interfaces`` and inherit this ``__init__``. The kernel adds and
+    drops the batch axis of a CHW input.
     """
 
     def __init__(

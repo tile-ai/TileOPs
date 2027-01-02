@@ -32,8 +32,8 @@ from tileops.validation.workloads.numerics import compare_outputs
 from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops_nvidia_h200.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
 from tileops_nvidia_h200.gemm.fp8 import _GEMMFP8Kernel
-from tileops_nvidia_h200.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
-from tileops_nvidia_h200.gemm.fp8_swap_ab import GEMMFP8SwapABKernel, _stream_config
+from tileops_nvidia_h200.gemm.fp8_block128 import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
+from tileops_nvidia_h200.gemm.fp8_transposed import GEMMFP8SwapABKernel, _stream_config
 from tileops_nvidia_h200.gemm.heuristics import (
     _ring_config,
     best_config,
@@ -123,26 +123,18 @@ def test_gemm_silu_and_mul_falls_back_to_the_gemm_then_silu_and_mul(
 
 @pytest.mark.sm90
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "ms, n, tiles",
-    [
-        pytest.param((2048,), 1000, {16}, marks=pytest.mark.smoke, id="n-tail"),
-        pytest.param(
-            (2049, 2176, 2049, 2177), 1024, {17, 18}, marks=pytest.mark.full, id="dynamic-m"
-        ),
-    ],
-)
-def test_gemm_silu_and_mul_reuses_a_dynamic_m_spec(
-    monkeypatch: pytest.MonkeyPatch, ms: tuple[int, ...], n: int, tiles: set[int]
-) -> None:
+@pytest.mark.smoke
+def test_gemm_silu_and_mul_reuses_a_dynamic_m_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ms of as many row tiles run one program, over an N that ends inside a tile."""
     specs = record_specs(monkeypatch)
     op = GEMMFwdOp(activation=_SILU_AND_MUL, target=BUILTIN)
-    for m in ms:
-        workload = GEMMWorkload(m, n, 256, torch.bfloat16, trans_b=True, activation=_SILU_AND_MUL)
+    for m in (2048, 2049, 2176, 2049, 2177):
+        workload = GEMMWorkload(
+            m, 1000, 256, torch.bfloat16, trans_b=True, activation=_SILU_AND_MUL
+        )
         check(workload, op, *workload.gen_inputs())
-    assert len(list(op.iter_kernels())) == len(tiles)
-    assert len(set(specs)) == len(tiles)
-    assert {spec.gate_m_tiles for spec in specs} == tiles
+    assert len(list(op.iter_kernels())) == len(set(specs)) == 3
+    assert {spec.gate_m_tiles for spec in specs} == {16, 17, 18}
     assert all(spec.shape_m == 0 for spec in specs)
 
 

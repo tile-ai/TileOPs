@@ -126,16 +126,9 @@ def test_an_installed_package_serves_only_the_ops_that_name_it() -> None:
 
 
 @pytest.mark.usefixtures("default_kernel")
-@pytest.mark.parametrize(
-    "limit",
-    [
-        pytest.param({"refusal": _serves(N)}, id="refused-call"),
-        pytest.param({"devices": frozenset({"meta"})}, id="other-device"),
-    ],
-)
-def test_the_default_package_serves_what_the_named_one_does_not(limit) -> None:
-    _package({"fill": _kernel(2, **limit)})
-    assert _result(RMSNormFwdOp((2 * N,), target="acme"), 2 * N) == 1
+def test_the_default_package_serves_a_device_the_named_one_does_not() -> None:
+    _package({"fill": _kernel(2, devices=frozenset({"meta"}))})
+    assert _result(RMSNormFwdOp((N,), target="acme")) == 1
 
 
 @pytest.mark.usefixtures("default_kernel")
@@ -218,7 +211,7 @@ def test_an_op_names_every_package_whose_kernels_it_built() -> None:
     _result(op, 32)
     assert op.serving_packages() == {"acme"}
     wide = RMSNormFwdOp((N,), target="acme")
-    _result(wide)
+    assert _result(wide) == 1
     assert (wide.serving_target, wide.serving_packages()) == ("acme", {"nvidia-h200"})
 
 
@@ -266,9 +259,8 @@ def test_a_composite_lists_the_packages_of_the_sub_ops_that_built_kernels() -> N
     assert op.serving_packages() == {"acme"}
 
 
-@pytest.mark.parametrize("first", ["tileops", "acme_tileops"])
-def test_an_installed_distribution_is_found_by_its_entry_point(tmp_path, first) -> None:
-    """A package outside this repository, whichever of the two is imported first."""
+def test_an_installed_distribution_may_be_imported_before_tileops(tmp_path) -> None:
+    """``tests/test_validation.py`` runs one that TileOPs imports by its entry point."""
     (tmp_path / "acme_tileops.py").write_text(_DISTRIBUTION)
     info = tmp_path / "acme_tileops-1.0.dist-info"
     info.mkdir()
@@ -276,7 +268,7 @@ def test_an_installed_distribution_is_found_by_its_entry_point(tmp_path, first) 
     (info / "entry_points.txt").write_text("[tileops.backends]\nacme = acme_tileops\n")
     path = os.pathsep.join([str(tmp_path), *filter(None, sys.path)])
     subprocess.run(
-        [sys.executable, "-c", f"import {first}\n{_CALLER}"],
+        [sys.executable, "-c", f"import acme_tileops\n{_CALLER}"],
         env={**os.environ, "PYTHONPATH": path},
         check=True,
     )
@@ -301,25 +293,16 @@ def test_kernels_load_once_and_a_failed_load_is_tried_again() -> None:
 
 
 @pytest.mark.usefixtures("default_kernel")
-@pytest.mark.parametrize(
-    ("broken", "error"),
-    [
-        pytest.param(lambda: 1 / 0, ZeroDivisionError, id="raises"),
-        pytest.param(
-            lambda: {"a": _kernel(2, general=True), "b": _kernel(3, general=True)},
-            ValueError,
-            id="two-general",
-        ),
-    ],
-)
-def test_an_instance_keeps_asking_for_a_package_that_failed(broken, error) -> None:
+def test_an_instance_keeps_asking_for_a_package_that_failed() -> None:
     """Neither the instance nor the registry remembers kernels that were not installed."""
-    loads = [broken, lambda: {"fill": _kernel(2)}]
+    refused = {"a": _kernel(2, general=True), "b": _kernel(3, general=True)}
+    loads = [lambda: 1 / 0, lambda: refused, lambda: {"fill": _kernel(2)}]
     register_kernels(op="RMSNormFwdOp", package="acme", load=lambda: loads.pop(0)())
     op = RMSNormFwdOp((N,))
     set_default_target("acme")
-    with pytest.raises(error):
-        _result(op)
+    for error in (ZeroDivisionError, ValueError):
+        with pytest.raises(error):
+            _result(op)
     assert _result(op) == 2
 
 

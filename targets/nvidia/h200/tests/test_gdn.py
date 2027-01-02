@@ -51,7 +51,9 @@ def test_gdn_prefill_packs_many_sequences_shorter_than_a_chunk(monkeypatch) -> N
     solves = []
     solve = prefill.prefill_solve_warpgroup
     monkeypatch.setattr(
-        prefill, "prefill_solve_warpgroup", lambda *a, **kw: solves.append(1) or solve(*a, **kw)
+        prefill,
+        "prefill_solve_warpgroup",
+        lambda *a, **kw: solves.append(1) or solve(*a, **kw),
     )
     torch.manual_seed(42)
     workload = GDNFwdWorkload(
@@ -312,20 +314,10 @@ def test_gdn_column_decode_uses_the_call_gate_and_beta_shapes(batch, heads, allo
 
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
-def test_gdn_mixed_checks_prefill_before_updating_decode():
-    _check_mixed_refusal(GDNFwdOp().mixed)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
 @pytest.mark.usefixtures("isolated_dynamo")
-def test_gdn_mixed_compiled_refusal_preserves_decode():
-    op = GDNFwdOp()
-    _check_mixed_refusal(torch.compile(op.mixed, fullgraph=True))
-
-
-def _check_mixed_refusal(mixed):
-    """A valid decode must not advance when no default kernel serves the prompt."""
+def test_gdn_mixed_checks_prefill_before_updating_decode():
+    """A valid decode must not advance, eager or compiled, when no default kernel serves the
+    prompt."""
     device = run_device()
     pool = torch.randn(4, 2, 64, 64, device=device)
     before = pool.clone()
@@ -334,17 +326,18 @@ def _check_mixed_refusal(mixed):
     # A rectangular state passes the manifest but has no prefill implementation.
     q = v.new_zeros((1, 3, 2, 128))
     host = torch.tensor([0, 3], device="cpu")
-    with pytest.raises(OpNotAvailableError):
-        mixed(
-            tuple(x[:, :1] for x in (v, v, v, g, g)),
-            (q, q, v, g, g),
-            decode_state=pool,
-            decode_indices=torch.tensor([1], dtype=torch.int32, device=device),
-            prefill_state=None,
-            cu_seqlens=host.to(device),
-            cu_seqlens_cpu=host,
-        )
-    assert torch.equal(pool, before)
+    for mixed in (GDNFwdOp().mixed, torch.compile(GDNFwdOp().mixed, fullgraph=True)):
+        with pytest.raises(OpNotAvailableError):
+            mixed(
+                tuple(x[:, :1] for x in (v, v, v, g, g)),
+                (q, q, v, g, g),
+                decode_state=pool,
+                decode_indices=torch.tensor([1], dtype=torch.int32, device=device),
+                prefill_state=None,
+                cu_seqlens=host.to(device),
+                cu_seqlens_cpu=host,
+            )
+        assert torch.equal(pool, before)
 
 
 @pytest.mark.sm90

@@ -40,9 +40,8 @@ def _gated_pool_compress_kernel(
     LONG_EXACT = WINDOW_WARPS * N_BATCH * BATCH == SPAN and dim % LANE_CH == 0
     # Short windows a block pools, a warp each: at least the C head windows a block owns.
     WARPS = 4
-    # A request's only token, alone in its request, leaves the block's other warps idle: a
-    # short window splits its chunk's channels over TOKEN_WARPS warps, TOKEN_VEC a lane, so
-    # that the blocks two requests place on one SM do not issue from one scheduler. A long
+    # A request's only token: a short window splits its chunk's channels over TOKEN_WARPS warps,
+    # TOKEN_VEC a lane, so that two requests' blocks on one SM use different schedulers. A long
     # window's token is the last slot of warp TOKEN_WARP.
     TOKEN_VEC = max(1, VEC // WARPS)
     TOKEN_WARPS = VEC // TOKEN_VEC
@@ -602,12 +601,10 @@ def _gated_pool_compress_kernel(
             entries: T.Tensor((t_q, dim), T.bfloat16),
             valid: T.Tensor((t_q,), T.bool),
         ):
-            # The first N * CHUNKS blocks own each request's ring-reading windows and channel
-            # chunk, then write the ring and flags not owned by other window blocks. Ring reads
-            # must precede writes: later tokens can overwrite rows earlier windows need.
-            # These blocks lead because they have the longest load chain. Later blocks pool
-            # other windows and write their flags, one warp per short window or block per long
-            # window. The channel chunk is the block index modulo CHUNKS.
+            # The first N * CHUNKS blocks, which have the longest load chain, each own a request's
+            # ring-reading windows and one channel chunk (block index modulo CHUNKS). They read the
+            # ring before writing it: later tokens overwrite rows earlier windows need. Later blocks
+            # pool the other windows, one warp per short window or block per long window.
             with T.Kernel((n_req + n_units) * CHUNKS, threads=BLOCK_WARPS * 32) as bx:
                 if not LONG:
                     T.annotate_min_blocks_per_sm(max(1, SM_WARPS // BLOCK_WARPS))
@@ -659,10 +656,9 @@ def _gated_pool_compress_kernel(
                     l_slot = state_slots[l_req]
                     l_off = (l_first + 1) % SPAN
                     if one_token and SPAN > 1 and l_count == 1 and (not LONG or LONG_EXACT):
-                        # A request's only token: no window of the call reads its ring row,
-                        # the position SPAN before it. The threads whose window slot the token
-                        # is load it once, for the row and the slot; its score + ape, which
-                        # waits on the loads, comes once the window's ring loads have issued.
+                        # A request's only token: no window of the call reads its ring row. The
+                        # threads whose window slot the token is load it once, for the row and the
+                        # slot; its score + ape comes after the window's ring loads have issued.
                         if chunk == 0 and tx == 0:
                             valid[l_base] = (l_first + 1) % ratio == 0
                         if LONG:
@@ -783,12 +779,10 @@ def _gated_pool_compress_kernel(
                                 )
                     else:
                         l_w0 = T.max(l_first, l_first + l_count - SPAN)
-                        # The request's windows that read its ring close before position
-                        # first + SPAN - 1: at most C of them. A long window's block pools
-                        # them, and its threads first load the first WRITE_ROWS rows they
-                        # write, so that those loads wait out the global latency with the
-                        # windows'. A short window's warp pools each, and the block's other
-                        # ROW_WARPS warps load all the rows: neither waits on the other's loads.
+                        # At most C of the request's windows read its ring. A long window's block
+                        # pools them, and its threads load the first WRITE_ROWS rows they write
+                        # before the windows', so both wait out one latency. A short window's warp
+                        # pools each while the other ROW_WARPS warps load the rows.
                         if LONG:
                             load_rows(
                                 l_wkv,
@@ -871,10 +865,9 @@ def _gated_pool_compress_kernel(
                                 warp,
                                 col,
                             )
-                        # The valid flags of the request's tokens no window block owns, its CHUNKS
-                        # blocks in turn: those before the first window block's own positions,
-                        # and those after the last closing position. A window block owns the
-                        # ratio positions its window closes.
+                        # The valid flags of the request's tokens that no window block owns, split
+                        # over its CHUNKS blocks. A window block owns the ratio positions its window
+                        # closes.
                         l_p = (T.ceildiv(l_first + SPAN, ratio) - 1) * ratio
                         l_g = (l_first + l_count) // ratio * ratio
                         if l_p >= l_g:
@@ -931,11 +924,9 @@ def _gated_pool_compress_kernel(
                     if l_g < n_windows:
                         # Let-bound: one if guards the statements below, not one each reading l_g.
                         g = l_g
-                        # The request whose slots hold g: the last i with
-                        # cu_seqlens[i] // ratio <= g, which i = 0 meets; an earlier request
-                        # with the same start has no slot. The warp's lanes test 32 evenly
-                        # spaced candidates at once, and the range shrinks to the gap after the
-                        # last that meets it: 32 times smaller.
+                        # The request whose slots hold g: the last i with cu_seqlens[i] // ratio <=
+                        # g; an earlier request with the same start has no slot. Each step's lanes
+                        # test 32 evenly spaced candidates, so the range shrinks 32 times.
                         l_lo = 0
                         l_hi = n_req - 1
                         for _round in T.serial(7):
@@ -1040,13 +1031,12 @@ class GatedPoolCompressKernel(Kernel, GatedPoolCompressFwdInterface):
 
     supported_archs: list[int] = [80, 86, 89, 90]
 
-    # A short window's blocks keep SM_WARPS warps an SM: fewer starve the loads a prefill
-    # keeps in flight. A window of at most REG_SPAN positions pools in a warp from registers,
-    # rounding its weights and products to kv's dtype as the reference does: its l_sc and
-    # l_kv, SPAN * WARP_VEC float32 each, take at most a thread's share of an SM's registers.
-    # A longer one pools across a block, BATCH positions a warp at a time folded in online, in
-    # float32: for float32 kv the same sum, for bfloat16 kv within the entry's bfloat16
-    # tolerance. The program builder and _program_facts agree on these.
+    # A short window's blocks keep SM_WARPS warps an SM: fewer starve a prefill's loads. A window of
+    # at most REG_SPAN positions pools in a warp from registers, rounding its weights and products
+    # to kv's dtype as the reference does; its l_sc and l_kv, SPAN * WARP_VEC float32 each, take at
+    # most a thread's share of an SM's registers. A longer one folds BATCH positions a warp at a
+    # time in float32: the same sum for float32 kv, within the entry's bfloat16 tolerance for
+    # bfloat16 kv. The program builder and _program_facts must agree on these.
     SM_WARPS = 16
     WARP_VEC = 4
     REG_SPAN = 65536 // (SM_WARPS * 32) // (2 * WARP_VEC)

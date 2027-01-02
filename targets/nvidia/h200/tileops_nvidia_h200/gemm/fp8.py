@@ -566,10 +566,8 @@ def _gemm_fp8_ws_kernel(
 ) -> Callable:
     """Persistent FP8 NT GEMM with split-A/shared-B consumer warpgroups, for any M.
 
-    Block128 scales apply per K tile; per-tensor scales apply in the epilogue. nvcc
-    would fuse them with the bias in some programs and not in others; ``T.ieee_add`` keeps
-    the two roundings in all.
-    ``sm_count`` is part of the build cache key.
+    Block128 scales apply per K tile; per-tensor scales apply in the epilogue, where
+    ``T.ieee_add`` keeps the scale and bias roundings apart: nvcc fuses them in some programs.
 
     A grid fixed by ``max_m`` that takes several waves gets a spare, empty one: nvcc compiles
     a loop of two waves to slower code than one of three. ``m_start >= 0`` is assumed for

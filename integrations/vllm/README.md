@@ -3,9 +3,8 @@
 Serve the TileOPs Qwen3.8-27B text decoder using vLLM 0.35.0. The separate
 wheel registers `TileOpsQwen3_8ForCausalLM` through `vllm.general_plugins`.
 Omit `hf_overrides` below to run the native checkpoint architecture.
-The LM head follows vLLM's generation dtype (BF16 by default). To request
-FP32 logits as in the earlier adapter, add `"head_dtype": "float32"` to
-`hf_overrides` in both runs. The decoder reads its settings from the checkpoint.
+The LM head follows vLLM's generation dtype, BF16 by default. For FP32 logits,
+add `"head_dtype": "float32"` to `hf_overrides`.
 
 ## Run
 
@@ -65,39 +64,16 @@ decode_graph = {
 ```
 
 vLLM owns capture and replay. This configuration disables torch.compile and
-keeps the first prompt chunk eager, even for one token. To check replay,
-compare greedy token IDs and logprobs with the same TileOPs model in eager
-mode. Include one-token prompts, a repeated request and a generation that
-crosses a KV page.
+keeps prefill eager.
 
-## Execution and limits
+## Limits
 
-vLLM loads weights, schedules requests, allocates cache pages and samples
-tokens. The adapter declares 16 attention and 48 GDN cache layers. On each
-forward it builds a TileOPs `Step` and per-layer state views, runs the
-decoder's `_hidden_states` and exposes the LM head through `compute_logits`.
-
-- **GQA.** FlashAttention supplies the cache layout and metadata. TileOPs
-  reads interleaved K/V views with the original block table. vLLM's
-  FlashAttention writer skips padding slots in both execution modes.
-- **GDN.** The adapter uses vLLM's GDN prefill count to select the cache
-  path. Eager prefill uses a view of each active slot and clears it at
-  position zero. This includes one-token prompts, even though TileOPs
-  uses single-token kernels for them. Decode uses the BF16 convolution
-  and FP32 recurrent state pools with their original strides and GPU
-  slot indices in both execution modes.
-- **Memory.** Set an explicit cache budget. Dummy profiling has no live
-  GDN slots and skips the decoder. The example uses 1 GiB for a 2048-token
-  context on one H200.
-
-This path supports dense BF16 text inference on one CUDA GPU (TP1, PP1).
-Prefix caching, ReplaySSM, speculation, LoRA, quantization and prompt
-embeddings are unsupported.
+The plugin serves dense BF16 text inference on one CUDA GPU, one request at a time. Prefix
+caching, ReplaySSM, speculative decoding, LoRA, quantization and prompt embeddings are
+unsupported. The cache budget must be explicit, because vLLM's memory profiling runs without
+GDN state; the example's 1 GiB holds a 2048-token context.
 
 ## Tests
 
 After installing the wheel and pytest, run
-`python -m pytest -q integrations/vllm/tests`. The tests use synthetic
-caches and require no checkpoint. CUDA tests cover graph replay with
-changing state slots and KV writes across padded pages. For a native
-vLLM reference, omit the architecture override in the example above.
+`python -m pytest -q integrations/vllm/tests`. The tests need no checkpoint.

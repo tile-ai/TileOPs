@@ -460,13 +460,12 @@ def _moe_grouped_gemm_mxfp4_kernel(
     contiguous = packing is not None
     tight = packing == "tight"
 
-    # Bounds are checked only where written here. Token scales: clamped rows, or on whole masked
-    # slabs (max_m % block_m == 0) first_row's clamped tile. B scales and their bulk copy: clamped
-    # indices. The walk's layout and ends loads: their loop's or branch's condition, or the search
-    # interval. A tight short tile's output: ``store_tile``'s row and column checks.
-    # The kernel orders its shared memory itself, through its mbarriers and named barriers.
-    # Why: TileLang 0.1.16's thread-sync pass adds named barriers inside branches only some of
-    # their threads take, and the kernel deadlocks on them.
+    # Bounds are checked only where written here: token scales by clamped rows, or on whole masked
+    # slabs (max_m % block_m == 0) by first_row's clamped tile; B scales and their bulk copy by
+    # clamped indices; the walk's layout and ends loads by their loop, their branch or the search
+    # interval; a tight short tile's output by ``store_tile``. Shared memory is ordered only by the
+    # mbarriers and named barriers written here. Why: TileLang 0.1.16's thread-sync pass adds named
+    # barriers inside branches only some of their threads take, and the kernel deadlocks on them.
     @tilelang.jit(
         pass_configs={
             PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
@@ -1236,13 +1235,11 @@ def _moe_grouped_gemm_mxfp4_kernel(
                                 tile_of(task_id, cursor, tile)
                                 table = check_index % 2
                                 T.barrier_wait(check_full[table], check_index // 2 & 1)
-                                # The task's token table: row kk holds each token's scale of K
-                                # step kk, token t = 8 i + 2 q + e at q * token_run + 2 i + e, so
-                                # the scales a math thread's accumulators take are contiguous.
-                                # Converter thread c takes codes c, c + converter threads, ...,
-                                # a warp's reads running along a token's row; ``folds`` gets
-                                # whether every code of a token of the task is 0 or code_fast,
-                                # the codes a folded task's promotion takes.
+                                # The task's token table: row kk holds each token's scale of K step
+                                # kk, token t = 8 i + 2 q + e at q * token_run + 2 i + e, so the
+                                # scales a math thread's accumulators take are contiguous. Converter
+                                # thread c takes codes c, c + converter threads, ...; ``folds`` gets
+                                # whether every code of a token of the task is 0 or code_fast.
                                 converter_tx = producer_tx - 32
                                 token_rows = cursor[CURSOR.rows] - tile[0] * block_m
                                 token_codes_fast = T.alloc_var("int32", init=1)

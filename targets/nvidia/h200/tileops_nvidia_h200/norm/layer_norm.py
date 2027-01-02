@@ -22,7 +22,7 @@ from tileops_nvidia_h200.norm._config import (
     select_row_config,
     select_row_configs,
 )
-from tileops_nvidia_h200.norm.layer_norm_held import LayerNormHeldKernel, _LayerNormKernelBase
+from tileops_nvidia_h200.norm.layer_norm_register import LayerNormHeldKernel, _LayerNormKernelBase
 from tileops_nvidia_h200.tiling import ALIGNMENT, align_up
 from tileops_nvidia_h200.warp_reduce import warp_reduce
 
@@ -49,10 +49,9 @@ def _layer_norm_kernel(M, N, eps, dtype, has_weight, has_bias, sm_count):
     def _func(block_m, threads):
         # A tail row block runs past the end unless every index is guarded.
         row_guard = M % block_m != 0
-        # A partial per thread trades the fp32 fragment's N/threads registers,
-        # which cap the resident warps, for a serial walk of shared memory. Only
-        # a grid that oversubscribes the device is paid back for the walk, and
-        # only once a thread owns 64 elements: twice RMSNorm's, for two walks.
+        # A partial per thread frees the fp32 fragment's N/threads registers, which cap the resident
+        # warps, at the cost of a serial walk of shared memory. Worth it only on a grid that
+        # oversubscribes the device, once a thread owns 64 elements: twice RMSNorm's, for two walks.
         per_thread_partial = (
             # The walk holds one row a block, which is all autotuning offers.
             block_m == 1

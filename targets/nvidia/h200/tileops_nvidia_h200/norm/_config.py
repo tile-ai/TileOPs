@@ -113,16 +113,13 @@ def select_row_configs(
 ) -> list[dict]:
     """Autotune space: *block_ms* x the thread counts *widths* admits.
 
-    block_m defaults to the full sweep so the kernel interface is not narrowed;
-    a caller whose kernel is too short for the autotuner to rank pins it
-    instead. block_m is capped by the shared-memory budget for ``num_buffers``
-    row-sized buffers, which binds only the kernels that stage a row block in
-    shared memory.
+    block_m is capped by the shared-memory budget for ``num_buffers`` row-sized buffers.
 
     Args:
         num_buffers: Row-sized shared buffers the kernel holds live at once.
         widths: Block widths to draw from.
-        block_ms: Rows-per-block values to offer.
+        block_ms: Rows-per-block values to offer; a kernel too short for the autotuner to rank
+            pins one.
         every_width_past_budget: Offer every admitted width, one row a block, for a row
             no offered block_m fits; otherwise such a row gets the single default.
     """
@@ -165,10 +162,9 @@ def group_lanes(group: int, itemsize: int) -> tuple[int, int, int]:
     # An access moves the widest of 16 bytes, or of a halving of it, that divides the group.
     vec = math.gcd(group, VECTOR_ACCESS_BYTES // itemsize)
     accesses = group // vec
-    # A lane makes two accesses where the group has two, so it has two loads of each tensor
-    # in flight, and one where the group has one; a group of up to 64 accesses then fits a
-    # warp or part of one. A wider group doubles its lanes until a lane makes at most four
-    # accesses or the lanes reach 1024; past that a lane makes ceil(accesses / 1024).
+    # A lane makes two accesses where the group has two, and one where the group has one; a group of
+    # up to 64 accesses then fits a warp. A wider group doubles its lanes until a lane makes at most
+    # four accesses or the lanes reach 1024.
     lanes = min(1 << (-(-accesses // 2) - 1).bit_length(), WARP_LANES)
     while -(-accesses // lanes) > 4 and lanes < 1024:
         lanes *= 2

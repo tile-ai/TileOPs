@@ -25,11 +25,11 @@ from tileops.linear_attention import KDAFwdOp
 from tileops.validation.workloads.linear_attention.kda import KDAFwdCall, KDAFwdWorkload
 from tileops.validation.workloads.workload_base import manifest_call
 from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops_nvidia_h200.linear_attention import chunk_prefill, chunk_programs, prepare_split
+from tileops_nvidia_h200.linear_attention import chunk_prefill, chunk_prepare_split, chunk_programs
 from tileops_nvidia_h200.linear_attention.chunk_prefill import run_chunk_prefill
-from tileops_nvidia_h200.linear_attention.kda import prefill as kda_prefill
-from tileops_nvidia_h200.linear_attention.prepare_fast import fast_prepare_serves
-from tileops_nvidia_h200.linear_attention.prepare_split import split_prepare_program
+from tileops_nvidia_h200.linear_attention.chunk_prepare_split import split_prepare_program
+from tileops_nvidia_h200.linear_attention.chunk_prepare_tensor_core import fast_prepare_serves
+from tileops_nvidia_h200.linear_attention.kda import prefill_chunk as kda_prefill
 
 
 @pytest.fixture
@@ -51,13 +51,13 @@ def fast_prepare_builds(monkeypatch) -> list:
     call's strides, its last operand. Starts from an empty program cache."""
     builds = []
     split_prepare_program.cache_clear()
-    fast = prepare_split.fast_prepare_program
+    fast = chunk_prepare_split.fast_prepare_program
 
     def counted(*args, **kwargs):
         builds.append(args[-1])
         return fast(*args, **kwargs)
 
-    monkeypatch.setattr(prepare_split, "fast_prepare_program", counted)
+    monkeypatch.setattr(chunk_prepare_split, "fast_prepare_program", counted)
     return builds
 
 
@@ -133,7 +133,7 @@ def test_kda_sm90_chunk_prefill_splits_the_preparation_of_raw_and_fp16_gates(
         built.append(1)
         return split_prepare_program(*args, **kwargs)
 
-    monkeypatch.setattr(prepare_split, "split_prepare_program", counted)
+    monkeypatch.setattr(chunk_prepare_split, "split_prepare_program", counted)
     flags = {"use_qk_l2norm_in_kernel": True, "use_gate_in_kernel": raw}
     name = "bfloat16" if dtype == torch.bfloat16 else "float16"
     call = manifest_call(

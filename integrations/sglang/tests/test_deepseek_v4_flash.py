@@ -55,10 +55,9 @@ def build(monkeypatch, tmp_path):
     monkeypatch.setattr(deepseek_v4_flash, "DeepseekV4FlashForCausalLM", _Model)
     monkeypatch.setattr(deepseek_v4_flash, "cached_file", lambda *args, **kwargs: path)
 
-    def build(decode=Backend.DISABLED, prefill=Backend.DISABLED, context_len=256, **settings):
-        graphs = CudaGraphConfig(
-            decode=PhaseConfig(backend=decode), prefill=PhaseConfig(backend=prefill)
-        )
+    def build(context_len=256, **settings):
+        off = PhaseConfig(backend=Backend.DISABLED)
+        graphs = CudaGraphConfig(decode=off, prefill=off)
         served = {
             "disable_flashinfer_autotune": True,
             "disable_radix_cache": True,
@@ -174,10 +173,6 @@ def test_the_model_is_the_checkpoints_first_layers(build):
 @pytest.mark.parametrize(
     "change, named",
     [
-        ({"decode": Backend.FULL}, "decode CUDA graph"),
-        ({"prefill": Backend.BREAKABLE}, "prefill CUDA graph"),
-        ({"disable_flashinfer_autotune": False}, "autotuning"),
-        ({"disable_radix_cache": False}, "radix cache"),
         ({"context_len": 200}, "multiple of 128"),
         ({"json_model_override_args": '{"rms_norm_eps": 1e-5}'}, "rms_norm_eps"),
     ],

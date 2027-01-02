@@ -4,7 +4,7 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
 from tileops_nvidia_h200.attention._common import rope_args, tensor_core_dim_refusal
 from tileops_nvidia_h200.attention.gqa.dense_rope import dense_qk_rope_builder
-from tileops_nvidia_h200.attention.gqa.prefill_varlen import (
+from tileops_nvidia_h200.attention.gqa.varlen import (
     _gqa_prefill_varlen_fwd_kernel,
     prefill_default_config,
 )

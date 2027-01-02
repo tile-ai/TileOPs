@@ -44,7 +44,10 @@ from tileops_nvidia_h200.moe.grouped_tasks import (
     task_walk,
     warp_uniform,
 )
-from tileops_nvidia_h200.quantization.fp8_quant import fp8_group_recip, fp8_group_scale
+from tileops_nvidia_h200.quantization.fp8_quant_per_token_group import (
+    fp8_group_recip,
+    fp8_group_scale,
+)
 
 __all__ = [
     "MoEGroupedGEMMFP8Kernel",
@@ -988,10 +991,9 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
     def default_config(self) -> dict:
         if self._calibrated is not None:
             return dict(self._calibrated)
-        # A slab of up to 128 rows fits one M tile, so each weight tile is read once. A wider
-        # slab takes several M tiles at either height; with the valid counts unknown, 64-row
-        # tiles waste less on a sparse slab. Contiguous rows take the taller tile where the
-        # alignment allows it.
+        # A slab of up to 128 rows fits one M tile, so each weight tile is read once. In a wider
+        # slab, with the valid counts unknown, 64-row tiles waste less. Contiguous rows take the
+        # taller tile where the alignment allows it.
         if self.call.kind == "contiguous":
             block_m = 64 if self.alignment % 128 else 128
         else:

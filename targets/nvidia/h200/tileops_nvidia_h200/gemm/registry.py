@@ -10,11 +10,11 @@ from tileops_nvidia_h200.gemm.bmm import (
     BMMPersistentKernel,
     BMMPingPongKernel,
 )
+from tileops_nvidia_h200.gemm.bmm_w8a16 import BMMW8A16Kernel
 from tileops_nvidia_h200.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
 from tileops_nvidia_h200.gemm.fp8 import GEMMFP8BlockScaleKernel, GEMMFP8TensorScaleKernel
-from tileops_nvidia_h200.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
-from tileops_nvidia_h200.gemm.fp8_swap_ab import GEMMFP8SwapABKernel
-from tileops_nvidia_h200.gemm.gated import GEMMSiLUAndMulKernel
+from tileops_nvidia_h200.gemm.fp8_block128 import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
+from tileops_nvidia_h200.gemm.fp8_transposed import GEMMFP8SwapABKernel
 from tileops_nvidia_h200.gemm.grouped.general import GroupedGEMMKernel
 from tileops_nvidia_h200.gemm.grouped.persistent import GroupedGEMMPersistentKernel
 from tileops_nvidia_h200.gemm.int8_w8a8 import (
@@ -22,6 +22,7 @@ from tileops_nvidia_h200.gemm.int8_w8a8 import (
     GEMMINT8W8A8PingPongKernel,
     GEMMINT8W8A8SimpleKernel,
 )
+from tileops_nvidia_h200.gemm.silu_and_mul import GEMMSiLUAndMulKernel
 from tileops_nvidia_h200.gemm.w4a8_decode import GEMMW4A8DecodeKernel
 from tileops_nvidia_h200.gemm.w4a8_prefill import GEMMW4A8PrefillKernel
 from tileops_nvidia_h200.gemm.w4a8_repack import W4A8RepackKernel
@@ -31,7 +32,6 @@ from tileops_nvidia_h200.gemm.w4a16 import (
     GEMMW4A16TwoGroupKernel,
 )
 from tileops_nvidia_h200.gemm.w4a16_repack import W4A16RepackKernel
-from tileops_nvidia_h200.gemm.w8a16 import BMMW8A16Kernel
 
 __all__ = ["KERNELS"]
 

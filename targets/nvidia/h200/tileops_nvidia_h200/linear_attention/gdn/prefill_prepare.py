@@ -755,11 +755,10 @@ def _build_prepare_h_kernel(
                 for i_s in T.serial(num_iters):
                     T.barrier_wait(data_is_ready[i_s % num_stages], (i_s // num_stages + 0) % 2)
                     if l2norm:
-                        # The key enters ``A^T @ K`` on the contracted index, so the row
-                        # scale cannot be folded into that product's result and the staged
-                        # tile is normalized instead. The two products below read the same
-                        # tile, so one pass serves all three. Every warp group waits on
-                        # ``bar_0`` while this one runs, and this group arrives last.
+                        # The key enters ``A^T @ K`` on the contracted index, so the staged tile
+                        # itself is normalized; the two products below read the same tile. Every
+                        # warp group waits on ``bar_0`` while this pass runs, and this group arrives
+                        # last.
                         for j_s, j_k in T.Parallel(block_S, DK):
                             k_shared[i_s % num_stages, j_s, j_k] = T.cast(
                                 T.cast(k_shared[i_s % num_stages, j_s, j_k], accum_dtype)

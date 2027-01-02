@@ -6,7 +6,7 @@ import torch
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.workload_test_base import check
 from tileops.attention import MLAKVCacheWriteFwdOp
-from tileops.validation.workloads.attention.mla_cache_write import (
+from tileops.validation.workloads.attention.mla_kv_cache_write import (
     MLAKVCacheWriteWorkload,
 )
 from tileops.validation.workloads.workload_base import with_written_inputs

@@ -280,11 +280,10 @@ def _build_fused_chunk_gdr_fwd_kernel(
 
                     T.barrier_wait(bar_0, i_s % 2)
                     if l2norm:
-                        # The query and the key enter every product of this stage on a free
-                        # index, so each row scale is folded into the per-row factors those
-                        # products already carry and neither staged tile is rewritten. The
-                        # key's reciprocal norm is the block solve's Gram diagonal, staged
-                        # with the gate; only the query's is reduced here.
+                        # The query and the key enter every product of this stage on a free index,
+                        # so each row scale is folded into the factors those products already carry.
+                        # The key's reciprocal norm is staged with the gate; only the query's is
+                        # reduced here.
                         T.clear(sumsq_fragment)
                         for start in T.serial(DK // l2norm_reduce_width):
                             T.copy(

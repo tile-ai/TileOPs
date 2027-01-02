@@ -73,7 +73,6 @@ def config(tmp_path, monkeypatch):
         ("scheduler_config", "max_num_seqs", 2, "max_num_seqs"),
         ("model_config", "dtype", torch.float16, "BF16"),
         ("model_config", "enable_prompt_embeds", True, "text tokens"),
-        ("model_config", "head_dtype", torch.float16, "head_dtype"),
         ("model_config", "hf_overrides", lambda cfg: cfg, "hf_overrides"),
     ],
 )

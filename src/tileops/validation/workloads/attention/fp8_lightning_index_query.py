@@ -6,7 +6,7 @@ import torch
 
 from tileops.validation.workloads.device import run_device
 from tileops.validation.workloads.numerics import Custom, magnitude_step, zeroed_input
-from tileops.validation.workloads.quantization.fp8_quant import fp8_quant_per_group
+from tileops.validation.workloads.quantization.fp8_quant_per_token_group import fp8_quant_per_group
 from tileops.validation.workloads.quantization.quantize import fp4_quant_per_group
 from tileops.validation.workloads.rope import rotate_trailing_pairs
 from tileops.validation.workloads.transform import hadamard_transform

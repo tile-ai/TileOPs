@@ -515,12 +515,11 @@ def _select_config(m: int, n: int, k: int, group_size: int, sms: int) -> dict:
         k_slice = -(-k_iters // paired["split_k"])
         pick_slice = -(-k_iters // best["split_k"])
         cluster = paired["split_k"] == 2 and paired["threads"] == 256 and paired["block_n"] == 128
-        # The second warpgroup doubles the rate the consumers free ring stages at, which a
-        # paired slice longer than the ring keeps on the path. A slice the ring holds has
-        # every K tile in flight from the start: the pair then pays only if it adds no K
-        # tile to the longest slice, and a cluster pair, which also exchanges halves, only
-        # if the pick's own slice refilled its ring and every cluster launches in the first
-        # wave; a later cluster waits for two SMs of one GPC to free at once.
+        # The second warpgroup doubles the rate the consumers free ring stages at, which pays on a
+        # slice longer than the ring. On a slice the ring holds the pair pays only if it adds no K
+        # tile to the longest slice, and a cluster pair, which also exchanges halves, only if the
+        # pick's own slice refilled its ring and every cluster launches in the first wave: a later
+        # cluster waits for two SMs of one GPC to free at once.
         if paired in legal and (
             k_slice > paired["num_stages"]
             or (
@@ -1688,9 +1687,8 @@ class GEMMW4A16TwoGroupKernel(Kernel, GEMMW4A16FwdInterface):
 class GEMMW4A16Kernel(Kernel, GEMMW4A16FwdInterface):
     """W4A16 NT GEMM reading a prepacked weight, dequantized into the A fragment.
 
-    The weight must have been through `W4A16RepackKernel`. The row-major nibble
-    packing has the same shape, so passing it produces wrong results rather than
-    an error.
+    The weight must have been through `W4A16RepackKernel`: the row-major nibble packing has the
+    same shape, so passing it gives wrong results without an error.
 
     Args:
         dtype: Activation/output torch dtype; the accumulation is FP32.
