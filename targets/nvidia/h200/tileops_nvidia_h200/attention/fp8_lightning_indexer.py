@@ -390,21 +390,16 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
     compile_flags=list(CUDA_COMPILE_FLAGS),
 )
 def _fp8_lightning_indexer_ws_kernel(
-    batch,
-    heads,
-    index_dim,
-    block_q,
-    splits,
-    clean_logits,
-    prefetch_q,
-    mixed=False,
-    check_scale_sign=True,
+    batch, heads, index_dim, block_q, clean_logits, check_scale_sign
 ):
-    """Warp-specialized logits over 64-key tiles.
+    """Warp-specialized logits over 64-key tiles, for any number of queries and keys. A batch count
+    taken at launch as well cost calls of 32768 keys and more about 1% of their time.
 
-    ``mixed`` builds the one-batch-row launch that runs some query blocks whole and splits the
-    rest: the launch arguments ``whole``, ``shift`` and ``per`` give its CTA mapping. Without
-    it the launch arguments go unread.
+    The launch arguments map the CTAs of a batch row: the first ``whole`` query blocks run on
+    one each, and every later one splits its key tiles over ``pieces``, ``share`` a CTA.
+    ``inverse`` is 2^20 / ``pieces`` rounded up, which keeps division off the prologue; it finds
+    a CTA's block exactly while the split blocks' CTAs times ``pieces`` stay below 2^20,
+    which ``split_for`` keeps to on up to 700 multiprocessors.
     """
     dtype = T.float8_e4m3fn
     accum = T.float32
@@ -418,8 +413,7 @@ def _fp8_lightning_indexer_ws_kernel(
     step = SETMAXNREG_GRANULARITY
     launch_regs = SM90_REGISTERS // 384 // step * step
     consumer_regs = (launch_regs + (launch_regs - serving_regs) // 2) // step * step
-    seq_len = T.dynamic("seq_len")
-    seq_len_kv = T.dynamic("seq_len_kv")
+    seq_len, seq_len_kv = T.dynamic("seq_len, seq_len_kv")
 
     @T.macro
     def consumer(
@@ -599,27 +593,22 @@ def _fp8_lightning_indexer_ws_kernel(
         CuSeqLenKS: T.Tensor([seq_len], "int32"),
         CuSeqLenKE: T.Tensor([seq_len], "int32"),
         whole: T.int32,
-        shift: T.int32,
-        per: T.int32,
+        pieces: T.int32,
+        share: T.int32,
+        inverse: T.int32,
     ):
         q_blocks = T.ceildiv(seq_len, block_q)
-        grid = whole + T.shift_left(q_blocks - whole, shift) if mixed else q_blocks * splits
+        grid = whole + (q_blocks - whole) * pieces
         with T.Kernel(grid, batch, threads=384) as (bx, b):
             tiles = T.ceildiv(seq_len_kv, block_n)
-            if mixed:
-                # Query blocks below `whole` run on one CTA each and own every key tile; each
-                # later one splits its tiles over 2^shift CTAs, `per` a CTA. A power-of-two
-                # split keeps division off the prologue.
-                qi = T.alloc_var("int32", init=bx)
-                t0 = T.alloc_var("int32", init=0)
-                t1 = T.alloc_var("int32", init=tiles)
-                if bx >= whole:
-                    qi = whole + T.shift_right(bx - whole, shift)
-                    t0 = T.min(T.bitwise_and(bx - whole, T.shift_left(1, shift) - 1) * per, tiles)
-                    t1 = T.min(t0 + per, tiles)
-            else:
-                qi = bx // splits
-                sp = bx % splits
+            qi = T.alloc_var("int32", init=bx)
+            t0 = T.alloc_var("int32", init=0)
+            t1 = T.alloc_var("int32", init=tiles)
+            if bx >= whole:
+                split = T.shift_right((bx - whole) * inverse, 20)
+                qi = whole + split
+                t0 = T.min((bx - whole - split * pieces) * share, tiles)
+                t1 = T.min(t0 + share, tiles)
             # The longest windows start first: a causal window grows with its query.
             qb = q_blocks - 1 - qi
             s0 = qb * block_q
@@ -634,10 +623,9 @@ def _fp8_lightning_indexer_ws_kernel(
             k_full = T.alloc_barrier([32] * stages)
             k_free = T.alloc_barrier([128] * stages)
             tx = T.get_thread_binding()
-            if prefetch_q or mixed:  # noqa: SIM102
-                if tx >= 256 and tx < 288:
-                    T.tma_copy(IndexQ[b, s0 * heads : s0 * heads + rows, :], Qs, barrier=q_full[0])
-                    T.mbarrier_arrive(q_full[0])
+            if tx >= 256 and tx < 288:
+                T.tma_copy(IndexQ[b, s0 * heads : s0 * heads + rows, :], Qs, barrier=q_full[0])
+                T.mbarrier_arrive(q_full[0])
             if tx < block_q:
                 # A row past seq_len has an empty window.
                 s = T.min(s0 + tx, seq_len - 1)
@@ -661,13 +649,6 @@ def _fp8_lightning_indexer_ws_kernel(
                 # Without -inf, only the tensor's own end bounds a store.
                 in_lo = 0
                 in_hi = T.if_then_else(s0 + block_q <= seq_len, seq_len_kv, 0)
-            if not mixed:
-                # Split sp owns key tiles [t0, t1); it scores [c0, c0 + count) and fills the
-                # rest. Variables, not expressions: inlined into every index and guard, the
-                # expressions cost layout inference minutes of proofs.
-                share = T.ceildiv(tiles, splits)
-                t0 = T.alloc_var("int32", init=T.min(sp * share, tiles))
-                t1 = T.alloc_var("int32", init=T.min(t0 + share, tiles))
             c0 = T.alloc_var("int32", init=T.max(t0, lo_b // block_n))
             count = T.alloc_var("int32", init=0)
             if lo_b < hi_b:
@@ -678,15 +659,9 @@ def _fp8_lightning_indexer_ws_kernel(
                 T.set_max_nreg(serving_regs, 0)
                 p = tx - 256
                 if p < 32:
-                    if prefetch_q or mixed:
-                        if count == 0:
-                            # A pending TMA load must complete before CTA exit.
-                            T.mbarrier_wait_parity(q_full[0], 0)
-                    elif count > 0:
-                        T.tma_copy(
-                            IndexQ[b, s0 * heads : s0 * heads + rows, :], Qs, barrier=q_full[0]
-                        )
-                        T.mbarrier_arrive(q_full[0])
+                    if count == 0:
+                        # A pending TMA load must complete before CTA exit.
+                        T.mbarrier_wait_parity(q_full[0], 0)
                     for j in T.serial(count):
                         stage = j % stages
                         k0 = (c0 + j) * block_n
@@ -795,77 +770,52 @@ class FP8LightningIndexerWSKernel(Kernel, FP8LightningIndexerFwdInterface):
         return super().refusal(call)
 
     @classmethod
-    def splits_for(cls, call: FP8LightningIndexerCall) -> int:
-        """CTAs a query block's keys split over: one while the blocks fill the multiprocessors,
-        else enough to fill them, with at least two tiles a CTA. A split costs a CTA its own
-        q load and prologue, which costs more than idle multiprocessors past one block
-        each."""
-        q_blocks = -(-call.seq_len // (cls._ROWS // call.heads))
-        if q_blocks >= call.sm_count:
-            return 1
-        tiles = -(-call.seq_len_kv // 64)  # the kernel's 64-key tiles
-        return max(1, min(-(-call.sm_count // q_blocks), tiles // 2))
+    def split_for(cls, call: FP8LightningIndexerCall) -> tuple[int, int]:
+        """``(whole, pieces)``: the first ``whole`` query blocks run on one CTA each and every
+        later one splits its key tiles over ``pieces`` CTAs.
 
-    @classmethod
-    def partial_wave_for(cls, call: FP8LightningIndexerCall) -> tuple[int, int] | None:
-        """``(whole, pieces)`` when the call's query blocks leave a partial last wave on one
-        batch row: the first ``whole`` blocks run on one CTA each and every later one splits its
-        key tiles over ``pieces`` CTAs, a power of two. A piece costs a CTA prologue, so blocks
-        split only at 512 key tiles or more, into at most 16 pieces of at least 64 tiles.
-        ``None`` keeps every block whole."""
+        Blocks that fall short of the multiprocessors all split, over enough CTAs to fill them
+        with at least two tiles a CTA. A split costs a CTA its own q load and prologue, which
+        costs more than idle multiprocessors past one block each. Of more blocks, those of a
+        partial last wave split, on one batch row at 512 key tiles or more, into at most 16
+        pieces of at least 64 tiles, a power of two."""
         q_blocks = -(-call.seq_len // (cls._ROWS // call.heads))
         tiles = -(-call.seq_len_kv // 64)  # the kernel's 64-key tiles
-        if call.batch != 1 or q_blocks < call.sm_count or tiles < 512:
-            return None
+        if q_blocks < call.sm_count:
+            pieces = min(-(-call.sm_count // q_blocks), tiles // 2)
+            return (0, pieces) if pieces > 1 else (q_blocks, 1)
         partial = q_blocks % call.sm_count
-        if not partial:
-            return None
+        if call.batch != 1 or tiles < 512 or not partial:
+            return q_blocks, 1
         return q_blocks - partial, min(16, 1 << ((tiles // 64).bit_length() - 1))
 
     @classmethod
     def entry_for(cls, call: FP8LightningIndexerCall) -> Entry:
-        splits = cls.splits_for(call)
-        partial_wave = cls.partial_wave_for(call)
-        index = call.device_index
-        return (call, splits, partial_wave, index), lambda: cls(call, splits, partial_wave)
+        split = cls.split_for(call)
+        return (call, split, call.device_index), lambda: cls(call, *split)
 
-    def __init__(
-        self,
-        call: FP8LightningIndexerCall,
-        splits: int = 1,
-        partial_wave: tuple[int, int] | None = None,
-    ) -> None:
+    def __init__(self, call: FP8LightningIndexerCall, whole: int, pieces: int) -> None:
         super().__init__(device_index=call.device_index)
         self.dtype = torch.float8_e4m3fn
         self.batch = call.batch
-        self.seq_len = call.seq_len
         self.heads = call.heads
         self.index_dim = call.index_dim
-        self.seq_len_kv = call.seq_len_kv
         self.clean_logits = call.clean_logits
-        if partial_wave is None:
-            self.launch_args = (0, 0, 0)  # unread
-        else:
-            whole, pieces = partial_wave
-            tiles = -(-call.seq_len_kv // 64)
-            self.launch_args = (whole, pieces.bit_length() - 1, -(-tiles // pieces))
-        self.splits = splits
-        self.partial_wave = partial_wave
         self.check_scale_sign = call.check_scale_sign
+        tiles = -(-call.seq_len_kv // 64)
+        self.launch_args = (whole, pieces, -(-tiles // pieces), -(-(1 << 20) // pieces))
         self.program(self._compile)
 
     def _compile(self, cfg: dict):
-        """The program ``forward`` launches; it reads no configuration."""
+        """The program ``forward`` launches, whatever the call's queries and keys; it reads no
+        configuration."""
         self.kernel = kernel = _fp8_lightning_indexer_ws_kernel(
             self.batch,
             self.heads,
             self.index_dim,
             self._ROWS // self.heads,
-            self.splits,
             self.clean_logits,
-            prefetch_q=self.seq_len_kv <= 4096 * self.splits,
-            mixed=self.partial_wave is not None,
-            check_scale_sign=self.check_scale_sign,
+            self.check_scale_sign,
         )
         return kernel
 
