@@ -63,7 +63,6 @@ class _Trace:
     """The ``trace`` namespace; use the singleton ``trace``."""
 
     def __init__(self) -> None:
-        """Start with tracing off and the output directory ``"debug"``."""
         self._enabled = False
         self._output = "debug"
 

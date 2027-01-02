@@ -177,7 +177,7 @@ class HardtanhFwdOp(_UnaryActivationMixin, UnaryOp):
 
 
 class SoftplusFwdOp(UnaryOp):
-    """Softplus, ``y = log(1 + exp(x * beta)) / beta`` where ``x * beta <= threshold``, else ``x``."""
+    """Softplus: ``log(1 + exp(x * beta)) / beta``, or ``x`` where ``x * beta > threshold``."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: SoftplusFwdInterface}
     _call_type = SoftplusCall

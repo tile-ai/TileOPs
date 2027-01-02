@@ -71,7 +71,7 @@ class CeilFwdOp(UnaryOp):
 
 
 class RoundFwdOp(UnaryOp):
-    """Element-wise ``round(x)``, half to even, to ``decimals`` decimal places, as ``torch.round``."""
+    """``torch.round``: round half to even to ``decimals`` decimal places, element-wise."""
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: RoundFwdInterface}
     _call_type = RoundCall

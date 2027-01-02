@@ -123,9 +123,10 @@ class DSADenseFwdOp(Op):
 class DSAPagedFwdOp(Op):
     """DeepSeek Sparse Attention (DSA) decode over a paged latent cache.
 
-    Each query row attends to the cache positions ``indices`` names. A position of -1, or at or past ``cache_seqlens``, is skipped; a row
-    with no live position returns zeros and ``lse`` ``-inf``. ``attn_sink`` adds
-    ``exp(attn_sink[h])`` to head ``h``'s softmax denominator and leaves ``lse`` unchanged.
+    Each query row attends to the cache positions ``indices`` names. A position of -1, or at or past
+    ``cache_seqlens``, is skipped; a row with no live position returns zeros and ``lse`` ``-inf``.
+    ``attn_sink`` adds ``exp(attn_sink[h])`` to head ``h``'s softmax denominator and leaves ``lse``
+    unchanged.
 
     An FP8 row's key is its dequantized latent and rope, its value the dequantized latent. A
     ``bfloat16`` row is the key, with the value its first ``head_dim_v``

@@ -114,8 +114,9 @@ class FusedMoEFwdOp(FusedMoE):
     Routing is ``FusedTopKFwdOp``'s: top-k comes from the gating scores, or, with a per-expert
     ``correction_bias``, from ``sigmoid(score) + correction_bias`` while the weights use the
     unbiased scores. ``num_expert_group > 1`` routes by groups as DeepSeek-V3 does. A group or
-    expert within ``1e-5`` relative plus ``1e-6`` absolute of the last one kept may be kept in
-    its place, as in ``FusedTopKFwdOp``; the output is then that of the routing taken. The output is multiplied by ``routed_scaling_factor`` once.
+    expert within ``1e-5`` relative plus ``1e-6`` absolute of the last one kept may be kept in its
+    place, as in ``FusedTopKFwdOp``; the output is then that of the routing taken. The output is
+    multiplied by ``routed_scaling_factor`` once.
 
     ``activation`` and the row order of ``w_gate_up`` and ``b_gate_up`` are as
     ``MoEGroupedGEMMFwdOp`` defines them; the expert biases join each route as in

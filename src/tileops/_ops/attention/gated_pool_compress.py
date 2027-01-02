@@ -17,13 +17,13 @@ __all__ = ["GatedPoolCompressFwdOp"]
 class GatedPoolCompressFwdOp(Op):
     """Pool every ``ratio`` positions of each request into one entry, advancing its ring in place.
 
-    Per channel, a window's entry is the float32 softmax over its positions of
-    ``score + ape``, weighting ``kv``. The
-    weights and their products round to ``kv``'s dtype, sum in float32 and round once to
-    bfloat16. A window of more than 16 positions with bfloat16 ``kv`` sums unrounded float32
-    products instead, within the entry's bfloat16 tolerance. Float32 subnormals flush to zero. With ``overlap`` (``C = 2``, else ``C = 1``)
-    a window also pools the first ``D`` channels of the previous window's positions, its own
-    giving the last ``D``; the first window has no previous one.
+    Per channel, a window's entry is the float32 softmax over its positions of ``score + ape``,
+    weighting ``kv``. The weights and their products round to ``kv``'s dtype, sum in float32 and
+    round once to bfloat16. A window of more than 16 positions with bfloat16 ``kv`` sums unrounded
+    float32 products instead, within the entry's bfloat16 tolerance. Float32 subnormals flush to
+    zero. With ``overlap`` (``C = 2``, else ``C = 1``) a window also pools the first ``D`` channels
+    of the previous window's positions, its own giving the last ``D``; the first window has no
+    previous one.
 
     The token at position ``p`` with ``(p + 1) % ratio == 0`` closes a window. Positions
     before a request's ``start_pos`` come from its ring, and the call writes the ring rows

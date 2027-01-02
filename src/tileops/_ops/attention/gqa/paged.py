@@ -22,10 +22,11 @@ __all__ = ["GQAPagedFwdOp"]
 class GQAPagedFwdOp(Op):
     """Grouped-Query Attention (GQA) over a caller-owned paged KV cache.
 
-    Packed queries cover prefill and decode, a request with no query token included. The
-    op only reads the cache: append new tokens with ``PagedKVCacheWriteFwdOp`` first and
-    pass the post-append ``cache_seqlens``. For a rotated cache, apply ``RoPEFwdOp`` at
-    the token positions to the new Q and K before writing, and use ``pos_encoding_mode="none"``. A query row with no visible key returns zeros.
+    Packed queries cover prefill and decode, a request with no query token included. The op only
+    reads the cache: append new tokens with ``PagedKVCacheWriteFwdOp`` first and pass the
+    post-append ``cache_seqlens``. For a rotated cache, apply ``RoPEFwdOp`` at the token positions
+    to the new Q and K before writing, and use ``pos_encoding_mode="none"``. A query row with no
+    visible key returns zeros.
 
     Q and the cache share ``float16`` or ``bfloat16``, or the cache, and optionally Q, is
     ``float8_e4m3fn``. FP8 products and probabilities run in a 16-bit type, ``float16``

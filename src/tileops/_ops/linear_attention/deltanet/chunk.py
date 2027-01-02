@@ -74,13 +74,13 @@ class DeltaNetChunkFwdOp(Op):
             beta: Delta-rule step sizes ``[B, H, S]``.
 
         Returns:
-            o: Output ``[B, H, S, DV]`` in the input dtype.
-            h: ``float32`` chunk boundary states ``[B, H, NC + 1, DK, DV]``, ``NC`` the
-                chunk count.
-            Aw: Inverse matrix ``[B, H, S, chunk_size]`` in the input dtype.
-            Au: Inverse matrix ``[B, H, S, chunk_size]`` in the input dtype.
-            w: WY vectors ``[B, H, S, DK]`` in the input dtype.
-            u: WY vectors ``[B, H, S, DV]`` in the input dtype.
+            o (torch.Tensor): Output ``[B, H, S, DV]`` in the input dtype.
+            h (torch.Tensor): ``float32`` chunk boundary states ``[B, H, NC + 1, DK, DV]``,
+                ``NC`` the chunk count.
+            Aw (torch.Tensor): Inverse matrix ``[B, H, S, chunk_size]`` in the input dtype.
+            Au (torch.Tensor): Inverse matrix ``[B, H, S, chunk_size]`` in the input dtype.
+            w (torch.Tensor): WY vectors ``[B, H, S, DK]`` in the input dtype.
+            u (torch.Tensor): WY vectors ``[B, H, S, DV]`` in the input dtype.
         """
         kernel = self.kernel_for("deltanet_chunk_fwd", lambda: _chunk_call(self.chunk_size, q, v))
         return kernel(q, k, v, beta)

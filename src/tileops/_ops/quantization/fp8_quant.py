@@ -25,9 +25,9 @@ class FP8QuantPerTokenGroupFwdOp(Op):
     its scale overflows float32.
 
     With ``use_ue8m0``, ``scale`` is $\max(2^{\lceil \log_2(\max(amax, eps) \cdot r) \rceil},
-    2^{-126})$, with $r$ the float32 nearest $1/448$, and ``q`` is ``clamp(x / scale, -448, 448)`` rounded to nearest even exactly.
-    Every finite group is defined. With ``eps=1e-4`` this equals DeepSeek-V4-Flash
-    ``act_quant`` with ``scale_fmt="ue8m0"`` bit for bit.
+    2^{-126})$, with $r$ the float32 nearest $1/448$, and ``q`` is ``clamp(x / scale, -448, 448)``
+    rounded to nearest even exactly. Every finite group is defined. With ``eps=1e-4`` this equals
+    DeepSeek-V4-Flash ``act_quant`` with ``scale_fmt="ue8m0"`` bit for bit.
 
     A group holding an infinity or a NaN has no defined result. With ``inplace``, ``x`` is
     overwritten with ``q * scale`` in its own dtype, where it lies.

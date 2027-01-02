@@ -56,7 +56,7 @@ class IndexedAttentionDecodeFwdOp(Op):
         k_cache: torch.Tensor,
         v_cache: torch.Tensor,
     ) -> torch.Tensor:
-        """Decode one token per request, scaling scores by the inverse square root of the head width.
+        """Decode one token per request, with scores scaled by ``1 / sqrt(D)``.
 
         Args:
             q: BF16 queries ``[B, H, D]``.

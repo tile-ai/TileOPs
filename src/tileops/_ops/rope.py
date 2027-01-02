@@ -466,11 +466,11 @@ class LongRoPEFwdOp(_RotaryEmbeddingOp):
     """LongRoPE: vLLM ``Phi3LongRoPEScaledRotaryEmbedding`` with one set of factors chosen.
 
     Phi-3 takes its long factors and magnitude when the serving context exceeds
-    ``original_max_position_embeddings``, else its short ones. The caller passes the chosen factors as ``rescale_factors`` (``None`` for every factor 1)
-    and the chosen magnitude as ``mscale`` (``None`` for
-    ``sqrt(1 + ln(scale) / ln(original))``, ``scale = max_position_embeddings /
-    original_max_position_embeddings``, 1 where ``scale <= 1``). The rotation is NeoX and the
-    cache dtype is the query's.
+    ``original_max_position_embeddings``, else its short ones. The caller passes the chosen factors
+    as ``rescale_factors`` (``None`` for every factor 1) and the chosen magnitude as ``mscale``
+    (``None`` for ``sqrt(1 + ln(scale) / ln(original))``, ``scale = max_position_embeddings /
+    original_max_position_embeddings``, 1 where ``scale <= 1``). The rotation is NeoX and the cache
+    dtype is the query's.
 
     Token ``n`` reads cache row ``positions[n] + offsets[n]``, which must lie in
     ``[0, max_position_embeddings)``, and in ``[0, original_max_position_embeddings)`` with the

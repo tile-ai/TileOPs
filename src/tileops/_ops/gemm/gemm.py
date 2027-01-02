@@ -444,11 +444,12 @@ class GEMMW4A8FwdOp(Op):
     is those products summed over K in FP32, times
     ``activation_scale[m] * weight_channel_scale[n]``, rounded to ``bfloat16``.
 
-    Accuracy: for finite inputs each output is within ``5e-5 * K + 2e-2 * |r|`` of ``r``,
-    the FP32 contraction with token-first scaling and BF16 rounding. The squared error of the
-    whole output is at most ``5e-5`` of its and ``r``'s combined energy. Where a zero channel or
-    token scale makes ``r`` zero, the output is exactly zero. Infinities and NaNs appear where ``r`` has them; NaN
-    payloads and the sign of zero are unspecified. Results are not bitwise reproducible across calls.
+    Accuracy: for finite inputs each output is within ``5e-5 * K + 2e-2 * |r|`` of ``r``, the FP32
+    contraction with token-first scaling and BF16 rounding. The squared error of the whole output is
+    at most ``5e-5`` of its and ``r``'s combined energy. Where a zero channel or token scale makes
+    ``r`` zero, the output is exactly zero. Infinities and NaNs appear where ``r`` has them; NaN
+    payloads and the sign of zero are unspecified. Results are not bitwise reproducible across
+    calls.
 
     ``forward`` needs the weight ``repack`` returns; a row-major packed weight gives wrong
     results, not an error. M must be positive, N a positive multiple of 16 and K a positive

@@ -223,11 +223,13 @@ class Conv3dFwdOp(_ConvFwdOp):
 
         Args:
             input: Input, $[N \times C_{in} \times D \times H \times W]$.
-            weight: Weight, $[C_{out} \times C_{in}/\text{groups} \times k_D \times k_H \times k_W]$.
+            weight: Weight,
+                $[C_{out} \times C_{in}/\text{groups} \times k_D \times k_H \times k_W]$.
             bias: Per-output-channel bias, $[C_{out}]$, or ``None``.
 
         Returns:
-            The convolution result, $[N \times C_{out} \times D_{out} \times H_{out} \times W_{out}]$.
+            The convolution result,
+                $[N \times C_{out} \times D_{out} \times H_{out} \times W_{out}]$.
         """
         n, c_in, d, h, w = input.shape
         c_out, c_in_g, kernel_d, kernel_h, kernel_w = weight.shape

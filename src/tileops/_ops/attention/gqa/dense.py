@@ -105,11 +105,11 @@ class GQADenseFwdOp(_GQADenseFwdOpBase):
     \end{aligned}
     $$
 
-    Key $j$ is in the visible set $\mathcal V_i$ when ``is_causal`` is off or $j \le p_i$,
-    and it lies within ``window_size_left`` keys left and ``window_size_right`` keys right
-    of $p_i$, ``-1`` meaning unlimited. $Q'$, $K'$ and $V'$ are the inputs times their FP8
-    scales, $Q'$ and $K'$ rotated under ``pos_encoding_mode="rope"`` at positions $p_i$ and
-    $j$. A sink is neither scaled nor capped. The in-tree kernels serve ``sinks`` on SM90, and on SM89 for 16-bit prefill and for
+    Key $j$ is in the visible set $\mathcal V_i$ when ``is_causal`` is off or $j \le p_i$, and it
+    lies within ``window_size_left`` keys left and ``window_size_right`` keys right of $p_i$, ``-1``
+    meaning unlimited. $Q'$, $K'$ and $V'$ are the inputs times their FP8 scales, $Q'$ and $K'$
+    rotated under ``pos_encoding_mode="rope"`` at positions $p_i$ and $j$. A sink is neither scaled
+    nor capped. The in-tree kernels serve ``sinks`` on SM90, and on SM89 for 16-bit prefill and for
     16-bit decode without fused RoPE. Accumulation is FP32.
     """
 

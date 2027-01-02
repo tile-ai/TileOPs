@@ -17,7 +17,7 @@ __all__ = ["TopKTopPMaskFwdOp"]
 
 
 class TopKTopPMaskFwdOp(_RowSamplingOp):
-    """Top-k then top-p logit filter, as in vLLM's ``apply_top_k_top_p``; ``None`` turns a filter off.
+    """Top-k then top-p logit filter, as vLLM's ``apply_top_k_top_p``; ``None`` skips a filter.
 
     Masked logits become ``-inf``; kept logits pass through bit for bit. NaN ranks above every
     number. With neither filter, the result is a contiguous copy of ``logits``.

@@ -22,13 +22,12 @@ __all__ = ["PagedKVCacheWriteFwdOp"]
 class PagedKVCacheWriteFwdOp(Op):
     """Scatter new K/V rows into the page pools in place, the write half of a paged cache.
 
-    The slots come from the caller as one flattened row index per token, ``-1`` skipping
-    the token; the pages a call writes need not be consecutive, new, or of one request.
-    Distinct non-negative slots below ``num_pages * page_size`` are the caller's obligation, and a call writes
-    nothing outside the slots it names; a slot past the pool writes nothing.
-    With an FP8 cache the rows are divided by their scale and cast to E4M3FN. NaN is
-    preserved; finite overflow and infinities saturate to the largest finite magnitude
-    with the same sign.
+    The slots come from the caller as one flattened row index per token, ``-1`` skipping the token;
+    the pages a call writes need not be consecutive, new, or of one request. Distinct non-negative
+    slots below ``num_pages * page_size`` are the caller's obligation, and a call writes nothing
+    outside the slots it names; a slot past the pool writes nothing. With an FP8 cache the rows are
+    divided by their scale and cast to E4M3FN. NaN is preserved; finite overflow and infinities
+    saturate to the largest finite magnitude with the same sign.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
