@@ -114,7 +114,10 @@ def test_kda_prefill_serves_more_value_heads_than_query_heads() -> None:
     [
         pytest.param(16, (100, 130, 70, 64), marks=pytest.mark.smoke, id="four"),
         pytest.param(
-            1, (2,) * 28000, marks=[pytest.mark.full, pytest.mark.sm90], id="past-state-walk"
+            1,
+            (2,) * 28000,
+            marks=[pytest.mark.full, pytest.mark.sm90, pytest.mark.large_memory],
+            id="past-state-walk",
         ),
     ],
 )

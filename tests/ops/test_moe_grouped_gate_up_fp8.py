@@ -59,7 +59,7 @@ _LAYOUT_CASES = [
         contiguous_layout("tight", "per_row"),
         _GLM5_FEW_ROWS,
         {"N": 4096, "K": 4096},
-        marks=pytest.mark.full,
+        marks=[pytest.mark.full, pytest.mark.large_memory],
         id="glm5-few-rows-tight-per-row",
     ),
 ]

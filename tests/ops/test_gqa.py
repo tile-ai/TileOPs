@@ -1509,7 +1509,7 @@ class GQABwdFixture(FixtureBase):
                     False,
                     torch.float16,
                     False,
-                    marks=pytest.mark.full,
+                    marks=[pytest.mark.full, pytest.mark.large_memory],
                     id="16-2048-16-16-128-False-dtype9-False",
                 ),
                 pytest.param(

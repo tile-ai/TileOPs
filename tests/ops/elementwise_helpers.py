@@ -44,7 +44,7 @@ COUNT_CASES = [
         (100, 2**31 // 6144 + 1),
         2,
         [("int32", True), ("int64", True)],
-        marks=pytest.mark.full,
+        marks=[pytest.mark.full, pytest.mark.large_memory],
         id="past-int32",
     ),
 ]

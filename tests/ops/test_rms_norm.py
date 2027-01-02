@@ -251,7 +251,12 @@ def test_tuned_rms_norm_in_each_row_body(n: int, many_rows: bool) -> None:
         # The int64 warp-row, fragment and held-row programs: one row past 2**30 elements, and
         # for the fragment body past 2**31, where an int32 offset would wrap.
         pytest.param(2**20 + 1, 1024, marks=pytest.mark.full, id="past-int32-warp-rows"),
-        pytest.param(2**19 + 1, 4096, marks=pytest.mark.full, id="past-int32-fragment"),
+        pytest.param(
+            2**19 + 1,
+            4096,
+            marks=[pytest.mark.full, pytest.mark.large_memory],
+            id="past-int32-fragment",
+        ),
         pytest.param(2**17 + 1, 8192, marks=pytest.mark.full, id="past-int32-held-row"),
     ],
 )
