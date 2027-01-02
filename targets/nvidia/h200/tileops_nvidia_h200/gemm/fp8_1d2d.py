@@ -1681,10 +1681,9 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
         least, on the deepest ring shared memory holds, prefetching B into L2 below
         ``prefetch_below`` K blocks.
 
-        ``row_tiles`` gives a program its number of row tiles where the setup of a tile of a
-        run-time grid is a large share of the call: in a grid of one round, and under
-        one-wave tiles of fewer than ``prefetch_below`` K blocks, whose K loop is short. It is
-        0 elsewhere, and the program serves any number of them.
+        ``row_tiles`` fixes a program's number of row tiles where tile setup in a run-time grid
+        is a large share of the call: a grid of one round, and one-wave tiles of fewer than
+        ``prefetch_below`` K blocks. Elsewhere it is 0 and the program serves any number.
 
         It refuses a call of at most one wave, a shape ``_wave_scale_group`` refuses,
         and a call that one round of its tiles holds where one round of the 1D2D kernel's
