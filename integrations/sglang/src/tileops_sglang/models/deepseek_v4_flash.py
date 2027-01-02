@@ -1,4 +1,23 @@
-"""TileOPs' DeepSeek-V4-Flash (``DeepseekV4ForCausalLM``) for SGLang."""
+r"""TileOPs' DeepSeek-V4-Flash (``DeepseekV4ForCausalLM``) for SGLang.
+
+The whole model does not fit one H200; this serves its first 10 layers, whose text means nothing::
+
+    sglang serve \
+      --model-path <DeepSeek-V4-Flash> \
+      --json-model-override-args '{"num_hidden_layers": 10}' \
+      --disable-radix-cache \
+      --disable-decode-cuda-graph \
+      --disable-prefill-cuda-graph \
+      --disable-flashinfer-autotune \
+      --max-running-requests 32 \
+      --context-length 8192 \
+      --chunked-prefill-size 1024 \
+      --max-total-tokens 262144 \
+      --swa-full-tokens-ratio 0.25 \
+      --watchdog-timeout 3600
+
+``--max-total-tokens`` is the running requests times the context length.
+"""
 
 from __future__ import annotations
 
@@ -44,12 +63,20 @@ class DeepseekV4ForCausalLM(nn.Module):
         with open(cached_file(config.name_or_path, "config.json", revision=args.revision)) as f:
             hf_config = json.load(f)
         unit = max(hf_config["compress_ratios"])
+        overrides = set(json.loads(args.json_model_override_args)) - {"num_hidden_layers"}
         refused = {
             "a decode CUDA graph of SGLang's": graphs.decode.backend != Backend.DISABLED,
             "a prefill CUDA graph": graphs.prefill.backend != Backend.DISABLED,
             "FlashInfer autotuning": not args.disable_flashinfer_autotune,
             "the radix cache": not args.disable_radix_cache,
             f"a context length that is not a multiple of {unit}": config.context_len % unit != 0,
+            "parallelism": max(args.tp_size, args.pp_size, args.dp_size) > 1,
+            "speculative decoding": args.speculative_algorithm is not None,
+            "LoRA": bool(args.enable_lora or args.lora_paths),
+            "returned hidden states": args.enable_return_hidden_states,
+            "streaming sessions": args.enable_streaming_session,
+            "more than one tokenizer worker": args.tokenizer_worker_num > 1,
+            f"model overrides {sorted(overrides)}": bool(overrides),
         }
         refuse(refused, "SGLang settings")
         layers = config.num_hidden_layers
