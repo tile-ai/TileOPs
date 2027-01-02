@@ -39,8 +39,8 @@ class GLAFwdOp(Op):
         Args:
             scale: Positive query scale, or ``None`` for ``K**-0.5`` (K the key head dim).
             validate_inputs: Check on the CPU that ``cu_seqlens`` (and
-                ``cu_seqlens_cpu``) start at 0, never decrease and end at ``S``.
-                It synchronizes the device; leave it off under CUDA Graph capture.
+                ``cu_seqlens_cpu``) start at 0, never decrease and end at ``S``; this
+                synchronizes the device and cannot run during CUDA Graph capture.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
@@ -66,20 +66,20 @@ class GLAFwdOp(Op):
         """Run GLA prefill or decode and return output plus final FP32 state.
 
         Args:
-            q: Queries, $[B \\times S \\times H \\times K]$, ``float16`` or ``bfloat16``.
-            k: Keys, $[B \\times S \\times H \\times K]$, same dtype as ``q``.
-            v: Values, $[B \\times S \\times H \\times V]$, same dtype as ``q``.
-            g: Log-space per-key gate, $[B \\times S \\times H \\times K]$, same dtype as ``q``.
-            initial_state: ``float32`` starting state, $[N \\times H \\times K \\times V]$,
+            q: Queries, ``[B, S, H, K]``, ``float16`` or ``bfloat16``.
+            k: Keys, ``[B, S, H, K]``, same dtype as ``q``.
+            v: Values, ``[B, S, H, V]``, same dtype as ``q``.
+            g: Log-space per-key gate, ``[B, S, H, K]``, same dtype as ``q``.
+            initial_state: ``float32`` starting state, ``[N, H, K, V]``,
                 or ``None`` to start from zero.
-            cu_seqlens: ``int64`` offsets of the packed sequences, $[N + 1]$, or ``None`` for
+            cu_seqlens: ``int64`` offsets of the packed sequences, ``[N + 1]``, or ``None`` for
                 equal-length input. Requires $B = 1$.
             cu_seqlens_cpu: The same offsets on the CPU, or ``None``. Requires ``cu_seqlens``.
 
         Returns:
-            ``(o, final_state)``. ``o`` is the output, $[B \\times S \\times H \\times V]$, in
-            the dtype of ``q``. ``final_state`` is the ``float32`` state after the last
-            token, $[N \\times H \\times K \\times V]$. $N = B$ unless ``cu_seqlens`` is given.
+            o: Output, ``[B, S, H, V]``, in the dtype of ``q``.
+            final_state: ``float32`` state after the last token,
+                ``[N, H, K, V]``. $N = B$ unless ``cu_seqlens`` is given.
         """
         inputs = tuple(
             tensor.contiguous() if tensor is not None else None

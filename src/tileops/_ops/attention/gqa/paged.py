@@ -22,51 +22,23 @@ __all__ = ["GQAPagedFwdOp"]
 class GQAPagedFwdOp(Op):
     """Grouped-Query Attention (GQA) over a caller-owned paged KV cache.
 
-    Packed Q and its cumulative sequence lengths cover both prefill and decode.
-    ``block_table`` maps logical pages to physical entries in ``k_cache`` and
-    ``v_cache``. This Op reads the cache only: allocation, append, and mutation
-    remain runtime responsibilities. The in-tree kernels serve a call in which Q
-    and the cache share a float16 or bfloat16 dtype, or in which the cache, and
-    optionally Q, is ``float8_e4m3fn``, over any positive page size and any mix of
-    per-request query lengths, a request with no query token included. Optional
-    float32 sinks contribute a logit per query head to the softmax denominator only:
-    they are not scaled or softcapped; ``-inf`` disables a sink and ``+inf`` makes that
-    head's output zero. A query row with no visible key returns zero, including when its
-    sink is disabled. RoPE rotates Q and cached K in NeoX or interleaved layout,
-    including a partial rotary width. The table must cover every request's cache length.
+    Packed queries cover prefill and decode, a request with no query token included. The op only
+    reads the cache: append new tokens with ``PagedKVCacheWriteFwdOp`` first and pass the
+    post-append ``cache_seqlens``. For a rotated cache, apply ``RoPEFwdOp`` at the token positions
+    to the new Q and K before writing, and use ``pos_encoding_mode="none"``. A query row with no
+    visible key returns zeros.
 
-    The in-tree kernels can read interleaved K and V in place when both caches have
-    the same strides in page, token, head, channel order. Channels must be contiguous,
-    token and head strides must be multiples of 16 bytes, and the page stride must
-    span a whole number of token rows. Other layouts may require a packed copy.
+    Q and the cache share ``float16`` or ``bfloat16``, or the cache, and optionally Q, is
+    ``float8_e4m3fn``. FP8 products and probabilities run in a 16-bit type, ``float16``
+    with an FP8 query. Fused RoPE rotates the dequantized Q and K, rounded to the output
+    dtype.
 
-    An FP8 operand is dequantized by its float32 scales: ``q_scale`` per request and KV
-    head, ``k_scale`` and ``v_scale`` per tensor or per request and KV head. Its stored
-    values enter the products exactly, in a 16-bit type, and the probabilities stay
-    16-bit; with an FP8 query the products run in float16 whatever ``out_dtype`` is. RoPE
-    rotates the dequantized query and keys, rounded to the output dtype.
-
-    The Hopper RoPE path may allocate up to 512 MiB of temporary storage per call: the
-    rotated Q and rotated key channels (all of the dequantized K and V over an FP8 cache).
-    Under CUDA Graph capture, the graph pool retains that storage.
-    Its allocation is bounded by the page-table and rotary-table extents; preparation
-    writes only live cache pages, including the last page's padding. Calls exceeding
-    this budget use fused rotation without expanded KV storage. Device lengths stay
-    live replay inputs; choosing and preparing this path requires no host readback.
-
-    Append with ``PagedKVCacheWriteFwdOp`` using physical slots, then read with
-    post-append lengths. For rotated caches, apply ``RoPEFwdOp`` at the token positions to
-    new Q/K before writing and use ``pos_encoding_mode="none"`` to avoid double
-    rotation. FP8 writes quantize new K/V before attention, so attention reads those
-    tokens at FP8 precision.
-
-    The Hopper FP8-query prefill path keeps up to 64 MiB per call geometry and stream for
-    the partial outputs of short requests whose keys it splits across work items; a
-    captured graph takes its own copy from the graph pool.
-
-    The caller guarantees well-formed ``cu_seqlens_q`` and in-range ``block_table`` and
-    ``cache_seqlens``, or passes ``validate_inputs=True``, which checks them on the CPU on
-    every call.
+    On Hopper, fused RoPE may allocate up to 512 MiB per call, and FP8-query prefill
+    retains up to 64 MiB per call shape and stream; under CUDA Graph capture the graph
+    pool holds this storage. Choosing and preparing this path needs no host readback, so
+    device lengths stay live graph-replay inputs. Preparation writes only live cache pages,
+    including the last page's padding. Well-formed ``cu_seqlens_q`` and in-range ``block_table`` and
+    ``cache_seqlens`` are the caller's obligation unless ``validate_inputs=True``.
     """
 
     contraction_dtype_from = "q"
@@ -197,22 +169,34 @@ class GQAPagedFwdOp(Op):
         """Run read-only paged GQA over packed Q and rank-4 KV pages.
 
         Args:
-            q: Packed queries [total_q, heads, dim]; the columns of a fused projection may
-                be passed in place.
-            k_cache: Key pages [num_pages, page_size, heads_kv, dim].
-            v_cache: Value pages [num_pages, page_size, heads_kv, dim].
-            block_table: Physical page of each request's logical page [batch, pages].
-            cache_seqlens: Each request's cached length, its query tokens included [batch].
-            cu_seqlens_q: Request boundaries in the packed queries [batch + 1].
-            q_scale: Dequantization scale of an FP8 query [batch, heads_kv].
-            k_scale: Dequantization scale of an FP8 key cache.
-            v_scale: Dequantization scale of an FP8 value cache.
-            rope_cos: Rotary cosine table when ``pos_encoding_mode='rope'``.
-            rope_sin: Rotary sine table when ``pos_encoding_mode='rope'``.
-            sinks: Optional float32 logits [heads], added to the softmax denominator only.
+            q: Packed queries ``[total_q, heads, dim]``; the columns of a fused projection
+                may be passed in place.
+            k_cache: Key pages ``[num_pages, page_size, heads_kv, dim]``. K and V
+                interleaved in one buffer are read in place when both caches share strides,
+                channels are contiguous, token and head strides are multiples of 16 bytes
+                and the page stride spans whole token rows; other layouts may be copied.
+            v_cache: Value pages ``[num_pages, page_size, heads_kv, dim]``.
+            block_table: Physical page of each request's logical page ``[batch, pages]``;
+                it must cover each request's cache length.
+            cache_seqlens: Each request's cached length, its query tokens included
+                ``[batch]``.
+            cu_seqlens_q: Request boundaries in the packed queries ``[batch + 1]``.
+            q_scale: ``float32`` dequantization scale of an FP8 query
+                ``[batch, heads_kv]``.
+            k_scale: ``float32`` dequantization scale of an FP8 key cache, per tensor or
+                ``[batch, heads_kv]``.
+            v_scale: ``float32`` dequantization scale of an FP8 value cache, per tensor or
+                ``[batch, heads_kv]``.
+            rope_cos: Rotary cosine table when ``pos_encoding_mode="rope"``, at least
+                ``max(cache_seqlens)`` rows.
+            rope_sin: Rotary sine table when ``pos_encoding_mode="rope"``, at least
+                ``max(cache_seqlens)`` rows.
+            sinks: Optional ``float32`` logits ``[heads]``, added unscaled and uncapped to
+                the softmax denominator only; ``-inf`` disables a sink and ``+inf`` zeroes
+                the head's output.
 
         Returns:
-            The attention output [total_q, heads, dim].
+            The attention output ``[total_q, heads, dim]``.
         """
         block_table, cache_seqlens, cu_seqlens_q = (
             t.contiguous() for t in (block_table, cache_seqlens, cu_seqlens_q)

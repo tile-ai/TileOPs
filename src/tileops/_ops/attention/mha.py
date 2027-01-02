@@ -14,8 +14,7 @@ __all__ = [
 
 
 class MHAPagedFwdOp(Op):
-    """Paged Multi-Head Attention (MHA) decode with dynamic KV cache. Layout: ``Q`` $[batch \\times seqlen\\_q \\times heads \\times dim]$ (BSHD);
-    k_cache, v_cache physical cache [seqlen_kv, heads, dim]; block_table [batch, num_pages]; cache_seqlens [batch].
+    """Paged Multi-Head Attention (MHA) decode over a dynamic KV cache, layout BSHD.
 
     A causal call aligns the queries to the end of each request's cache: query ``i`` sees
     the keys up to position ``i + cache_seqlens - seqlen_q``. A query that sees no key
@@ -46,7 +45,7 @@ class MHAPagedFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             page_size: Rows per cache page; a positive divisor of ``N_kv``.
@@ -103,7 +102,7 @@ class MHAPagedFwdOp(Op):
                 ``W * page_size``.
 
         Returns:
-            ``o`` ``(B, S_q, H, D)`` in the query dtype.
+            Attention output ``(B, S_q, H, D)`` in the query dtype.
         """
         inputs = (q, k_cache, v_cache, cache_seqlens, block_table)
         kernel = self.kernel_for(

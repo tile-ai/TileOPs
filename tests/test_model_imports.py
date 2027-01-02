@@ -13,6 +13,11 @@ import pytest
 pytestmark = [pytest.mark.smoke, pytest.mark.structural]
 
 _ROOT = Path(__file__).resolve().parents[1]
+# Each kernel package's directory and its import name.
+_KERNEL_PACKAGES = [
+    (init.parents[1].relative_to(_ROOT).as_posix(), init.parent.name)
+    for init in sorted(_ROOT.glob("targets/*/*/*/__init__.py"))
+]
 _MODELS_DIR = Path("src/tileops/models")
 _REPO_ONLY = ("tests", "benchmarks")
 _CHECKPOINT = ("safetensors", "transformers", "huggingface_hub")
@@ -158,7 +163,14 @@ def _consumer_violations(root: Path) -> list[str]:
     ("check", "tree"),
     [
         pytest.param(_package_violations, "src/tileops", id="package"),
-        pytest.param(_package_violations, "targets", id="kernel-packages"),
+        *(
+            pytest.param(_package_violations, f"{package}/{kernels}", id=f"{package}-kernels")
+            for package, kernels in _KERNEL_PACKAGES
+        ),
+        *(
+            pytest.param(_consumer_violations, f"{package}/tests", id=f"{package}-tests")
+            for package, _ in _KERNEL_PACKAGES
+        ),
         pytest.param(_model_violations, str(_MODELS_DIR), id="models"),
         pytest.param(_reference_violations, "tests/models/references", id="model-references"),
         pytest.param(_consumer_violations, "src/tileops/validation", id="validation"),

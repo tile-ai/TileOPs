@@ -12,8 +12,63 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
-from tests.cuda_graph_contract import QUALIFIED_OPS  # noqa: E402
 from tileops.manifest import load_manifest  # noqa: E402
+
+# The ops qualified for CUDA Graph on H200; the tests marked cuda_graph define the calls.
+QUALIFIED_OPS = frozenset(
+    {
+        "ArgmaxFwdOp",
+        "BMMFwdOp",
+        "BlockIndexPrepareFwdOp",
+        "BMMW8A16FwdOp",
+        "CausalConv1dFwdOp",
+        "CausalConv1dUpdateFwdOp",
+        "Conv1dFwdOp",
+        "DSADenseFwdOp",
+        "EmbeddingFwdOp",
+        "FP4QuantPerGroupFwdOp",
+        "FP8LightningIndexerFwdOp",
+        "FP8LightningIndexQueryFwdOp",
+        "FP8QuantPerTokenGroupFwdOp",
+        "FusedAddRMSNormFwdOp",
+        "FusedMoEExpertsFwdOp",
+        "FusedQKNormRoPEFwdOp",
+        "FusedRMSNormRoPEFwdOp",
+        "FusedTopKFwdOp",
+        "GatedPoolCompressFwdOp",
+        "GDNFwdOp",
+        "GEMMFP8FwdOp",
+        "GEMMFwdOp",
+        "GEMMW4A8FwdOp",
+        "GQAPagedFwdOp",
+        "GQAVarlenFwdOp",
+        "HadamardTransformFwdOp",
+        "HyperConnectionHeadFwdOp",
+        "HyperConnectionPostFwdOp",
+        "HyperConnectionPostPreFwdOp",
+        "HyperConnectionPreFwdOp",
+        "IndexedExpertDownFP8FwdOp",
+        "IndexedExpertGateUpFP8FwdOp",
+        "KDAFwdOp",
+        "MergeAttentionStatesFwdOp",
+        "MoEGroupedGEMMMXFP4FwdOp",
+        "MoEPostPermuteFwdOp",
+        "MoEPrePermuteWithScalesFwdOp",
+        "MulFwdOp",
+        "NGramHashFwdOp",
+        "PagedKVCacheGatherFwdOp",
+        "PagedKVCacheWriteFwdOp",
+        "ReLUFwdOp",
+        "ReLUIndexScoresFwdOp",
+        "RMSNormFwdOp",
+        "RMSNormGatedFwdOp",
+        "RoPECosSinFwdOp",
+        "RoPEFwdOp",
+        "SigmoidFwdOp",
+        "SiLUAndMulFwdOp",
+        "TopKSelectFwdOp",
+    }
+)
 
 
 class _Evidence:
@@ -42,7 +97,16 @@ def main() -> int:
     os.chdir(REPO)
     recorder = _Evidence()
     status = pytest.main(
-        ["--collect-only", "-q", "-p", "no:cacheprovider", "-m", "cuda_graph", "tests/ops"],
+        [
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-m",
+            "cuda_graph",
+            "tests/ops",
+            "targets/nvidia/h200/tests",
+        ],
         plugins=[recorder],
     )
     if status != pytest.ExitCode.OK:

@@ -126,10 +126,10 @@ class FusedGatedOp(Op):
         """Run the op on ``input``.
 
         Args:
-            input: $[M \\times 2N]$: the gate in the first ``N`` columns, the value in the rest.
+            input: ``[M, 2N]``: the gate in the first ``N`` columns, the value in the rest.
 
         Returns:
-            A new tensor $[M \\times N]$ in the dtype of ``input``.
+            A new tensor ``[M, N]`` in the dtype of ``input``.
         """
         input = input.contiguous()
         return self.kernel_for(ELEMENTWISE, lambda: self._call_spec(input))(input)

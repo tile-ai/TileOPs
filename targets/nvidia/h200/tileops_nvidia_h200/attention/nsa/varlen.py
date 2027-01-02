@@ -7,11 +7,12 @@ from tilelang import language as T
 from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import LOG2E, MAX_GRID_YZ_BLOCKS
+from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.attention import NSACall, NSAFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.attention.online_softmax import make_online_softmax, make_rescale
+from tileops_nvidia_h200.constants import MAX_GRID_YZ_BLOCKS
 from tileops_nvidia_h200.tiling import align_up
 
 

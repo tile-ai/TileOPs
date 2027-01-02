@@ -11,7 +11,7 @@ import inspect
 
 import torch
 
-from tests.conftest import UnservedError
+from tests.plugin import UnservedError
 from tests.privateuse1 import DEVICE_TYPE
 from tileops._ops._signature_codegen import leaves
 from tileops.backend import (

@@ -7,12 +7,13 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
 from tileops.contracts.sequence_modeling import (
     HyperConnectionHeadCall,
     HyperConnectionHeadFwdInterface,
 )
+from tileops_nvidia_h200.constants import WARP_LANES
 
 __all__ = ["HyperConnectionHeadKernel"]
 

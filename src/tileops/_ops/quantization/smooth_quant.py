@@ -32,13 +32,14 @@ class SmoothQuantFwdOp(_QuantizeOp):
     }
 
     def forward(self, x: torch.Tensor, smooth: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Smooth ``x`` by channel, then quantize each row against its absolute maximum.
+        r"""Smooth ``x`` by channel, then quantize each row against its absolute maximum.
 
         Args:
-            x: $[M \\times K]$, ``float16`` or ``bfloat16``.
-            smooth: $[K]$, ``float32``: the per-channel smoothing factors.
+            x: ``[M, K]``, ``float16`` or ``bfloat16``.
+            smooth: ``[K]``, ``float32``: the per-channel smoothing factors.
 
         Returns:
-            ``q`` $[M \\times K]$ in ``int8`` and ``scale`` $[M]$ in ``float32``.
+            q: ``[M, K]`` ``int8``.
+            scale: ``[M]`` ``float32``.
         """
         return self._launch(x, smooth)

@@ -2,20 +2,22 @@
 
 import dataclasses
 import functools
-import importlib
-import inspect
-import pkgutil
-import types
 
 import pytest
 import tilelang
 import tilelang.language as T
 import torch
-from tilelang.jit import JITImpl
 
 import tileops._kernels
-import tileops_nvidia_h200
-from tests.build_target_facts import arch, compiles, described, other_arch, sm
+from tests.build_target_facts import (
+    arch,
+    compiles,
+    described,
+    other_arch,
+    sm,
+    unkeyed,
+    unkeyed_caches,
+)
 from tileops._kernels.autotune import autotune
 from tileops._kernels.build_target import BuildTarget, building_on, target_cache, target_of
 from tileops._kernels.call_spec import CallSpec
@@ -23,65 +25,11 @@ from tileops._kernels.kernel_base import Kernel
 from tileops._utils import device_facts
 from tileops.backend import DeviceFacts, _dispatch
 
-# The code of every function ``target_cache`` returns.
-_TARGET_KEYED = target_cache()(lambda: None).__code__
-
-
-def _unkeyed(value: object, seen: "set[int] | None" = None) -> bool:
-    """Find target-unaware caches reachable from imported objects.
-
-    Objects created or rebound only at call time are outside this audit.
-    """
-    seen = set() if seen is None else seen
-    if id(value) in seen:
-        return False
-    seen.add(id(value))
-    if isinstance(value, JITImpl):
-        return True
-    if isinstance(value, functools._lru_cache_wrapper):
-        return _unkeyed(value.__wrapped__, seen)
-    if isinstance(value, types.FunctionType) and value.__code__ is _TARGET_KEYED:
-        # Its own memo cache holds the target; a JIT object it wraps directly compiles through it.
-        held = [] if isinstance(value.__wrapped__, JITImpl) else [value.__wrapped__]
-    elif isinstance(value, (staticmethod, classmethod)):
-        held = [value.__func__]
-    elif isinstance(value, dict):
-        held = list(value.values())
-    elif isinstance(value, (list, tuple, set, frozenset)):
-        held = list(value)
-    elif isinstance(value, functools.partial):
-        held = [value.func, *value.args, *value.keywords.values()]
-    elif isinstance(value, types.FunctionType):
-        held = [_contents(cell) for cell in value.__closure__ or ()]
-        held += [value.__wrapped__] if hasattr(value, "__wrapped__") else []
-    else:
-        held = []
-    return any(_unkeyed(item, seen) for item in held)
-
-
-def _contents(cell: types.CellType) -> object:
-    """What *cell* holds, ``None`` while it is unbound."""
-    try:
-        return cell.cell_contents
-    except ValueError:
-        return None
-
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("package", [tileops._kernels, tileops_nvidia_h200], ids=["core", "h200"])
-def test_no_kernel_cache_leaves_the_target_out(package):
+def test_no_kernel_cache_leaves_the_target_out():
     """No module or class kernels are built from holds a cache of builds without the target."""
-    unkeyed = []
-    for info in pkgutil.walk_packages(package.__path__, f"{package.__name__}."):
-        module = importlib.import_module(info.name)
-        owners = [module, *(c for _, c in inspect.getmembers(module, inspect.isclass))]
-        for owner in owners:
-            unkeyed += [
-                f"{getattr(owner, '__qualname__', module.__name__)}.{name}"
-                for name, value in vars(owner).items()
-                if _unkeyed(value)
-            ]
-    assert unkeyed == []
+    assert unkeyed_caches(tileops._kernels) == []
 
 
 def _closing_over_one_jit():
@@ -91,7 +39,7 @@ def _closing_over_one_jit():
 
 @pytest.mark.smoke
 @pytest.mark.parametrize(
-    "make, unkeyed",
+    "make, leaves_target_out",
     [
         pytest.param(lambda: tilelang.jit(_add_one), True, id="bare"),
         pytest.param(lambda: {"f": tilelang.jit(_add_one)}, True, id="registry"),
@@ -105,10 +53,10 @@ def _closing_over_one_jit():
         ),
     ],
 )
-def test_the_cache_audit_finds_a_jit_object_however_it_is_held(make, unkeyed):
+def test_the_cache_audit_finds_a_jit_object_however_it_is_held(make, leaves_target_out):
     """A JIT object counts as keyed only where ``target_cache`` wraps it directly or a build
     makes a new one."""
-    assert _unkeyed(make()) is unkeyed
+    assert unkeyed(make()) is leaves_target_out
 
 
 @pytest.mark.smoke

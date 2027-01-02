@@ -17,8 +17,16 @@ from tilelang import tvm
 from tilelang.transform import PassConfigKey
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
-    QUANT_SCALE_BLOCK,
+from tileops._kernels.constants import QUANT_SCALE_BLOCK
+from tileops._kernels.kernel_base import Entry, Kernel
+from tileops.contracts.moe import (
+    MGroupedGateUpFP8Call,
+    MGroupedGateUpFP8FwdInterface,
+    MGroupedGEMMFP8Call,
+    MGroupedGEMMFP8FwdInterface,
+)
+from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import (
     TMA_DTYPE_BFLOAT16,
     TMA_DTYPE_UINT8,
     TMA_L2_PROMOTION_128B,
@@ -29,14 +37,6 @@ from tileops._kernels.constants import (
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.moe import (
-    MGroupedGateUpFP8Call,
-    MGroupedGateUpFP8FwdInterface,
-    MGroupedGEMMFP8Call,
-    MGroupedGEMMFP8FwdInterface,
-)
-from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.elementwise.activations import silu_and_mul
 from tileops_nvidia_h200.moe.grouped_tasks import (
     CURSOR,

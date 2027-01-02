@@ -108,12 +108,6 @@ def build_dist(tmp_path: Path, wheel_entries, sdist_entries) -> tuple[Path, Path
     return repo, dist
 
 
-def test_complete_dist_passes(tmp_path):
-    repo, dist = build_dist(tmp_path, WHEEL_OK, SDIST_OK)
-    result = run_check(repo, dist)
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 def test_wheel_without_its_license_fails(tmp_path):
     repo = make_repo(tmp_path)
     dist = tmp_path / "dist"

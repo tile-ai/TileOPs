@@ -60,11 +60,11 @@ jobs:
           }
 
           while true; do
-            # filter=latest returns one run per check name, so this is the exact
-            # newest state and its length is bounded by the number of check names.
+            # filter=latest returns one run per check name and workflow run. Two runs on one
+            # SHA cancel one another, so the newest run that was not cancelled counts.
             latest_checks=$(gh api \
               "repos/${{ github.repository }}/commits/$HEAD_SHA/check-runs?filter=latest&per_page=100" \
-              --jq '.check_runs')
+              --jq '[.check_runs[] | select(.conclusion != "cancelled")] | group_by(.name) | map(max_by(.id))')
 
             pending="false"
             failed=""
@@ -117,9 +117,8 @@ jobs:
             fi
 
             if [[ -n "$failed" ]]; then
-              echo "CI prerequisite failed: $failed"
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
+              echo "::error::CI prerequisite failed: $failed"
+              exit 1
             fi
 
             if [[ "$pending" == "false" ]]; then
@@ -127,9 +126,8 @@ jobs:
             fi
 
             if (( SECONDS >= deadline )); then
-              echo "Timed out waiting for CI prerequisites."
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
+              echo "::error::Timed out waiting for CI prerequisites."
+              exit 1
             fi
 
             sleep 10
@@ -173,10 +171,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           fetch-depth: 1
-          # Whole tests/ tree: the policy step existence-checks changed
+          # Both test trees: the policy step existence-checks changed
           # test files before selecting them.
           sparse-checkout: |
             tests
+            targets/nvidia/h200/tests
 
       - name: Determine GPU policy and pytest scope
         id: policy
@@ -224,7 +223,7 @@ jobs:
           allow_fast_path="true"
           skip_gpu_smoke="false"
           scope="full-smoke"
-          pytest_targets="tests"
+          pytest_targets="tests targets/nvidia/h200/tests"
           full_tier_targets=""
           reason="GPU smoke will run."
 
@@ -268,7 +267,7 @@ jobs:
             full_targets_list=()
             for path in "${changed_files[@]}"; do
               case "$path" in
-                tests/*/test_*.py|tests/test_*.py)
+                tests/*/test_*.py|tests/test_*.py|targets/*/*/tests/test_*.py)
                   if [[ -e "$path" && -z "${seen_full_targets[$path]:-}" ]]; then
                     full_targets_list+=("$path")
                     seen_full_targets["$path"]=1
@@ -342,7 +341,7 @@ jobs:
                   reason="Manifest contract changed in $path; the recount and parity tests judge it."
                   break
                   ;;
-                tests/ops/test_*.py|tests/ops/*/test_*.py)
+                tests/ops/test_*.py|tests/ops/*/test_*.py|targets/*/*/tests/test_*.py)
                   add_target "$path"
                   if [[ "$scope" == "skip" ]]; then
                     scope="targeted"
@@ -359,7 +358,7 @@ jobs:
             if [[ "$scope" == "targeted" ]]; then
               if [[ "${#selected_targets[@]}" -eq 0 ]]; then
                 scope="full-smoke"
-                pytest_targets="tests"
+                pytest_targets="tests targets/nvidia/h200/tests"
                 reason="No mapped tests were collected; falling back to full smoke."
               else
                 pytest_targets="${selected_targets[*]}"

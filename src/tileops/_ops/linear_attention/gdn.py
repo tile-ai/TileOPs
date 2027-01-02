@@ -15,25 +15,19 @@ __all__ = ["GDNFwdOp"]
 class GDNFwdOp(_GatedDeltaRuleFwdOp):
     """Gated DeltaNet (GDN) inference forward; updates a state pool in place given slot indices.
 
-    One interface covers prefill and decode and always returns ``(o, final_state)``, as FLA
-    does with ``output_final_state=True``: an inference caller needs the state to continue
-    the recurrence. ``T == 1`` is decode rather than a separate public Op.
+    One call covers prefill and decode (``T == 1``) and always returns ``(o, final_state)``,
+    as FLA does with ``output_final_state=True``.
 
-    The in-tree kernels serve a 64- or 128-wide square state in either
-    layout, with ``HV`` a multiple of ``H``, an even or single head count, and
-    any combination of the three input transforms. Prefill runs on SM89 and
-    SM90, equal-length or packed, with a sequence that is not a whole number
-    of 64-token chunks. On SM89, shared memory holds the offsets of at most
-    703 packed sequences over a 128-wide state. Decode runs on SM80, SM89 and
-    SM90: one token per sequence, which takes no ``cu_seqlens``, or, with
-    ``num_accepted_tokens``, each sequence's tokens, equal-length or packed,
-    one after another on the state it keeps in registers. A state pool
-    (``state_indices``) is served by decode and by SM90 prefill, one state a
-    sequence; with ``num_accepted_tokens``, decode keeps one a token. A
-    packed sequence of more tokens than ``state_indices`` holds slots breaks
-    the call's contract, which no check enforces; the in-tree kernel may then
-    write states outside that sequence's slots and leaves its outputs
-    undefined. Other calls need an external target implementation.
+    The in-tree kernels serve a 64- or 128-wide square state in either layout, ``HV`` a
+    multiple of ``H``, an even or single head count and any input transforms. Prefill runs
+    on SM89 and SM90, equal-length or packed; on SM89 a 128-wide state takes at most 703
+    packed sequences. Decode runs on SM80, SM89 and SM90, one token per sequence, or each
+    sequence's tokens in turn with ``num_accepted_tokens``. A state pool is served by decode
+    and SM90 prefill. Other calls need an external target.
+
+    A packed sequence of more tokens than its ``state_indices`` row holds slots breaks the
+    contract, unchecked: the kernel may write states outside that sequence's slots and its
+    outputs are undefined.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"gdn": GDNFwdInterface}
@@ -105,50 +99,49 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
 
         ``q``, ``k``, ``v``, ``g`` and ``beta`` may be token-strided, as the columns of a fused
         projection are. SM90 prefill reads them in place when each token's row is contiguous
-        and the tokens lie a whole number of 16-byte vectors apart, at least a row; every other
-        call and layout reads packed copies.
+        and the token stride is a multiple of 16 bytes and at least a row; other calls and
+        layouts read packed copies.
 
         Args:
-            q: Queries, $[B \\times S \\times H \\times K]$, ``float16`` or ``bfloat16``.
-            k: Keys, $[B \\times S \\times H \\times K]$, same dtype as ``q``.
-            v: Values, $[B \\times S \\times \\mathit{HV} \\times V]$, same dtype as ``q``.
+            q: Queries, ``[B, S, H, K]``, ``float16`` or ``bfloat16``.
+            k: Keys, ``[B, S, H, K]``, same dtype as ``q``.
+            v: Values, ``[B, S, HV, V]``, same dtype as ``q``.
             g: Log-space decay, or the raw gate under ``use_gate_in_kernel``,
-                $[B \\times S \\times \\mathit{HV}]$, same dtype as ``q``.
+                ``[B, S, HV]``, same dtype as ``q``.
             beta: Post-sigmoid update strength, or raw logits under
-                ``use_beta_sigmoid_in_kernel``, $[B \\times S \\times \\mathit{HV}]$, same dtype
+                ``use_beta_sigmoid_in_kernel``, ``[B, S, HV]``, same dtype
                 as ``q``.
             initial_state: ``float32`` starting state, or ``None``:
-                $[N \\times \\mathit{HV} \\times K \\times V]$, or
-                $[N \\times \\mathit{HV} \\times V \\times K]$ under ``state_v_first``.
-            cu_seqlens: ``int64`` offsets of the packed sequences, $[N + 1]$, or ``None`` for
+                ``[N, HV, K, V]``, or
+                ``[N, HV, V, K]`` under ``state_v_first``.
+            cu_seqlens: ``int64`` offsets of the packed sequences, ``[N + 1]``, or ``None`` for
                 equal-length input. Requires $B = 1$.
             cu_seqlens_cpu: The same offsets on the CPU, or ``None``. Requires ``cu_seqlens``.
-            A_log: ``float32`` decay parameter, $[\\mathit{HV}]$. Required under
+            A_log: ``float32`` decay parameter, ``[HV]``. Required under
                 ``use_gate_in_kernel``.
-            dt_bias: ``float32`` gate bias, $[\\mathit{HV}]$. Required under
+            dt_bias: ``float32`` gate bias, ``[HV]``. Required under
                 ``use_gate_in_kernel``.
             out: Optional contiguous output buffer matching the shape and dtype of ``v``.
                 Must not overlap any input. Returned as the first result.
             state_indices: ``int32`` slots of a state pool, or ``None``. With it,
-                ``initial_state`` is the pool, $[P \\times \\mathit{HV} \\times \\ldots]$, updated in
+                ``initial_state`` is the pool, ``[P, HV, ...]``, updated in
                 place. Single-step decode and SM90 prefill access padded slots
                 directly when the slot stride is a multiple of 16 bytes.
-                $[N]$ gives the slot each sequence starts from and ends in; with
-                ``num_accepted_tokens``, $[N \\times L]$, slot ``t`` taking the state after
+                ``[N]`` gives the slot each sequence starts from and ends in; with
+                ``num_accepted_tokens``, ``[N, L]``, slot ``t`` taking the state after
                 token ``t``. A slot of -1 is never written; a sequence starting
                 from it has unspecified outputs and leaves unspecified states in its other
                 slots.
-            num_accepted_tokens: ``int32`` $[N]$, or ``None``: sequence ``n`` starts from its
+            num_accepted_tokens: ``int32`` ``[N]``, or ``None``: sequence ``n`` starts from its
                 slot ``num_accepted_tokens[n] - 1``.
-            has_initial_state: Optional boolean mask $[N]$ for pooled prefill. False starts
+            has_initial_state: Optional boolean mask ``[N]`` for pooled prefill. False starts
                 from zero and still writes the sequence's final state to its slot.
 
         Returns:
-            ``(o, final_state)``. ``o`` is the output,
-            $[B \\times S \\times \\mathit{HV} \\times V]$, in the dtype of ``q``.
-            ``final_state`` is the ``float32`` state after the last token, in the layout
-            ``initial_state`` takes, or the pool itself with ``state_indices``.
-            $N = B$ unless ``cu_seqlens`` is given.
+            o: Output, ``[B, S, HV, V]``, in the dtype of ``q``.
+            final_state: ``float32`` state after the last token, in the layout
+                ``initial_state`` takes, or the pool itself with ``state_indices``.
+                $N = B$ unless ``cu_seqlens`` is given.
         """
         return self._run(
             q,

@@ -9,14 +9,14 @@ annotation marks ``TypeAlias``. Whether a constant belongs at module scope is le
 (``docs/code-style.md``).
 
 Exempt: ``lint: module-constant allow: <reason>`` on the binding line. Default scan:
-``src/tileops/``, ``targets/``.
+``src/tileops/``, and ``targets/`` but its tests.
 """
 
 import ast
 import sys
 from pathlib import Path
 
-from common import allowed_lines, lint_files, relative
+from common import KERNEL_TESTS, allowed_lines, lint_files, relative
 
 SCANNED = ("src/tileops", "targets")
 
@@ -127,6 +127,8 @@ def _candidates(tree: ast.Module) -> list[tuple[str, int]]:
 
 
 def findings(path: Path) -> list[str]:
+    if relative(path).startswith(tuple(f"{tests}/" for tests in KERNEL_TESTS)):
+        return []
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
     allowed = allowed_lines(source, "module-constant")

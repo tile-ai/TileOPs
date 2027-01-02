@@ -29,20 +29,19 @@ class CausalConv1dFwdOp(Op):
     ``x`` holds the sequences token-major, ``cu_seqlens`` delimiting them. For a sequence on
     tokens ``[a, e)`` and channel ``c``, with ``d`` the dilation and ``h`` the
     ``(W - 1) * d`` tokens before it (the first ``(W - 1) * d`` columns of ``conv_state[s]``
-    where ``has_initial_state[s]``, zeros otherwise)::
+    where ``has_initial_state[s]``, zeros otherwise):
 
         xp = concat(h[c, :], x[a:e, c])
         output[a + i, c] = act(bias[c] + sum_k weight[c, k] * xp[i + k * d])
 
-    and those columns of ``conv_state[s]`` are overwritten in place with the sequence's last
+    Those columns of ``conv_state[s]`` are then overwritten with the sequence's last
     ``(W - 1) * d`` tokens of ``xp``; an empty sequence keeps its state. With
-    ``cache_indices``, sequence ``s``'s state is ``conv_state[cache_indices[s]]``. The
-    products accumulate in float32, a float16 or bfloat16 weight and bias read as float32,
-    and each output rounds once to the input dtype. SiLU uses the hardware's approximate
-    exponential and reciprocal, each within two float32 units in the last place.
+    ``cache_indices``, sequence ``s``'s state is ``conv_state[cache_indices[s]]``.
 
-    The caller guarantees well-formed ``cu_seqlens``, or passes ``validate_inputs=True``, which
-    checks it on the CPU on every call.
+    Products accumulate in float32 and each output rounds once to the input dtype. SiLU uses
+    the hardware's approximate exponential and reciprocal, each within two float32 units in the
+    last place. Well-formed ``cu_seqlens`` are the caller's
+    obligation unless ``validate_inputs=True``.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -145,26 +144,20 @@ class CausalConv1dUpdateFwdOp(Op):
     """Decode steps of ``CausalConv1dFwdOp``; advances ``conv_state`` in place.
 
     For sequence ``b`` and channel ``c``, with ``s = conv_state[b, c]`` its last ``W - 1``
-    tokens::
+    tokens and dilation 1:
 
         output[b, c] = act(bias[c] + sum_{k < W-1} weight[c, k] * s[k] + weight[c, W-1] * x[b, c])
         conv_state[b, c] <- (s[1], ..., s[W-2], x[b, c])
 
-    In general, with ``d`` the dilation, a state is the first ``(W - 1) * d`` of its ``L``
-    columns and the taps are ``d`` tokens apart, as in ``CausalConv1dFwdOp``.
-    ``conv_state_indices`` maps sequence ``b`` to state ``conv_state[conv_state_indices[b]]``;
-    ``query_start_loc`` packs several tokens a sequence in ``x``, each convolved in turn.
-    With ``num_accepted_tokens``, as vLLM's ``causal_conv1d_update`` takes it, sequence ``b``
-    with ``a = num_accepted_tokens[b]`` and ``q`` tokens reads its history from column
-    ``a - 1``, and its first ``(W - 1) * d + q - 1`` columns become its last that many
-    tokens, so the next call resumes after whichever draft was accepted. A sequence of more
-    than ``L - (W - 1) * d + 1`` tokens breaks the call's contract, which no check enforces;
-    the in-tree kernel then leaves the outputs of its tokens past that count unwritten.
+    With dilation ``d`` a state is the first ``(W - 1) * d`` of its ``L`` columns and the
+    taps are ``d`` tokens apart. ``query_start_loc`` packs several tokens a sequence, each
+    convolved in turn. A sequence of more than ``L - (W - 1) * d + 1`` tokens is unchecked
+    and leaves the outputs of its tokens past that count unwritten.
 
-    Products accumulate in float32. With ``round_products=True``, each tap product
-    first rounds to the weight dtype. The output rounds to the input dtype.
-    SiLU uses the hardware's approximate exponential and reciprocal, each within two float32
-    units in the last place.
+    Products accumulate in float32; with ``round_products=True`` each tap product first
+    rounds to the weight dtype. The output rounds to the input dtype. SiLU uses the
+    hardware's approximate exponential and reciprocal, each within two float32 units in the last
+    place.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -181,7 +174,7 @@ class CausalConv1dUpdateFwdOp(Op):
         validate_inputs: bool = False,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             activation: ``"silu"`` to apply SiLU to the convolution, or ``None`` for none.
@@ -236,7 +229,10 @@ class CausalConv1dUpdateFwdOp(Op):
                 ``conv_state``, or -1 for a padded sequence, whose state is never written
                 and whose outputs are unspecified.
             num_accepted_tokens: Optional int32 ``(B,)``, the drafts of the previous call
-                each sequence accepted, at least one.
+                each sequence accepted, at least one, as vLLM's ``causal_conv1d_update``
+                takes it. Sequence ``b`` with ``a = num_accepted_tokens[b]`` and ``q`` tokens
+                reads its history from column ``a - 1``, and its first
+                ``(W - 1) * d + q - 1`` columns become its last that many tokens.
             query_start_loc: Optional int32 ``(B + 1,)`` packed offsets, from 0 to ``Tt``.
 
         Returns:

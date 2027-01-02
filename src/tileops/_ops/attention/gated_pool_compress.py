@@ -17,30 +17,19 @@ __all__ = ["GatedPoolCompressFwdOp"]
 class GatedPoolCompressFwdOp(Op):
     """Pool every ``ratio`` positions of each request into one entry, advancing its ring in place.
 
-    Per channel, a window's entry is the softmax over its positions of ``score + ape``
-    (``ape`` indexed by the position's slot in the window) in float32, the weights and their
-    products with ``kv`` rounded to ``kv``'s dtype and summed in float32, rounded once to
-    bfloat16. A window of more than 16 positions with bfloat16 ``kv`` sums unrounded float32
-    products instead, within the entry's bfloat16 tolerance. The kernel flushes float32
-    subnormals to zero, a ring's ``score + ape`` rows among them. With ``overlap`` a window also
-    pools the first ``D`` channels of the previous window's positions, its own giving the
-    last ``D``; the first window has no previous one.
+    Per channel, a window's entry is the float32 softmax over its positions of ``score + ape``,
+    weighting ``kv``. The weights and their products round to ``kv``'s dtype, sum in float32 and
+    round once to bfloat16. A window of more than 16 positions with bfloat16 ``kv`` sums unrounded
+    float32 products instead, within the entry's bfloat16 tolerance. Float32 subnormals flush to
+    zero. With ``overlap`` (``C = 2``, else ``C = 1``) a window also pools the first ``D`` channels
+    of the previous window's positions, its own giving the last ``D``; the first window has no
+    previous one.
 
-    ``C`` is 2 with ``overlap``, else 1. Request ``i`` holds the packed tokens
-    ``cu_seqlens[i]:cu_seqlens[i + 1]`` at positions from ``start_pos[i]``. The token at
-    position ``p`` with ``(p + 1) % ratio == 0`` closes a window: ``valid`` is true at it and
-    ``entries`` holds the window's entry; elsewhere ``entries`` is unspecified. Positions
-    before ``start_pos[i]`` come from the ring of slot ``state_slots[i]``, row
-    ``p % (C * ratio)``, which holds ``kv`` in ``kv_state`` and ``score + ape`` in
-    ``score_state``; the call writes the rows of the request's last ``C * ratio`` positions.
-    ``start_pos[i]`` 0 starts a request afresh; otherwise it is the end of the request's last
-    call or one position before it, rolling back the last token it passed. The entries and
-    the ring rows of a request's tokens do not depend on how the tokens split across calls: a
-    prefill and then one call a token give exactly what one call of them all gives, and calls
-    that each pass a token and a draft the next call rolls back give exactly what one call a
-    token gives. Distinct ``state_slots`` are the caller's obligation. The
-    caller guarantees well-formed ``cu_seqlens`` and ``state_slots`` in ``[0, NS)``, or
-    passes ``validate_inputs=True``, which checks both on the CPU on every call.
+    The token at position ``p`` with ``(p + 1) % ratio == 0`` closes a window. Positions
+    before a request's ``start_pos`` come from its ring, and the call writes the ring rows
+    of its last ``C * ratio`` positions. Results do not depend on how a request's
+    tokens split across calls. Distinct ``state_slots`` are the caller's obligation, and so
+    are well-formed ``cu_seqlens`` and slots in ``[0, NS)`` unless ``validate_inputs=True``.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -95,15 +84,20 @@ class GatedPoolCompressFwdOp(Op):
                 ``[T_q, 2 * C * D]`` projection are read where they lie.
             score: Gate logits, as ``kv``.
             ape: Per-slot gate bias ``[ratio, C * D]``, ``kv``'s dtype.
-            kv_state: Ring of ``kv`` rows ``[NS, C * ratio, C * D]``, ``float32``; written.
+            kv_state: Ring of ``kv`` rows ``[NS, C * ratio, C * D]``, ``float32``; position
+                ``p`` of request ``i`` is row ``p % (C * ratio)`` of slot ``state_slots[i]``.
+                Written.
             score_state: Ring of ``score + ape`` rows, as ``kv_state``; written.
             cu_seqlens: Packed offsets of the requests ``[N + 1]``, ``int32``.
-            start_pos: Position of each request's first token ``[N]``, ``int32``.
+            start_pos: Position of each request's first token ``[N]``, ``int32``: 0 for a
+                fresh request, else the end of its last call or one position before it,
+                which rolls back the last token passed.
             state_slots: Ring slot of each request ``[N]``, ``int32``.
 
         Returns:
-            ``entries`` ``[T_q, D]`` ``bfloat16``, defined at the closing tokens, and
-            ``valid`` ``[T_q]`` ``bool``, true at them.
+            entries: ``[T_q, D]`` ``bfloat16`` window entries, defined only at the tokens
+                that close a window.
+            valid: ``[T_q]`` ``bool``, true at the tokens that close a window.
         """
         dim = kv.shape[1] // (2 if self.overlap else 1)
         kernel = self.kernel_for(

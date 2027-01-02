@@ -12,8 +12,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES, WARP_SHUFFLE_STAGES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops.contracts.norm import LayerNormCall, LayerNormFwdInterface
+from tileops_nvidia_h200.constants import WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops_nvidia_h200.norm._config import fold_chains, make_raw_sums_hold
 from tileops_nvidia_h200.norm.layer_norm import _LayerNormRowsKernel
 from tileops_nvidia_h200.tiling import ALIGNMENT

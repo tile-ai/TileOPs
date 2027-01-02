@@ -11,9 +11,10 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import SM_RESIDENT_BLOCKS, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.norm import FusedRMSNormRoPECall, FusedRMSNormRoPEFwdInterface
+from tileops_nvidia_h200.constants import SM_RESIDENT_BLOCKS
 from tileops_nvidia_h200.norm.rms_norm import (
     load_warp_rows,
     normalize_warp_rows,

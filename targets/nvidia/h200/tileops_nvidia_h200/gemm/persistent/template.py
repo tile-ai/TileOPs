@@ -11,9 +11,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import WARP_LANES, WARPGROUP_THREADS
 from tileops._kernels.kernel_base import Kernel
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import WARP_LANES, WARPGROUP_THREADS
 from tileops_nvidia_h200.elementwise._division import quartered_fdiv
 from tileops_nvidia_h200.elementwise._erf import erf
 from tileops_nvidia_h200.elementwise.activations import silu

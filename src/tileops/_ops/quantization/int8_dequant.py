@@ -23,8 +23,10 @@ __all__ = [
 
 
 class _INT8DequantFwdOpBase(Op):
-    """Symmetric INT8 dequantize. The multiply is in float32 and its result is cast once to
-    ``out_dtype``, so ``x`` is bit-identical to the torch expression each op states."""
+    """Symmetric INT8 dequantization: a float32 multiply cast once to ``out_dtype``.
+
+    ``x`` is bit-identical to the torch expression each op states.
+    """
 
     def __init__(
         self,
@@ -32,7 +34,7 @@ class _INT8DequantFwdOpBase(Op):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes are taken from each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             out_dtype: Dtype of ``x``: ``torch.float16``, ``torch.bfloat16`` or
@@ -47,11 +49,11 @@ class _INT8DequantFwdOpBase(Op):
         """Dequantize ``q``.
 
         Args:
-            q: $[M \\times K]$, ``int8``.
+            q: ``[M, K]``, ``int8``.
             scale: ``float32``, in the shape the op states.
 
         Returns:
-            ``x`` $[M \\times K]$ in ``out_dtype``.
+            ``x`` ``[M, K]`` in ``out_dtype``.
         """
         q, scale = q.contiguous(), scale.contiguous()
         return self.kernel_for(
@@ -63,8 +65,9 @@ class _INT8DequantFwdOpBase(Op):
 
 
 class INT8DequantPerTensorFwdOp(_INT8DequantFwdOpBase):
-    """Dequantize an INT8 matrix with one scale: ``x = (q.float() * scale).to(out_dtype)``,
-    ``scale`` $[1]$.
+    """Dequantize an INT8 matrix with one scale.
+
+    ``x = (q.float() * scale).to(out_dtype)``, ``scale`` ``[1]``.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -73,8 +76,9 @@ class INT8DequantPerTensorFwdOp(_INT8DequantFwdOpBase):
 
 
 class INT8DequantPerChannelFwdOp(_INT8DequantFwdOpBase):
-    """Dequantize an INT8 matrix with one scale per row:
-    ``x = (q.float() * scale[:, None]).to(out_dtype)``, ``scale`` $[M]$.
+    """Dequantize an INT8 matrix with one scale per row.
+
+    ``x = (q.float() * scale[:, None]).to(out_dtype)``, ``scale`` ``[M]``.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -83,9 +87,10 @@ class INT8DequantPerChannelFwdOp(_INT8DequantFwdOpBase):
 
 
 class INT8DequantPerBlockFwdOp(_INT8DequantFwdOpBase):
-    """Dequantize an INT8 matrix with one scale per 128 contiguous elements of a row:
-    ``x = (q.float() * scale.repeat_interleave(128, dim=1)[:, :K]).to(out_dtype)``,
-    ``scale`` $[M \\times \\lceil K / 128 \\rceil]$; the last block of a row may be partial.
+    r"""Dequantize an INT8 matrix with one scale per 128 contiguous elements of a row.
+
+    ``x = (q.float() * scale.repeat_interleave(128, dim=1)[:, :K]).to(out_dtype)``, ``scale``
+    ``[M, ceil(K / 128)]``; the last block of a row may be partial.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {

@@ -6,13 +6,14 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import STATIC_SHARED_BYTES, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops.contracts.pool import (
     MaxPool1dFwdInterface,
     MaxPool1dIndicesFwdInterface,
     MaxPoolCall,
 )
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import STATIC_SHARED_BYTES
 from tileops_nvidia_h200.pool.common import (
     ACCUM_DTYPE,
     EVICT_HINT_MAX_BYTES,

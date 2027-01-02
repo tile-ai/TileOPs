@@ -7,7 +7,15 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
-from tests.ops.linear_attention_helpers import projection_columns
+from tests.ops.linear_attention_helpers import (
+    GLM_FLAGS,
+    check_kda,
+    check_strided_equals_packed,
+    one_wave_heads,
+    projection_columns,
+    raw_gate_workload,
+    strong_decays,
+)
 from tests.state_pool_guard import (
     DECODE_POOL_CASES,
     check_padded_slots_skipped,
@@ -15,60 +23,17 @@ from tests.state_pool_guard import (
     pooled_call,
 )
 from tests.workload_test_base import check
-from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops._kernels.kernel_base import Kernel
 from tileops._utils.utils import device_facts
-from tileops.backend import OpNotAvailableError
-from tileops.contracts.linear_attention import KDACall
 from tileops.linear_attention import KDAFwdOp
 from tileops.validation.workloads.linear_attention.kda import KDAFwdCall, KDAFwdWorkload
 from tileops.validation.workloads.workload_base import manifest_call
-from tileops_nvidia_h200.linear_attention import chunk_prefill, chunk_programs, prepare_split
-from tileops_nvidia_h200.linear_attention.chunk_prefill import run_chunk_prefill
-from tileops_nvidia_h200.linear_attention.kda import prefill as kda_prefill
-from tileops_nvidia_h200.linear_attention.prepare_fast import fast_prepare_serves
-from tileops_nvidia_h200.linear_attention.prepare_split import split_prepare_program
-
-
-def _check(*args, **kwargs):
-    workload = KDAFwdWorkload(*args, **kwargs)
-    check(workload, KDAFwdOp(use_qk_l2norm_in_kernel=True), *workload.gen_inputs())
-
-
-@pytest.fixture
-def chunk_prefill_runs(monkeypatch) -> list:
-    """The calls the KDA chunked prefill makes to ``run_chunk_prefill``, one entry each."""
-    runs = []
-
-    def counted(*args, **kwargs):
-        runs.append(1)
-        return run_chunk_prefill(*args, **kwargs)
-
-    monkeypatch.setattr(kda_prefill, "run_chunk_prefill", counted)
-    return runs
-
-
-@pytest.fixture
-def fast_prepare_builds(monkeypatch) -> list:
-    """The calls the split preparation makes to ``fast_prepare_program``, one entry each: the
-    call's strides, its last operand. Starts from an empty program cache."""
-    builds = []
-    split_prepare_program.cache_clear()
-    fast = prepare_split.fast_prepare_program
-
-    def counted(*args, **kwargs):
-        builds.append(args[-1])
-        return fast(*args, **kwargs)
-
-    monkeypatch.setattr(prepare_split, "fast_prepare_program", counted)
-    return builds
 
 
 @pytest.mark.smoke
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
 def test_kda_prefill_matches_reference(dtype: torch.dtype) -> None:
     torch.manual_seed(42)
-    _check(1, 256, 4, 128, dtype)
+    check_kda(1, 256, 4, 128, dtype)
 
 
 @pytest.mark.smoke
@@ -76,7 +41,7 @@ def test_kda_prefill_packs_a_batch_holding_an_empty_sequence() -> None:
     """A sequence with no token owns no chunk, applies no update and ends on its initial
     state; the ones around it keep their own chunks."""
     torch.manual_seed(42)
-    _check(1, 0, 4, 128, torch.bfloat16, sequence_lengths=(100, 0, 70, 130))
+    check_kda(1, 0, 4, 128, torch.bfloat16, sequence_lengths=(100, 0, 70, 130))
 
 
 @pytest.mark.smoke
@@ -87,7 +52,7 @@ def test_kda_prefill_packs_sequences_that_fill_their_chunks() -> None:
     launch is the chunks past the last real one. They must leave the output alone.
     """
     torch.manual_seed(42)
-    _check(1, 0, 4, 128, torch.bfloat16, sequence_lengths=(64,) * 4)
+    check_kda(1, 0, 4, 128, torch.bfloat16, sequence_lengths=(64,) * 4)
 
 
 @pytest.mark.smoke
@@ -98,15 +63,15 @@ def test_kda_prefill_reads_offsets_a_freed_buffer_left_behind() -> None:
     so a second call can carry offsets at the address and version the first one had.
     """
     torch.manual_seed(42)
-    _check(1, 0, 4, 128, torch.bfloat16, sequence_lengths=(100, 100, 100))
+    check_kda(1, 0, 4, 128, torch.bfloat16, sequence_lengths=(100, 100, 100))
     torch.cuda.empty_cache()
-    _check(1, 0, 4, 128, torch.bfloat16, sequence_lengths=(50, 120, 130))
+    check_kda(1, 0, 4, 128, torch.bfloat16, sequence_lengths=(50, 120, 130))
 
 
 @pytest.mark.smoke
 def test_kda_prefill_serves_more_value_heads_than_query_heads() -> None:
     torch.manual_seed(42)
-    _check(1, 256, 2, 128, torch.bfloat16, value_heads=4)
+    check_kda(1, 256, 2, 128, torch.bfloat16, value_heads=4)
 
 
 @pytest.mark.parametrize(
@@ -126,38 +91,13 @@ def test_kda_prefill_packs_sequences(heads: int, sequence_lengths) -> None:
     width 128 their offsets beside the state walk's tiles pass the 227 KB of shared memory an
     SM90 block can opt into, so another kernel serves the call."""
     torch.manual_seed(42)
-    _check(1, 0, heads, 128, torch.bfloat16, sequence_lengths=sequence_lengths)
+    check_kda(1, 0, heads, 128, torch.bfloat16, sequence_lengths=sequence_lengths)
 
 
 @pytest.mark.smoke
 def test_kda_prefill_serves_a_64_wide_state() -> None:
     torch.manual_seed(42)
-    _check(1, 256, 4, 64, torch.bfloat16)
-
-
-@pytest.mark.smoke
-@pytest.mark.sm90
-@pytest.mark.in_tree_kernels
-def test_kda_sm90_given_gate_lean_preparation_matches_reference(monkeypatch) -> None:
-    """The referenced SM90 preparation in its lean form, which the plan picks only for tens of
-    thousands of packed sequences, forced here on whole chunks and partial ones."""
-    plan = chunk_prefill.launch_plan
-    prepare = chunk_programs.chunk_prepare_program
-    built = []
-
-    def lean_plan(*args, **kwargs):
-        found = plan(*args, **kwargs)
-        return None if found is None else (True, found[1])
-
-    def counted(*args, **kwargs):
-        built.append((kwargs["lean"], kwargs.get("referenced")))
-        return prepare(*args, **kwargs)
-
-    monkeypatch.setattr(chunk_prefill, "launch_plan", lean_plan)
-    monkeypatch.setattr(chunk_programs, "chunk_prepare_program", counted)
-    torch.manual_seed(42)
-    _check(1, 0, 4, 128, torch.bfloat16, sequence_lengths=(50, 120, 130))
-    assert built == [(True, True)]
+    check_kda(1, 256, 4, 64, torch.bfloat16)
 
 
 @pytest.mark.parametrize(
@@ -173,7 +113,7 @@ def test_kda_sm90_given_gate_lean_preparation_matches_reference(monkeypatch) -> 
 )
 def test_kda_decode_matches_reference(batch: int) -> None:
     torch.manual_seed(42)
-    _check(batch, 1, 4, 128, torch.bfloat16)
+    check_kda(batch, 1, 4, 128, torch.bfloat16)
 
 
 @pytest.mark.smoke
@@ -233,7 +173,7 @@ def test_kda_value_major_decode_keeps_a_scaled_output_finite_without_l2norm() ->
 @pytest.mark.smoke
 def test_kda_decode_runs_from_a_zero_state() -> None:
     torch.manual_seed(42)
-    _check(4, 1, 4, 128, torch.bfloat16, has_initial_state=False)
+    check_kda(4, 1, 4, 128, torch.bfloat16, has_initial_state=False)
 
 
 @pytest.mark.smoke
@@ -242,7 +182,7 @@ def test_kda_prefill_in_99_kb_of_shared_memory() -> None:
     """SM89 gives a block 99 KB of opt-in shared memory, so a packed head dim 128 prefill
     runs on smaller programs than SM80 and SM90 build."""
     torch.manual_seed(7)
-    _check(1, 0, 4, 128, torch.float16, sequence_lengths=(300, 1, 211))
+    check_kda(1, 0, 4, 128, torch.float16, sequence_lengths=(300, 1, 211))
 
 
 @pytest.mark.smoke
@@ -252,7 +192,7 @@ def test_kda_prefill_scans_independent_value_tiles() -> None:
     tiles, so every tile must read and write its own state and output columns.
     """
     torch.manual_seed(42)
-    _check(1, 4096, 2, 128, torch.bfloat16, value_heads=8)
+    check_kda(1, 4096, 2, 128, torch.bfloat16, value_heads=8)
 
 
 @pytest.mark.smoke
@@ -262,127 +202,6 @@ def test_kda_fused_prefill_reads_many_offsets_from_global_memory() -> None:
     torch.manual_seed(42)
     workload = KDAFwdWorkload(1, 0, 4, 128, torch.bfloat16, sequence_lengths=(4,) * 2048)
     check(workload, KDAFwdOp(use_qk_l2norm_in_kernel=True), *workload.gen_inputs())
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_kda_prefill_refuses_what_no_kernel_serves() -> None:
-    """A value axis wider than the key axis: the chunk-local half stages a value tile in
-    buffers sized for a key tile."""
-    call = KDACall(
-        batch=1,
-        seq_len=256,
-        sequences=1,
-        heads=4,
-        value_heads=4,
-        dim_k=64,
-        dim_v=128,
-        dtype=torch.bfloat16,
-        scale=128**-0.5,
-        sm_count=132,
-        arch=90,
-        calibration=None,
-        smem_budget=0,
-        device=torch.device(*Kernel.devices),
-    )
-    with pytest.raises(ValueError, match="K and V other than"):
-        KDAFwdOp().key_for("kda", call)
-
-
-@pytest.mark.sm90
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    ("raw", "dtype", "split"),
-    [
-        pytest.param(False, torch.bfloat16, False, marks=pytest.mark.smoke, id="given-gate-bf16"),
-        pytest.param(False, torch.float16, True, marks=pytest.mark.smoke, id="given-gate-fp16"),
-        pytest.param(True, torch.bfloat16, True, marks=pytest.mark.full, id="raw-gate"),
-    ],
-)
-def test_kda_sm90_chunk_prefill_splits_the_preparation_of_raw_and_fp16_gates(
-    raw: bool, dtype: torch.dtype, split: bool, monkeypatch
-) -> None:
-    """On SM90 a bf16 given gate's chunks are prepared in the one centred launch; a raw gate's
-    and an fp16 given gate's in the split FP32 launches. All match the recurrence."""
-    torch.manual_seed(42)
-    built = []
-
-    def counted(*args, **kwargs):
-        built.append(1)
-        return split_prepare_program(*args, **kwargs)
-
-    monkeypatch.setattr(prepare_split, "split_prepare_program", counted)
-    flags = {"use_qk_l2norm_in_kernel": True, "use_gate_in_kernel": raw}
-    name = "bfloat16" if dtype == torch.bfloat16 else "float16"
-    call = manifest_call(
-        "KDAFwdOp",
-        {"T": name},
-        some=["A_log", "dt_bias"] if raw else [],
-        B=1,
-        S=256,
-        H=4,
-        HV=4,
-        K=128,
-        V=128,
-        **flags,
-    )
-    workload = KDAFwdCall(call)
-    check(workload, KDAFwdOp(**flags), *workload.gen_inputs())
-    assert bool(built) == split
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-# Each architecture's budget at the wider state: the chunk plan's bytes grow with the width.
-@pytest.mark.parametrize(
-    "arch,budget", [(arch, BLOCK_SHARED_BYTES_OPT_IN[arch]) for arch in (80, 89, 90)]
-)
-def test_kda_raw_gate_prefill_uses_chunk_path(arch: int, budget: int) -> None:
-    (in_tree,) = Kernel.devices
-    dim = 128
-    call = KDACall(
-        batch=16,
-        seq_len=256,
-        sequences=16,
-        heads=16,
-        value_heads=16,
-        dim_k=dim,
-        dim_v=dim,
-        dtype=torch.bfloat16,
-        scale=dim**-0.5,
-        gate_in_kernel=True,
-        sm_count=132,
-        arch=arch,
-        smem_budget=budget,
-        device=torch.device(in_tree),
-    )
-    assert KDAFwdOp().key_for("kda", call) == "kda_chunk_prefill"
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_kda_raw_gate_prefill_refuses_more_sequences_than_its_state_walk_holds() -> None:
-    """28,000 two-token sequences of a raw gate at width 128 on SM90: the chunk kernel's
-    state walk does not fit and the one-CTA prefill takes no raw gate."""
-    (in_tree,) = Kernel.devices
-    call = KDACall(
-        batch=1,
-        seq_len=56000,
-        sequences=28000,
-        heads=1,
-        value_heads=1,
-        dim_k=128,
-        dim_v=128,
-        dtype=torch.bfloat16,
-        scale=128**-0.5,
-        gate_in_kernel=True,
-        sm_count=132,
-        arch=90,
-        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
-        device=torch.device(in_tree),
-    )
-    with pytest.raises(OpNotAvailableError):
-        KDAFwdOp().key_for("kda", call)
 
 
 @pytest.mark.sm89
@@ -426,37 +245,6 @@ def test_kda_prefill_correlated_keys(dtype, batch, heads):
     check(workload, KDAFwdOp(use_qk_l2norm_in_kernel=True), *inputs)
 
 
-def _raw_gate_workload(
-    batch,
-    seqlen,
-    dim,
-    lower_bound,
-    some=(),
-    dtype="bfloat16",
-    heads=4,
-    value_heads=None,
-    l2norm=True,
-    **shape,
-):
-    """A raw-gate workload and the op it checks."""
-    call = manifest_call(
-        "KDAFwdOp",
-        {"T": dtype},
-        B=batch,
-        S=seqlen,
-        H=heads,
-        HV=value_heads or heads,
-        K=dim,
-        V=dim,
-        use_qk_l2norm_in_kernel=l2norm,
-        use_gate_in_kernel=True,
-        lower_bound=lower_bound,
-        some=[*some, "A_log"],
-        **shape,
-    )
-    return KDAFwdCall(call), KDAFwdOp(**call.arguments())
-
-
 @pytest.mark.parametrize(
     "batch,seqlen,heads,value_heads,dim,dtype,lower_bound,packed",
     [
@@ -497,7 +285,7 @@ def test_kda_raw_gate_matches_reference(
 ):
     """Raw gates preserve the recurrence across grouped heads, packed tails and saturation."""
     some = ["initial_state", "dt_bias"] + (["cu_seqlens", "cu_seqlens_cpu"] if packed else [])
-    workload, op = _raw_gate_workload(
+    workload, op = raw_gate_workload(
         batch,
         seqlen,
         dim,
@@ -531,7 +319,7 @@ def test_kda_raw_gate_graph_replay(seqlen, lower_bound):
     """Replay reads changed gates, dt_bias and initial state and overwrites both returned
     tensors. The replay lowers dt_bias by 1, since two of its draws can agree within the
     tolerance."""
-    workload, op = _raw_gate_workload(1, seqlen, 64, lower_bound, ["initial_state", "dt_bias"])
+    workload, op = raw_gate_workload(1, seqlen, 64, lower_bound, ["initial_state", "dt_bias"])
     check_replay(
         workload, op, [x - 1 if i == 9 else x for i, x in enumerate(workload.gen_inputs())]
     )
@@ -545,7 +333,7 @@ def test_kda_raw_gate_takes_large_softplus_arguments_as_identity() -> None:
     log1p(exp(100)) would give an infinite decay that zeroes the carried state.
     """
     torch.manual_seed(42)
-    workload, op = _raw_gate_workload(1, 65, 64, None, ["initial_state"])
+    workload, op = raw_gate_workload(1, 65, 64, None, ["initial_state"])
     inputs = list(workload.gen_inputs())
     inputs[3].fill_(100.0)
     # A decay of -0.25 per token keeps the carried state visible across the call.
@@ -557,7 +345,7 @@ def test_kda_raw_gate_takes_large_softplus_arguments_as_identity() -> None:
 def test_kda_raw_gate_decode_reads_dt_bias() -> None:
     """Decode adds each channel's dt_bias to the raw gate before the softplus."""
     torch.manual_seed(42)
-    workload, op = _raw_gate_workload(4, 1, 64, None, ["initial_state", "dt_bias"])
+    workload, op = raw_gate_workload(4, 1, 64, None, ["initial_state", "dt_bias"])
     inputs = list(workload.gen_inputs())
     inputs[3].zero_()
     inputs[8].zero_()
@@ -574,7 +362,7 @@ def test_kda_raw_gate_decode_keeps_state_when_factors_cross_fp32_range() -> None
     the decay -1, is finite.
     """
     torch.manual_seed(42)
-    workload, op = _raw_gate_workload(8, 1, 128, None, ["initial_state"])
+    workload, op = raw_gate_workload(8, 1, 128, None, ["initial_state"])
     inputs = list(workload.gen_inputs())
     inputs[3].fill_(-88.0)
     inputs[8].fill_(88.0)
@@ -585,7 +373,7 @@ def test_kda_raw_gate_decode_keeps_state_when_factors_cross_fp32_range() -> None
 def test_kda_bounded_gate_zero_gate_survives_overflowing_rate() -> None:
     """A zero raw gate has decay lower_bound / 2 even when exp(A_log) overflows FP32."""
     torch.manual_seed(42)
-    workload, op = _raw_gate_workload(
+    workload, op = raw_gate_workload(
         1,
         65,
         128,
@@ -622,7 +410,7 @@ def test_kda_raw_gate_serves_many_chunk_heads(batch, seqlen, lower_bound, seq_le
     """
     some = ["initial_state", "dt_bias"] + (["cu_seqlens", "cu_seqlens_cpu"] if seq_lens else [])
     shape = {"seq_lens": seq_lens} if seq_lens else {}
-    workload, op = _raw_gate_workload(batch, seqlen, 128, lower_bound, some, heads=8, **shape)
+    workload, op = raw_gate_workload(batch, seqlen, 128, lower_bound, some, heads=8, **shape)
     check(workload, op, *workload.gen_inputs())
 
 
@@ -679,7 +467,7 @@ def test_kda_gate_modes_and_operands_remain_call_local(batch, seqlen, heads):
 )
 def test_kda_raw_gate_preserves_each_channel_decay(batch, heads) -> None:
     """Zero beta and diagonal state expose each channel's accumulated decay in every output."""
-    workload, op = _raw_gate_workload(
+    workload, op = raw_gate_workload(
         batch, 64, 128, None, ["initial_state"], heads=heads, l2norm=False, scale=1.0
     )
     inputs = list(workload.gen_inputs())
@@ -705,7 +493,7 @@ def test_kda_bounded_gate_preserves_tiny_query_contributions(batch, heads) -> No
 
     The bound lies below the -9 the SM90 fast preparation serves: its bfloat16 factors do not
     keep these contributions, nor the cancellations of the next tests."""
-    workload, op = _raw_gate_workload(batch, 64, 128, -10.0, heads=heads, scale=1.0)
+    workload, op = raw_gate_workload(batch, 64, 128, -10.0, heads=heads, scale=1.0)
     inputs = list(workload.gen_inputs())
     for index in (0, 1, 2, 4, 8):
         inputs[index].zero_()
@@ -727,7 +515,7 @@ def test_kda_bounded_gate_preserves_tiny_query_contributions(batch, heads) -> No
 )
 def test_kda_bounded_gate_preserves_near_cancelling_contributions(batch, heads) -> None:
     """Small channelwise gate differences preserve the finite residual of cancelling projections."""
-    workload, op = _raw_gate_workload(batch, 64, 128, -10.0, ["dt_bias"], heads=heads, scale=1.0)
+    workload, op = raw_gate_workload(batch, 64, 128, -10.0, ["dt_bias"], heads=heads, scale=1.0)
     inputs = list(workload.gen_inputs())
     for index in (0, 1, 2, 3, 4, 8, 9):
         inputs[index].zero_()
@@ -743,7 +531,7 @@ def test_kda_bounded_gate_preserves_near_cancelling_contributions(batch, heads) 
 @pytest.mark.smoke
 def test_kda_raw_gate_preserves_finite_unnormalized_cancellation() -> None:
     """Large finite unnormalized operands retain a finite cancelling projection."""
-    workload, op = _raw_gate_workload(1, 64, 128, None, heads=1, l2norm=False, scale=1.0)
+    workload, op = raw_gate_workload(1, 64, 128, None, heads=1, l2norm=False, scale=1.0)
     inputs = list(workload.gen_inputs())
     for index in (0, 1, 2, 4, 8):
         inputs[index].zero_()
@@ -760,7 +548,7 @@ def test_kda_raw_gate_preserves_finite_unnormalized_cancellation() -> None:
 @pytest.mark.smoke
 def test_kda_raw_gate_preserves_finite_state_cancellation() -> None:
     """Large finite state contributions retain a finite cancelling output."""
-    workload, op = _raw_gate_workload(32, 64, 128, None, scale=1.0)
+    workload, op = raw_gate_workload(32, 64, 128, None, scale=1.0)
     inputs = list(workload.gen_inputs())
     for index in (0, 1, 2, 4, 8):
         inputs[index].zero_()
@@ -777,7 +565,7 @@ def test_kda_raw_gate_preserves_finite_state_cancellation() -> None:
 @pytest.mark.smoke
 def test_kda_raw_gate_preserves_finite_beta_correction() -> None:
     """A fractional beta retains a finite correction between large opposite values."""
-    workload, op = _raw_gate_workload(32, 64, 128, None, scale=1.0)
+    workload, op = raw_gate_workload(32, 64, 128, None, scale=1.0)
     inputs = list(workload.gen_inputs())
     for index in (0, 1, 2, 4, 8):
         inputs[index].zero_()
@@ -794,7 +582,7 @@ def test_kda_raw_gate_preserves_finite_beta_correction() -> None:
 @pytest.mark.smoke
 def test_kda_bounded_gate_preserves_single_step_cancellation() -> None:
     """A single small gate difference retains the residual of two opposing channels."""
-    workload, op = _raw_gate_workload(1, 64, 128, -10.0, ["dt_bias"], heads=1, scale=1.0)
+    workload, op = raw_gate_workload(1, 64, 128, -10.0, ["dt_bias"], heads=1, scale=1.0)
     inputs = list(workload.gen_inputs())
     for index in (0, 1, 2, 4, 8, 9):
         inputs[index].zero_()
@@ -808,11 +596,6 @@ def test_kda_bounded_gate_preserves_single_step_cancellation() -> None:
     inputs[3][0, 16, 0, 0] = 0.0
     inputs[3][0, 16, 0, 1] = 2.0**-19
     check(workload, op, *inputs)
-
-
-def _strong_decays(dtype):
-    """Uniform per-token log decays whose sum over a 16-row block overflows *dtype*."""
-    return (-20.0, -12.0) if dtype == torch.bfloat16 else (-4.0, -2.0)
 
 
 @pytest.mark.parametrize(
@@ -869,7 +652,7 @@ def test_kda_prefill_given_gate_mixes_ordinary_and_strong_chunks(
     row = torch.arange(g.shape[1], device=g.device) % 16
     concentrated = torch.where((row == 0) | (row == 8), 0.0, -boundary_decay * math.log(2))
     g = g.float()
-    g[:, chunk == 1] = torch.empty_like(g[:, chunk == 1]).uniform_(*_strong_decays(dtype))
+    g[:, chunk == 1] = torch.empty_like(g[:, chunk == 1]).uniform_(*strong_decays(dtype))
     g[:, chunk == 2] = concentrated[chunk == 2][None, :, None, None].expand_as(g[:, chunk == 2])
     g[:, chunk == 3] = -6.0 * math.log(2)
     g = g.to(dtype)
@@ -963,7 +746,7 @@ def test_kda_prefill_strong_decay_sequence_among_ordinary_sequences(packed):
     g = inputs[3].clone()
     flat = g.view(-1, *g.shape[2:])
     strong = flat[start + 100 : start + 228]
-    strong.copy_(torch.empty(strong.shape, device=g.device).uniform_(*_strong_decays(g.dtype)))
+    strong.copy_(torch.empty(strong.shape, device=g.device).uniform_(*strong_decays(g.dtype)))
     inputs[3] = g
     check(workload, KDAFwdOp(use_qk_l2norm_in_kernel=True), *inputs)
 
@@ -1125,157 +908,9 @@ _FUSED_ARCHS = [
 ]
 
 
-def _one_wave_heads(sequences: int) -> int:
-    """Value heads, a multiple of four, that give *sequences* sequences as many (sequence,
-    value head) pairs as the device has SMs, rounded down."""
-    return 4 * (device_facts().sm_count // (4 * sequences))
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    ("dtype", "batch", "seq_len", "sequences", "key"),
-    [
-        pytest.param(
-            torch.float16, 132, 64, 132, "kda_fused_prefill", id="fp16-64-tokens-132-pairs"
-        ),
-        pytest.param(torch.float16, 132, 65, 132, "kda_chunk_prefill", id="fp16-65-tokens"),
-        pytest.param(torch.float16, 133, 64, 133, "kda_chunk_prefill", id="fp16-133-pairs"),
-        pytest.param(
-            torch.float16, 1, 132 * 64, 132, "kda_fused_prefill", id="fp16-packed-64-on-average"
-        ),
-        pytest.param(
-            torch.float16, 1, 132 * 64 + 1, 132, "kda_chunk_prefill", id="fp16-packed-past-64"
-        ),
-        pytest.param(torch.bfloat16, 132, 64, 132, "kda_chunk_prefill", id="bf16"),
-    ],
-)
-def test_kda_sm90_given_gate_prefill_walks_one_cta_for_one_chunk_in_one_wave(
-    dtype: torch.dtype, batch: int, seq_len: int, sequences: int, key: str
-) -> None:
-    """On SM90 an fp16 given-gate prefill takes the one-CTA prefill only while its sequences
-    average at most one 64-token chunk and its (sequence, value head) pairs fit one wave of the
-    device's SMs; bf16 given gates take the chunk-parallel prefill. One value head makes the
-    pairs the sequences."""
-    call = KDACall(
-        batch=batch,
-        seq_len=seq_len,
-        sequences=sequences,
-        heads=1,
-        value_heads=1,
-        dim_k=128,
-        dim_v=128,
-        dtype=dtype,
-        scale=128**-0.5,
-        varlen=batch != sequences,
-        l2norm=True,
-        sm_count=132,
-        arch=90,
-        calibration=None,
-        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
-        device=torch.device(*Kernel.devices),
-    )
-    assert KDAFwdOp(use_qk_l2norm_in_kernel=True).key_for("kda", call) == key
-
-
-@pytest.mark.sm90
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_kda_sm90_fp16_one_cta_prefill_forms_a_strong_chunk_per_pair(chunk_prefill_runs) -> None:
-    """Sequences of one chunk in one wave of value heads take the SM90 fp16 one-CTA prefill; a
-    chunk whose decay overflows fp16 rows centred on it takes per-pair entries beside centred
-    ones."""
-    torch.manual_seed(42)
-    workload = KDAFwdWorkload(4, 64, _one_wave_heads(4), 128, torch.float16)
-    q, k, v, g, beta, state = workload.gen_inputs()
-    g = g.clone()
-    g[1] = torch.empty_like(g[1]).uniform_(*_strong_decays(g.dtype))
-    check(workload, KDAFwdOp(use_qk_l2norm_in_kernel=True), q, k, v, g, beta, state)
-    assert not chunk_prefill_runs
-
-
 # Sequence lengths whose chunk counts differ (one is empty) and lengths of two chunks each.
 _UNEVEN = [100, 0, 37, 64]
 _EVEN = [100, 70, 120, 66]
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    ("state_v_first", "dtype", "chunked"),
-    [
-        pytest.param(
-            False,
-            torch.bfloat16,
-            False,
-            marks=[pytest.mark.sm89, pytest.mark.smoke],
-            id="uneven-chunks-sm89-key-major",
-        ),
-        pytest.param(
-            False,
-            torch.bfloat16,
-            True,
-            marks=[pytest.mark.sm90, pytest.mark.smoke],
-            id="uneven-chunks-sm90-key-major",
-        ),
-        pytest.param(
-            False,
-            torch.float16,
-            False,
-            marks=[pytest.mark.sm90, pytest.mark.smoke],
-            id="uneven-chunks-fp16-sm90-key-major",
-        ),
-        pytest.param(
-            True,
-            torch.bfloat16,
-            False,
-            marks=[pytest.mark.sm89, pytest.mark.full],
-            id="uneven-chunks-sm89-value-major",
-        ),
-        pytest.param(
-            True,
-            torch.bfloat16,
-            True,
-            marks=[pytest.mark.sm90, pytest.mark.full],
-            id="uneven-chunks-sm90-value-major",
-        ),
-        pytest.param(
-            True,
-            torch.float16,
-            False,
-            marks=[pytest.mark.sm90, pytest.mark.full],
-            id="uneven-chunks-fp16-sm90-value-major",
-        ),
-    ],
-)
-def test_kda_prefill_updates_its_slots_of_a_state_pool(
-    state_v_first: bool,
-    dtype: torch.dtype,
-    chunked: bool,
-    chunk_prefill_runs,
-) -> None:
-    """Packed sequences start from and end in their slots, in either state layout; an empty
-    sequence leaves its slot as it was. Enough (sequence, value head) pairs for the one-CTA
-    walk of each sequence on SM89; on SM90 the chunk-parallel prefill serves bf16 given gates,
-    and the one-CTA walk fp16 ones of at most one chunk a sequence on average in one wave,
-    carrying the longest sequence's state across its two chunks."""
-    torch.manual_seed(42)
-    flags = {"state_v_first": state_v_first, "use_qk_l2norm_in_kernel": True}
-    heads = _one_wave_heads(len(_UNEVEN)) if dtype == torch.float16 else _FUSED_HEADS
-    workload = _pooled(
-        dtype,
-        some=("cu_seqlens", "cu_seqlens_cpu"),
-        B=1,
-        S=sum(_UNEVEN),
-        seq_lens=_UNEVEN,
-        H=4,
-        HV=heads,
-        K=128,
-        V=128,
-        P=12,
-        **flags,
-    )
-    check(workload, KDAFwdOp(**flags), *workload.gen_inputs())
-    assert bool(chunk_prefill_runs) == chunked
 
 
 @pytest.mark.sm90
@@ -1285,7 +920,7 @@ def test_kda_prefill_walks_equal_packed_lengths_in_the_interleaved_order() -> No
     wave of the SM90's 132 SMs; with their lengths on the host, equal lengths take the
     interleaved walk, which reads the offsets alone."""
     torch.manual_seed(42)
-    _check(1, 0, 64, 128, torch.bfloat16, sequence_lengths=(130, 130, 130))
+    check_kda(1, 0, 64, 128, torch.bfloat16, sequence_lengths=(130, 130, 130))
 
 
 @pytest.mark.smoke
@@ -1484,7 +1119,7 @@ def test_kda_skips_the_states_of_negative_slots(flags: dict, row: dict, padded: 
     some = row.pop("some", ())
     dtype = row.pop("dtype", torch.bfloat16)
     if row["HV"] == "one-wave":
-        row["HV"] = _one_wave_heads(len(row["seq_lens"]))
+        row["HV"] = one_wave_heads(len(row["seq_lens"]))
     inputs = _pooled(dtype, some=some, **row, **flags).gen_inputs()
     check_padded_slots_skipped(KDAFwdOp(**flags, validate_inputs=True), inputs, 5, 10, padded)
 
@@ -1495,7 +1130,7 @@ def test_kda_fused_prefill_walks_a_value_major_state(arch) -> None:
     """Equal-length sequences of one chunk start from value-major states in batch order and
     return them. On SM90 their (sequence, value head) pairs run in one wave."""
     torch.manual_seed(42)
-    heads = _FUSED_HEADS if arch == "sm89" else _one_wave_heads(4)
+    heads = _FUSED_HEADS if arch == "sm89" else one_wave_heads(4)
     call = manifest_call(
         "KDAFwdOp",
         {"T": "float16"},
@@ -1548,180 +1183,9 @@ def test_kda_long_prefill_walks_a_value_major_pool() -> None:
     inputs = list(workload.gen_inputs())
     g = inputs[3].clone()
     strong = g[1, 100:228]
-    strong.copy_(torch.empty(strong.shape, device=g.device).uniform_(*_strong_decays(g.dtype)))
+    strong.copy_(torch.empty(strong.shape, device=g.device).uniform_(*strong_decays(g.dtype)))
     inputs[3] = g
     check(workload, KDAFwdOp(**flags), *inputs)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_kda_refuses_a_packed_token_over_an_empty_sequence() -> None:
-    """One packed token over two sequences leaves one empty: the decode reads one token and one
-    state a row, so the op refuses the call instead of pairing a slot with the wrong token."""
-    torch.manual_seed(42)
-    workload = _pooled(
-        torch.bfloat16,
-        some=("cu_seqlens",),
-        B=1,
-        S=1,
-        seq_lens=[0, 1],
-        H=2,
-        HV=4,
-        K=128,
-        V=128,
-        P=8,
-        state_v_first=True,
-    )
-    inputs = workload.gen_inputs()
-    with pytest.raises(OpNotAvailableError, match="one token a sequence"):
-        KDAFwdOp(state_v_first=True)(*inputs[:10], state_indices=inputs[10])
-
-
-def _check_strided_equals_packed(op: KDAFwdOp, strided) -> None:
-    """*op* over *strided*, in signature order, returns bit for bit what it returns over the
-    same inputs with ``q``, ``k``, ``v``, ``g`` and ``beta`` packed, each on a copy of the pool."""
-
-    def run(inputs):
-        *tensors, slots, accepted = inputs
-        tensors[5] = tensors[5].clone()
-        return op(*tensors, state_indices=slots, num_accepted_tokens=accepted)
-
-    packed = (*(t.contiguous() for t in strided[:5]), *strided[5:])
-    for got, want in zip(run(strided), run(packed), strict=True):
-        assert torch.equal(got, want)
-
-
-_GLM_FLAGS = {
-    "use_qk_l2norm_in_kernel": True,
-    "use_gate_in_kernel": True,
-    "lower_bound": -5.0,
-}
-
-
-@pytest.mark.sm90
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    ("row", "flags", "dtype", "layout"),
-    [
-        # GLM-5.3-Flash at batch 1: q, k and v the 24576 columns of the convolution output, g
-        # and beta packed.
-        pytest.param(
-            {"S": 1000, "H": 64, "HV": 64, "P": 2},
-            _GLM_FLAGS,
-            torch.bfloat16,
-            "qkv",
-            marks=pytest.mark.smoke,
-            id="glm-5.3-flash",
-        ),
-        # Given fp16 gates on 256 chunk heads take the one-launch preparation.
-        pytest.param(
-            {"S": 1000, "H": 16, "HV": 16, "P": 2},
-            {"use_qk_l2norm_in_kernel": True},
-            torch.float16,
-            "all",
-            marks=pytest.mark.smoke,
-            id="fp16-given-gate",
-        ),
-        # A bounded gate's fast preparation reads all five where they lie.
-        pytest.param(
-            {"S": 500, "H": 8, "HV": 16, "P": 2},
-            _GLM_FLAGS,
-            torch.bfloat16,
-            "all",
-            marks=pytest.mark.full,
-            id="bounded-grouped",
-        ),
-        # Unnormalized grouped rows take the one-launch preparation, which reads q and k where
-        # they lie.
-        pytest.param(
-            {"S": 1000, "H": 8, "HV": 16, "P": 2},
-            {"use_gate_in_kernel": True},
-            torch.bfloat16,
-            "all",
-            marks=pytest.mark.full,
-            id="grouped-unnormalized",
-        ),
-        # Unnormalized 64-wide rows keep the split launches: the Gram and WY passes read q
-        # and k where they lie, the off-diagonal pass in 128-thread CTAs on 128 chunk heads
-        # and, on 256, in its concurrent form.
-        pytest.param(
-            {"S": 500, "H": 8, "HV": 16, "K": 64, "V": 64, "P": 2},
-            {"use_gate_in_kernel": True},
-            torch.bfloat16,
-            "all",
-            marks=pytest.mark.full,
-            id="unnormalized-split",
-        ),
-        pytest.param(
-            {"S": 1000, "H": 8, "HV": 16, "K": 64, "V": 64, "P": 2},
-            {"use_gate_in_kernel": True},
-            torch.bfloat16,
-            "all",
-            marks=pytest.mark.full,
-            id="unnormalized-split-concurrent",
-        ),
-        # Packed sequences on 42 chunk heads, few enough that normalized unbounded rows keep the
-        # split launches; 6 heads leave a staged norm block across two tokens.
-        pytest.param(
-            {
-                "S": 302,
-                "seq_lens": [200, 100, 2],
-                "some": ("cu_seqlens", "cu_seqlens_cpu"),
-                "H": 6,
-                "HV": 6,
-                "P": 4,
-            },
-            {**_GLM_FLAGS, "lower_bound": None},
-            torch.bfloat16,
-            "all",
-            marks=pytest.mark.full,
-            id="packed",
-        ),
-        # 2 heads over 1001 tokens: rows the staged norm does not tile. Their 32 chunk heads
-        # keep the split launches, whose gate pass reads a given fp16 gate where it lies.
-        pytest.param(
-            {"S": 1001, "H": 2, "HV": 2, "P": 2},
-            {"use_qk_l2norm_in_kernel": True},
-            torch.float16,
-            "all",
-            marks=pytest.mark.full,
-            id="unstaged-norm",
-        ),
-    ],
-)
-def test_kda_prefill_reads_projection_columns_in_place(
-    row: dict, flags: dict, dtype: torch.dtype, layout: str, fast_prepare_builds
-) -> None:
-    """q, k and v as columns of one wide tensor, and with *layout* ``"all"`` g and beta of
-    another: outputs and states match the reference and, bit for bit, the call on packed
-    copies; neither wide tensor changes. The bounded gate's fast preparation reads q in place."""
-    torch.manual_seed(42)
-    row = dict(row)
-    gate = ("A_log", "dt_bias") if flags.get("use_gate_in_kernel") else ()
-    some = (*row.pop("some", ()), *gate)
-    workload = _pooled(dtype, some=some, **{"B": 1, "K": 128, "V": 128, **row}, **flags)
-    inputs = workload.gen_inputs()
-    op = KDAFwdOp(**workload.call.arguments())
-    q, k, v, g, beta, *rest = inputs
-    q, k, v = projection_columns([q, k, v], 0)
-    wide = [q._base]
-    if layout == "all":
-        beta, g = projection_columns([beta, g], 16)
-        wide.append(beta._base)
-    before = [t.clone() for t in wide]
-    strided = (q, k, v, g, beta, *rest)
-    _check_strided_equals_packed(op, strided)
-
-    def run(*args, **keywords):
-        out = op(*args, **keywords)
-        assert all(torch.equal(t, b) for t, b in zip(wide, before, strict=True))
-        return out
-
-    check(workload, op, *strided, runs=run)
-    # Only the bounded gate builds the fast preparation, and then over the strided q.
-    assert any(strides[0] is not None for strides in fast_prepare_builds) == (
-        flags.get("lower_bound") is not None
-    )
 
 
 @pytest.mark.parametrize(
@@ -1730,7 +1194,7 @@ def test_kda_prefill_reads_projection_columns_in_place(
         # Tokens 1540 elements apart, off 16-byte alignment.
         pytest.param(
             {"B": 1, "S": 200, "P": 2},
-            _GLM_FLAGS,
+            GLM_FLAGS,
             torch.bfloat16,
             "unaligned",
             marks=(pytest.mark.smoke, pytest.mark.sm90),
@@ -1757,7 +1221,7 @@ def test_kda_prefill_reads_projection_columns_in_place(
         # The SM89 chunk prefill reads packed copies.
         pytest.param(
             {"B": 1, "S": 200, "P": 2},
-            _GLM_FLAGS,
+            GLM_FLAGS,
             torch.bfloat16,
             "columns",
             marks=(pytest.mark.full, pytest.mark.sm89),
@@ -1766,7 +1230,7 @@ def test_kda_prefill_reads_projection_columns_in_place(
         # The decode reads packed copies.
         pytest.param(
             {"B": 3, "S": 1, "P": 4},
-            _GLM_FLAGS,
+            GLM_FLAGS,
             torch.bfloat16,
             "columns",
             marks=pytest.mark.full,
@@ -1782,7 +1246,7 @@ def test_kda_copies_projection_columns_it_cannot_read_in_place(
     torch.manual_seed(42)
     row = {"H": 4, "HV": 4, "K": 128, "V": 128, **row}
     if row["HV"] == "one-wave":
-        row["HV"] = _one_wave_heads(row["B"])
+        row["HV"] = one_wave_heads(row["B"])
     some = ("A_log", "dt_bias") if flags.get("use_gate_in_kernel") else ()
     workload = _pooled(dtype, some=some, **row, **flags)
     inputs = workload.gen_inputs()
@@ -1792,67 +1256,5 @@ def test_kda_copies_projection_columns_it_cannot_read_in_place(
     q, k, v = projection_columns([q, k, v], pad)
     beta, g = projection_columns([beta, g], 3 if layout == "unaligned" else 16)
     strided = (q, k, v, g, beta, *rest)
-    _check_strided_equals_packed(op, strided)
+    check_strided_equals_packed(op, strided)
     check(workload, op, *strided)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_kda_fast_preparation_serves_only_bounded_normalized_bfloat16_128_wide_calls() -> None:
-    """The fast preparation takes raw gates with a lower bound of at least -9 over normalized
-    bfloat16 rows, 128-wide keys and values, at most 255 sequences and a moderate scale."""
-    served = {
-        "num_seqs": 255,
-        "dim_k": 128,
-        "dim_v": 128,
-        "dtype": "bfloat16",
-        "scale": 128**-0.5,
-        "l2norm": True,
-        "lower_bound": -9.0,
-    }
-    assert fast_prepare_serves(**served)
-    for declined in (
-        {"num_seqs": 256},
-        {"dim_k": 64},
-        {"dim_v": 64},
-        {"dtype": "float16"},
-        {"l2norm": False},
-        {"scale": 2.0**32},
-        {"lower_bound": None},
-        {"lower_bound": -9.5},
-    ):
-        assert not fast_prepare_serves(**{**served, **declined}), declined
-
-
-@pytest.mark.sm90
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_kda_fast_preparation_without_dt_bias_adds_none(fast_prepare_builds) -> None:
-    """Without dt_bias the fast preparation's program adds no bias to the raw gate."""
-    torch.manual_seed(7)
-    workload, op = _raw_gate_workload(1, 65, 128, -5.0, ["initial_state"])
-    check(workload, op, *workload.gen_inputs())
-    assert fast_prepare_builds
-
-
-@pytest.mark.sm90
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_kda_fast_preparation_keeps_entries_across_strongly_decayed_blocks(
-    fast_prepare_builds,
-) -> None:
-    """At the lowest bound served, entries of adjacent tokens in two blocks keep their value.
-
-    With A_log = dt_bias = 0 the log decay is -9 sigmoid(g): -9 for every token except every
-    16th from token 16, which does not decay. Its entry with the token before it is O(1),
-    although the two blocks' references lie more than 2^126 apart."""
-    torch.manual_seed(7)
-    workload, op = _raw_gate_workload(1, 256, 128, -9.0, ["initial_state", "dt_bias"])
-    inputs = list(workload.gen_inputs())
-    # sigmoid(20) is 1 and sigmoid(-100) is 0, each to within 3e-9.
-    inputs[3].fill_(20.0)
-    inputs[3][:, 16::16] = -100.0
-    inputs[8].zero_()
-    inputs[9].zero_()
-    check(workload, op, *inputs)
-    assert fast_prepare_builds

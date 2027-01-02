@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
-    "FP8_DECODE_ROWS",
     "FusedTopKCall",
     "FusedTopKFwdInterface",
     "IndexedExpertCall",
@@ -45,10 +44,6 @@ __all__ = [
     "SharedExpertMLPFwdInterface",
     "route_metadata_size",
 ]
-
-# The most rows in all the FP8 grouped decode kernel serves; past it, the general kernel's
-# 64-row tiles no longer hold mostly rows no expert of theirs owns.
-FP8_DECODE_ROWS = 64
 
 
 def route_metadata_size(num_experts: int, num_tokens: int, top_k: int) -> int:

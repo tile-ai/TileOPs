@@ -51,7 +51,8 @@ class MoEPermuteAlignFwdOp(Op):
 
         Args:
             num_experts: Number of experts.
-            block_size: GEMM tile size (M dimension); default 64.
+            block_size: Row count each expert's token count is padded to a multiple of;
+                default 64.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
@@ -60,15 +61,15 @@ class MoEPermuteAlignFwdOp(Op):
         super().__init__(target=target)
 
     def forward(self, topk_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Run permute-align.
+        """Sort routes by expert and pad each expert's range.
 
         Args:
-            topk_ids: [T, K] int32 expert indices (0-indexed).
+            topk_ids: ``[T, K]`` ``int32`` expert indices (0-indexed).
 
         Returns:
-            sorted_token_ids: [T * K + (num_experts + 1) * (block_size - 1)] int32
-            expert_ids:       [ceil_div(that, block_size)] int32
-            num_tokens_post_pad: [1] int32
+            sorted_token_ids: ``[T * K + (num_experts + 1) * (block_size - 1)]`` ``int32``.
+            expert_ids: ``[ceil_div(len(sorted_token_ids), block_size)]`` ``int32``.
+            num_tokens_post_pad: ``[1]`` ``int32``.
         """
         return self.kernel_for(
             "permute_align",

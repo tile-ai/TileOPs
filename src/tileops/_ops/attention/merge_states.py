@@ -50,13 +50,15 @@ class MergeAttentionStatesFwdOp(Op):
         """Combine normalized values and log partition sums.
 
         Args:
-            v_a: First partial value [tokens, heads, dim], FP16 or BF16.
-            s_a: First log-sum-exp in base ``lse_base`` [tokens, heads], FP32.
-            v_b: Second partial value, with the same shape and dtype as v_a.
-            s_b: Second log-sum-exp, with the same shape, dtype and base as s_a.
+            v_a: First partial value ``[tokens, heads, dim]``, FP16 or BF16.
+            s_a: First log-sum-exp in base ``lse_base`` ``[tokens, heads]``, FP32.
+            v_b: Second partial value, with the same shape and dtype as ``v_a``.
+            s_b: Second log-sum-exp, with the same shape, dtype and base as ``s_a``.
 
         Returns:
-            New (value, LSE) tensors with the respective input shapes and dtypes.
+            value: Merged value, with the shape and dtype of ``v_a``.
+            lse: Merged log-sum-exp in base ``lse_base``, with the shape and dtype of
+                ``s_a``.
         """
         return self.kernel_for(
             "merge_attention_states",

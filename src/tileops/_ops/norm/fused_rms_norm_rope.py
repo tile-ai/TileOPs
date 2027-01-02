@@ -18,11 +18,9 @@ class FusedRMSNormRoPEFwdOp(Op):
     """RMSNorm of each head row, RoPE of its trailing columns and, with ``quant_group_size``, FP8
     fake quantization of the columns before them.
 
-    DeepSeek-V4-Flash's preparation of its queries, KV rows and compressed entries in one pass.
     Token ``s`` reads row ``s + seqlen_offsets`` of ``cos`` and ``sin`` ``[P, Rh]``. Each row:
 
-    - is normalized and rounded to bfloat16, to within one bfloat16 step of ``RMSNormFwdOp``,
-      whose kernels sum in different orders;
+    - is normalized and rounded to bfloat16, within one bfloat16 step of ``RMSNormFwdOp``;
     - rotates pair ``i`` of its trailing ``2 * Rh`` columns, ``(x[2i], x[2i + 1])`` counted from
       the first of them, by column ``i`` of the token's rows, as ``RoPECosSinFwdOp`` does, each
       value rounded to bfloat16;
@@ -45,11 +43,11 @@ class FusedRMSNormRoPEFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes come with each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             eps: Added to the mean square before the root.
-            quant_group_size: Columns a quantization scale covers; None to quantize nothing.
+            quant_group_size: Columns a quantization scale covers; ``None`` to quantize nothing.
             quant_eps: Floor of each group's absolute maximum.
             target: Which set of kernels serves this op — a target name, ``BUILTIN`` for the
                 in-tree kernels, or ``None`` to decide from the input device.
@@ -71,7 +69,7 @@ class FusedRMSNormRoPEFwdOp(Op):
 
         Args:
             x: ``[S, H, D]`` bfloat16.
-            weight: ``[D]`` bfloat16, the RMSNorm weight, or None.
+            weight: ``[D]`` bfloat16, the RMSNorm weight, or ``None``.
             cos: ``[P, Rh]`` float32.
             sin: ``[P, Rh]`` float32.
             seqlen_offsets: ``[1]`` int32, the table row of token 0.

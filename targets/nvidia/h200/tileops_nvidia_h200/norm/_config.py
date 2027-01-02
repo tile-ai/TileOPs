@@ -10,7 +10,8 @@ import operator
 import tilelang.language as T
 import torch
 
-from tileops._kernels.constants import STATIC_SHARED_BYTES, VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops_nvidia_h200.constants import STATIC_SHARED_BYTES, WARP_LANES
 from tileops_nvidia_h200.tiling import ALIGNMENT, align_up
 from tileops_nvidia_h200.warp_reduce import warp_reduce
 

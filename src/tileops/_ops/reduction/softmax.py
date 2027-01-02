@@ -55,13 +55,13 @@ class _SoftmaxBaseOp(Op):
         super().__init__(target=target)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Normalize *x* along the configured axis.
+        """Normalize ``x`` along the configured axis.
 
         Args:
             x: Input tensor of any rank.
 
         Returns:
-            A tensor of *x*'s shape, in ``dtype`` when one was passed.
+            A tensor of ``x``'s shape, in ``dtype`` when one was passed.
         """
         # A float32 ``dtype`` is not cast first: widening is exact and the kernel reads the
         # input as stored. Any other cast runs first, as in torch.
@@ -110,13 +110,13 @@ class LogSoftmaxFwdOp(_SoftmaxBaseOp):
     _op_kind = "log_softmax"
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        """Log-normalize *input* along the configured axis.
+        """Log-normalize ``input`` along the configured axis.
 
         Args:
             input: Input tensor of any rank.
 
         Returns:
-            A tensor of *input*'s shape, in ``dtype`` when one was passed.
+            A tensor of ``input``'s shape, in ``dtype`` when one was passed.
         """
         return super().forward(input)
 

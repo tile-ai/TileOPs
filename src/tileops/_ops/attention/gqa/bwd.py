@@ -19,7 +19,7 @@ __all__ = ["GQADenseBwdOp"]
 class GQADenseBwdOp(Op):
     r"""Grouped-Query Attention (GQA) backward over dense tensors. Layout: BSHD.
 
-    The backward of :class:`GQADenseWithLSEFwdOp` over a square call ($S_q = S_{kv} = S$):
+    The backward of ``GQADenseWithLSEFwdOp`` over a square call ($S_q = S_{kv} = S$):
     ``o`` and ``lse`` are the pair that forward returns, and the parameters mean what the
     forward's do. ``lse`` is the float32 natural-log log-sum-exp of each query row's scaled
     scores, ``[B, H, S]``; a row with ``lse`` ``-inf`` saw no key and gets zero gradients.
@@ -46,7 +46,7 @@ class GQADenseBwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             is_causal: Apply the causal mask. Default ``False``, as in ``flash_attn_func``.
@@ -111,7 +111,9 @@ class GQADenseBwdOp(Op):
             lse: The forward's natural-log log-sum-exp, ``[B, H, S]``, ``float32``.
 
         Returns:
-            ``(dq, dk, dv)``, shaped like ``q``, ``k`` and ``v``, in their dtype.
+            dq: Gradient of ``q``, shaped like ``q``, in its dtype.
+            dk: Gradient of ``k``, shaped like ``k``, in its dtype.
+            dv: Gradient of ``v``, shaped like ``v``, in its dtype.
         """
         do = do.contiguous()
 

@@ -10,7 +10,7 @@ architecture mark (``pytest.mark.sm90`` and the like), which needs CUDA as well.
 
 Exempt: ``src/tileops/validation/workloads/device.py``, and a literal that places nothing, such as a device a stand-in
 describes, with ``lint: device-literal allow: <reason>`` on its line. Default scan: ``tests/``,
-``src/tileops/validation/workloads/``.
+the kernel packages' tests, ``src/tileops/validation/workloads/``.
 """
 
 import ast
@@ -18,9 +18,9 @@ import re
 import sys
 from pathlib import Path
 
-from common import allow_marker, lint_files, relative
+from common import KERNEL_TESTS, allow_marker, lint_files, relative
 
-SCANNED = ("tests", "src/tileops/validation/workloads")
+SCANNED = ("tests", *KERNEL_TESTS, "src/tileops/validation/workloads")
 # An architecture mark names a CUDA compute capability, so it needs CUDA as cuda_only does.
 _ARCH_MARK = re.compile(r"sm\d+")
 EXEMPT = {"src/tileops/validation/workloads/device.py"}

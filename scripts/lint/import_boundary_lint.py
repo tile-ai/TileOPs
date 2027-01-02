@@ -14,6 +14,8 @@
 - ``benchmarks/``, ``src/tileops/validation/``, ``src/tileops/models/``, ``integrations/`` or
   ``tests/models/references/`` imports ``tileops._kernels``, ``tileops._ops`` or a kernel
   package; they reach ops through the public op interface.
+- ``tests/`` imports a kernel package: what a package's kernels do is tested in the package's
+  own ``targets/<vendor>/<device>/tests/``, which the rules for ``targets/`` do not cover.
 - ``src/tileops/`` outside ``validation/`` imports ``tileops.validation``: running an op needs
   nothing of it.
 - ``src/tileops/`` or ``targets/`` imports an inference engine (``sglang``, ``vllm``) or its
@@ -34,7 +36,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from common import REPO_ROOT, allow_marker, kernel_packages, lint_files, relative
+from common import KERNEL_TESTS, REPO_ROOT, allow_marker, kernel_packages, lint_files, relative
 
 SCANNED = ("src/tileops", "targets", "benchmarks", "scripts", "tests", "integrations")
 
@@ -74,6 +76,11 @@ _LAYER_RULES = (
         "use the public op interface — an internal import ties this to one implementation",
     ),
     (
+        ("tests/",),
+        _KERNEL_PACKAGES,
+        "test the kernels of a package in the package's own tests/",
+    ),
+    (
         ("src/tileops/", "targets/"),
         ("sglang", "vllm", "tileops_sglang", "tileops_vllm"),
         "tileops does not depend on an inference engine — put engine code in integrations/",
@@ -87,6 +94,7 @@ _CONTRACT_MODULES = {"call_spec", "constants", "kernel_base"}
 _CORE = (
     "tileops._kernels",
     "tileops._perf",
+    "tileops.authoring",
     "tileops.backend",
     "tileops.contracts",
     "tileops.manifest",
@@ -172,6 +180,8 @@ def source_findings(source: str, rel: str, root: Path = REPO_ROOT) -> list[tuple
     against.
     """
     tree = ast.parse(source)
+    if rel.startswith(tuple(f"{tests}/" for tests in KERNEL_TESTS)):
+        return []
     lines = source.splitlines()
     type_only = _type_checking_imports(tree)
     out = []

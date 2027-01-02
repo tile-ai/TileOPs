@@ -2,14 +2,10 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import CapturedGraph
-from tests.workload_test_base import FixtureBase, check, op_preferring
-from tileops._utils import device_facts
+from tests.workload_test_base import FixtureBase, check
 from tileops.attention import DSADenseFwdOp
-from tileops.backend import OpNotAvailableError
 from tileops.validation.workloads.attention.dsa import DSADecodeWorkload
 from tileops.validation.workloads.device import run_device
-from tileops_nvidia_h200.attention.dsa.decode import DSADecodeBasicKernel, DSADecodeKernel
-from tileops_nvidia_h200.attention.dsa.decode_ws import DSADecodeWSKernel
 
 
 class DSADecodeFixture(FixtureBase):
@@ -177,20 +173,6 @@ def test_dsa_decode_decode_tail_and_dtype(dim_tail, dtype) -> None:
     check(workload, op, *workload.gen_inputs())
 
 
-@pytest.mark.sm89
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_dsa_decode_refuses_what_99_kb_cannot_hold() -> None:
-    """SM89 has no WGMMA and gives a block 99 KB of opt-in shared memory, too little for a
-    head dim 2048 query tile, so the op refuses it before anything is built."""
-    workload = DSADecodeWorkload(1, 16, 1, 2048, 2048, 64, 128, 1, 1, 2048)
-    op = DSADenseFwdOp(64, 1, 2048)
-    with pytest.raises(ValueError, match="bytes of shared memory per block"):
-        op(*workload.gen_inputs())
-    for interface in DSADenseFwdOp.interfaces:
-        assert not op._entries_built(interface)
-
-
 def _padded_topk_indices(
     batch: int,
     seq_len: int,
@@ -291,49 +273,6 @@ def test_dsa_decode_ignores_keys_past_the_causal_limit(
     check(workload, op, q, kv, indices)
 
 
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "kernel", [DSADecodeWSKernel, DSADecodeKernel, DSADecodeBasicKernel], ids=lambda k: k.__name__
-)
-@pytest.mark.parametrize(
-    "row",
-    [
-        pytest.param("no-valid-index", marks=pytest.mark.smoke),
-        pytest.param("very-negative-score", marks=pytest.mark.full),
-    ],
-)
-def test_dsa_decode_row_normalization(kernel, row) -> None:
-    """Every kernel zeroes a row with no valid key and normalizes a very negative score."""
-    if device_facts().arch not in kernel.supported_archs:
-        pytest.skip(f"{kernel.__name__} does not run on this device")
-
-    class Pinned(kernel):
-        general = False
-        preferred_over = frozenset(DSADenseFwdOp.kernel_types)
-
-    seq_len, seq_len_kv, q_start = 8, 512, 512
-    # The one valid score of each row is 576 * 4096 * -4096, about -9.7e9.
-    sm_scale = 1e-10 if row == "very-negative-score" else None
-    op = op_preferring(
-        DSADenseFwdOp, "dsa_decode_pinned", Pinned, 64, 1, q_start, sm_scale=sm_scale
-    )
-    workload = DSADecodeWorkload(
-        1, 64, seq_len, seq_len_kv, 512, 64, 128, 1, 1, q_start, sm_scale=sm_scale
-    )
-    q, kv, indices = workload.gen_inputs()
-    if row == "no-valid-index":
-        indices[:, ::2] = seq_len_kv
-    else:
-        q.fill_(4096)
-        kv[:, 0] = -4096
-        indices.fill_(seq_len_kv)
-        indices[..., 0] = 0
-    check(workload, op, q, kv, indices)
-    assert isinstance(next(op.iter_kernels()), Pinned)
-    if row == "no-valid-index":
-        assert op(q, kv, indices)[:, ::2].eq(0).all()
-
-
 @pytest.mark.sm90
 @pytest.mark.parametrize(
     ("batch", "seq_len", "seq_len_kv", "topk", "with_sink"),
@@ -391,24 +330,32 @@ def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> N
     ],
 )
 def test_dsa_decode_graph_replay(seq_len_kv, topk) -> None:
-    """DeepSeek-V4-Flash's decode attention of a token over a layer's window and compressed
-    keys, index-only with a sink, at max_seq_len 4096. The sink is no input of the
-    workload, so the test captures through CapturedGraph; the replayed sinks sit near
-    log(topk), as heavy as the keys, so a sink read stale changes the output."""
-    workload = DSADecodeWorkload(
-        1, 64, 1, seq_len_kv, 512, 0, topk, 1, 1, 0, is_causal=False, dtype=torch.bfloat16
-    )
+    """DeepSeek-V4-Flash's decode attention of one request's token and of three requests' over
+    a layer's window and compressed keys, index-only with a sink, at max_seq_len 4096: two
+    graphs, each replayed after both were captured, with its own number of rows. The sink is no
+    input of the workload, so the test captures through CapturedGraph; the replayed sinks sit
+    near log(topk), as heavy as the keys, so a sink read stale changes the output."""
     op = DSADenseFwdOp(0, 1, 0, is_causal=False)
-    graph = CapturedGraph(
-        (op, (*workload.gen_inputs(), torch.randn(workload.heads, device=run_device())))
-    )
-    q, kv, _ = workload.gen_inputs()
-    indices = _padded_topk_indices(1, 1, 1, topk, seq_len_kv, -1, torch.Generator().manual_seed(0))
-    sinks = torch.randn(workload.heads, device=run_device()) + torch.tensor(topk).log()
-    inputs = (q, kv, indices, sinks)
-    graph.renew(inputs)
-    graph.replay()
-    check(workload, op, *inputs, runs=lambda *args, **kwargs: graph.outputs[0])
+    workloads = [
+        DSADecodeWorkload(
+            1, 64, m, m * seq_len_kv, 512, 0, topk, 1, 1, 0, is_causal=False, dtype=torch.bfloat16
+        )
+        for m in (1, 3)
+    ]
+    graphs = [
+        CapturedGraph((op, (*w.gen_inputs(), torch.randn(w.heads, device=run_device()))))
+        for w in workloads
+    ]
+    generator = torch.Generator().manual_seed(0)
+    for workload, graph in zip(workloads, graphs, strict=True):
+        m, kv_rows = workload.seq_len, workload.seq_len_kv
+        q, kv, _ = workload.gen_inputs()
+        indices = _padded_topk_indices(1, m, 1, topk, kv_rows, -1, generator)
+        sinks = torch.randn(workload.heads, device=run_device()) + torch.tensor(topk).log()
+        inputs = (q, kv, indices, sinks)
+        graph.renew(inputs)
+        graph.replay()
+        check(workload, op, *inputs, runs=lambda *args, graph=graph, **kwargs: graph.outputs[0])
 
 
 @pytest.mark.sm90
@@ -432,7 +379,8 @@ def test_dsa_decode_graph_replay(seq_len_kv, topk) -> None:
 )
 def test_dsa_decode_skips_dead_tails(batch, seq_len, seq_len_kv, heads, topk, is_causal) -> None:
     """Rows end in dead slots of every length, a row with none live included: the blocks
-    past a row's last live slot weigh nothing, however the rows are spread over the SMs."""
+    past a row's last live slot weigh nothing, however the rows are spread over the SMs. With
+    no keys at all every slot is dead and the output is zero."""
     # Every causal row sees fewer than topk keys.
     q_start = topk // 2 if is_causal else 0
     workload = DSADecodeWorkload(
@@ -458,22 +406,12 @@ def test_dsa_decode_skips_dead_tails(batch, seq_len, seq_len_kv, heads, topk, is
         live = 0 if r == 0 else int(live)
         indices[r, :live] = torch.randperm(seq_len_kv, generator=generator)[:live]
     inputs = [q, kv, indices.view(batch, seq_len, 1, topk).to(q.device)]
+    sink = None
     if not is_causal:
-        sink = torch.randn(heads, generator=generator)
+        sink = torch.randn(heads, generator=generator).to(q.device)
         sink[0], sink[1] = float("inf"), float("-inf")
-        inputs.append(sink.to(q.device))
-    check(workload, DSADenseFwdOp(0, 1, q_start, is_causal=is_causal), *inputs)
-
-
-@pytest.mark.sm90
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_dsa_decode_refuses_index_only_selection_off_dim_512() -> None:
-    """Only the SM90 kernel for value dim 512 serves is_causal false; the others need the
-    causal mask, so the op refuses a dim-256 call before anything is built."""
-    workload = DSADecodeWorkload(1, 64, 1, 256, 256, 64, 128, 1, 1, 0, is_causal=False)
-    op = DSADenseFwdOp(64, 1, 0, is_causal=False)
-    with pytest.raises(OpNotAvailableError, match="requires dim 512.*requires the causal mask"):
-        op(*workload.gen_inputs())
-    for interface in DSADenseFwdOp.interfaces:
-        assert not op._entries_built(interface)
+        inputs.append(sink)
+    op = DSADenseFwdOp(0, 1, q_start, is_causal=is_causal)
+    check(workload, op, *inputs)
+    none = torch.full_like(inputs[2], -1)
+    assert op(q, kv[:, :0], none, attn_sink=sink).eq(0).all()

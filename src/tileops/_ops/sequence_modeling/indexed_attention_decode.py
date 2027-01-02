@@ -19,10 +19,12 @@ __all__ = ["IndexedAttentionDecodeFwdOp"]
 class IndexedAttentionDecodeFwdOp(Op):
     """Update KV in place, attend to selected four-token blocks and apply a sigmoid gate.
 
-    The selection is shared across heads. -1 slots and keys past the current position are
-    ignored; a repeated slot contributes once per occurrence. The attention and sigmoid
-    outputs each round to BF16 before the multiply. The SM90 path serves one request,
-    24 query and 2 KV heads of width 256, and 17 to 513 selection slots.
+    The selection is shared across heads. ``-1`` slots and keys past the current position are
+    ignored; a repeated slot contributes once per occurrence. The attention and sigmoid outputs
+    each round to BF16 before the multiply.
+
+    Serves one request on SM90 with 24 query and 2 KV heads of width 256 and 17 to 513
+    selection slots.
     """
 
     contraction_dtype_from = "q"
@@ -54,20 +56,20 @@ class IndexedAttentionDecodeFwdOp(Op):
         k_cache: torch.Tensor,
         v_cache: torch.Tensor,
     ) -> torch.Tensor:
-        """Decode one token per request with inverse square root head scaling.
+        """Decode one token per request, with scores scaled by ``1 / sqrt(D)``.
 
         Args:
-            q: BF16 queries [B,H,D].
-            k: BF16 new keys [B,H_kv,D].
-            v: BF16 new values [B,H_kv,D].
-            gate: BF16 gate logits [B,H,D].
-            blocks: Int32 block ids [B,K], with -1 for padding.
-            position: Int64 cache positions [B] in [0,C).
-            k_cache: Writable BF16 keys [B,C,H_kv,D].
-            v_cache: Writable BF16 values [B,C,H_kv,D].
+            q: BF16 queries ``[B, H, D]``.
+            k: BF16 new keys ``[B, H_kv, D]``.
+            v: BF16 new values ``[B, H_kv, D]``.
+            gate: BF16 gate logits ``[B, H, D]``.
+            blocks: Int32 block ids ``[B, K]``, with ``-1`` for padding.
+            position: Int64 cache positions ``[B]`` in ``[0, C)``.
+            k_cache: Writable BF16 keys ``[B, C, H_kv, D]``.
+            v_cache: Writable BF16 values ``[B, C, H_kv, D]``.
 
         Returns:
-            Gated BF16 attention [B,H,D], zero for an empty selection.
+            Gated BF16 attention ``[B, H, D]``, zero for an empty selection.
         """
         return self.kernel_for(
             "indexed",

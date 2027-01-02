@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from tests.ops.elementwise_helpers import elementwise_launch_bounds, full_occupancy_bounds
+from tests.ops.activation_helpers import randn
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.elementwise import (
     AbsFwdOp,
@@ -52,10 +52,6 @@ class MathFixture(FixtureBase):
     ]
 
 
-def _randn(n: int, dtype: torch.dtype) -> torch.Tensor:
-    return torch.randn(n, device=run_device(), dtype=dtype)
-
-
 def _positive(n: int, dtype: torch.dtype) -> torch.Tensor:
     return torch.rand(n, device=run_device(), dtype=dtype).clamp(min=0.01) + 0.01
 
@@ -84,23 +80,23 @@ def _make_math_test(n_total, dtype, gen_fn, op_cls):
 @pytest.mark.parametrize(
     "op_cls, gen_fn",
     [
-        pytest.param(ExpFwdOp, _randn, id="exp"),
+        pytest.param(ExpFwdOp, randn, id="exp"),
         pytest.param(LogFwdOp, _positive, id="log"),
         pytest.param(SqrtFwdOp, _positive, id="sqrt"),
         pytest.param(RsqrtFwdOp, _positive, id="rsqrt"),
-        pytest.param(AbsFwdOp, _randn, id="abs"),
-        pytest.param(NegFwdOp, _randn, id="neg"),
+        pytest.param(AbsFwdOp, randn, id="abs"),
+        pytest.param(NegFwdOp, randn, id="neg"),
         pytest.param(ReciprocalFwdOp, _nonzero, id="reciprocal"),
-        pytest.param(SignFwdOp, _randn, id="sign"),
-        pytest.param(SinFwdOp, _randn, id="sin"),
-        pytest.param(CosFwdOp, _randn, id="cos"),
-        pytest.param(FloorFwdOp, _randn, id="floor"),
-        pytest.param(CeilFwdOp, _randn, id="ceil"),
-        pytest.param(RoundFwdOp, _randn, id="round"),
-        pytest.param(TruncFwdOp, _randn, id="trunc"),
-        pytest.param(ErfFwdOp, _randn, id="erf"),
+        pytest.param(SignFwdOp, randn, id="sign"),
+        pytest.param(SinFwdOp, randn, id="sin"),
+        pytest.param(CosFwdOp, randn, id="cos"),
+        pytest.param(FloorFwdOp, randn, id="floor"),
+        pytest.param(CeilFwdOp, randn, id="ceil"),
+        pytest.param(RoundFwdOp, randn, id="round"),
+        pytest.param(TruncFwdOp, randn, id="trunc"),
+        pytest.param(ErfFwdOp, randn, id="erf"),
         pytest.param(Log1pFwdOp, _log1p_input, id="log1p"),
-        pytest.param(Expm1FwdOp, _randn, id="expm1"),
+        pytest.param(Expm1FwdOp, randn, id="expm1"),
     ],
 )
 @MathFixture
@@ -252,38 +248,6 @@ def test_erf_saturates_at_infinity_and_propagates_nan(dtype: torch.dtype) -> Non
     check(ErfRoundingWorkload(dtype), ErfFwdOp(), x)
 
 
-def _erf_launch_bounds(n_total: int, dtype: torch.dtype) -> tuple[int, list]:
-    """Check erf on *n_total* elements of *dtype*; return its program's threads and launch bounds."""
-    workload = UnaryActivationCase(n_total, dtype, "ErfFwdOp", gen_fn=_randn)
-    op = ErfFwdOp()
-    check(workload, op, *workload.gen_inputs())
-    return elementwise_launch_bounds(op)
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "n_total",
-    [
-        pytest.param(1_048_576, marks=pytest.mark.smoke),
-        # A ragged last block, which ends in a partial vector.
-        pytest.param(1_048_576 + 3, marks=pytest.mark.full),
-    ],
-)
-def test_erf_float32_keeps_an_sm_of_threads_resident(n_total: int) -> None:
-    """float32 erf is right, and asks for as many blocks an SM as the register file holds
-    threads at 32 registers each."""
-    threads, bounds = _erf_launch_bounds(n_total, torch.float32)
-    assert bounds == full_occupancy_bounds(threads)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_erf_16bit_leaves_the_register_budget_to_nvcc() -> None:
-    """float16 erf is right, and asks for no blocks an SM beyond one."""
-    threads, bounds = _erf_launch_bounds(1_048_576, torch.float16)
-    assert bounds == [(str(threads), "1")]
-
-
 @pytest.mark.smoke
 @pytest.mark.parametrize("repeats", [1, 16], ids=["scalar", "vector"])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -397,7 +361,6 @@ def test_reciprocal_int_roofline_prices_the_promoted_output(
     assert bytes_ == expected_bytes
 
 
-@pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 def test_reciprocal_int_input_validation() -> None:
     """One instance serves integer and float inputs, and rejects a dtype outside the union."""
@@ -406,3 +369,13 @@ def test_reciprocal_int_input_validation() -> None:
     assert op(torch.ones(4, device=run_device(), dtype=torch.int32)).dtype == torch.float32
     with pytest.raises(ValueError, match="dtype"):
         op(torch.ones(4, device=run_device(), dtype=torch.float64))
+
+
+@pytest.mark.smoke
+def test_floor_serves_integers_and_floats():
+    op = FloorFwdOp()
+    ints = torch.arange(1, 65, device=run_device(), dtype=torch.int32)
+    floats = torch.randn(64, device=run_device(), dtype=torch.float32)
+
+    check(ElementwiseWorkload("FloorFwdOp", (ints,)), op, ints)
+    check(ElementwiseWorkload("FloorFwdOp", (floats,)), op, floats)

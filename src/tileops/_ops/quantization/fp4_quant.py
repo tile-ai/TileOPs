@@ -12,21 +12,19 @@ __all__ = ["FP4QuantPerGroupFwdOp"]
 
 
 class FP4QuantPerGroupFwdOp(Op):
-    """Quantize each block of columns to FP4 e2m1, or fake-quantize ``x`` in place.
+    r"""Quantize each block of columns to FP4 e2m1, or fake-quantize ``x`` in place.
 
-    DeepSeek-V4-Flash ``inference/kernel.py`` ``fp4_act_quant``, bit for bit. A block is
-    ``block_size`` adjacent columns of the last axis. Its scale is
-    $s = 2^{\\lceil \\log_2(\\max(amax, 6 \\cdot 2^{-126}) \\cdot r) \\rceil}$, ``r`` the
-    float32 nearest ``1 / 6``, and each element's code is $x / s$ clamped to $[-6, 6]$ and
-    rounded to the nearest e2m1 value, ties to the even code. A zero keeps its sign: an
-    element of $x / s$ in $[-0.25, 0)$ has code 8, $-0$.
+    Matches DeepSeek-V4-Flash ``fp4_act_quant`` bit for bit. A block is ``block_size`` adjacent
+    columns of the last axis. Its scale is
+    $s = 2^{\lceil \log_2(\max(amax, 6 \cdot 2^{-126}) \cdot r) \rceil}$, ``r`` the float32
+    nearest ``1 / 6``. Each code is $x / s$ clamped to $[-6, 6]$ and rounded to the nearest e2m1
+    value, ties to even; $x / s$ in $[-0.25, 0)$ gives code 8, $-0$.
 
-    ``q`` holds two codes a byte, the even column in the low nibble, as ``uint8``: the
-    logical dtype is ``float4_e2m1fn_x2``, which ``q.view(torch.float4_e2m1fn_x2)`` gives.
-    ``scale`` is ``float8_e8m0fnu``. With ``inplace``, ``x`` is overwritten with
-    $code \\cdot s$, exact in ``bfloat16`` below $|x| = 1.75 \\cdot 2^{127}$ and infinite
-    from there, and returned in the third slot, ``q`` and ``scale`` being ``None``; otherwise
-    the third slot is ``None``. A block holding an infinity or a NaN has no defined result.
+    ``q`` is ``uint8`` with two codes a byte, the even column in the low nibble
+    (``q.view(torch.float4_e2m1fn_x2)`` gives the logical dtype). ``scale`` is
+    ``float8_e8m0fnu``. With ``inplace``, ``x`` is overwritten with $code \cdot s$, exact in
+    ``bfloat16`` below $|x| = 1.75 \cdot 2^{127}$ and infinite from there. A block holding an
+    infinity or a NaN has no defined result.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"fp4_quant": FP4QuantFwdInterface}
@@ -54,16 +52,16 @@ class FP4QuantPerGroupFwdOp(Op):
     def forward(
         self, x: torch.Tensor
     ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
-        """Quantize ``x`` block by block.
+        r"""Quantize ``x`` block by block.
 
         Args:
-            x: $[*S \\times N]$, ``bfloat16``; written in place under ``inplace``, a
+            x: ``[*S, N]``, ``bfloat16``; written in place under ``inplace``, a
                 strided view included.
 
         Returns:
-            ``(q, scale, None)``: ``q`` $[*S \\times N / 2]$ in ``uint8`` and ``scale``
-            $[*S \\times N / block\\_size]$ in ``float8_e8m0fnu``; with ``inplace``,
-            ``(None, None, x)``.
+            q: ``[*S, N / 2]`` ``uint8`` codes; ``None`` with ``inplace``.
+            scale: ``[*S, N / block_size]`` ``float8_e8m0fnu``; ``None`` with ``inplace``.
+            x: ``x`` itself with ``inplace``, else ``None``.
 
         Example:
             ```python linenums="1"

@@ -14,8 +14,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import MAX_BLOCK_THREADS, VECTOR_ACCESS_BYTES, WARPGROUP_THREADS
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
+from tileops_nvidia_h200.constants import MAX_BLOCK_THREADS, WARPGROUP_THREADS
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
 
 __all__ = ["VarlenKeyRoPE", "make_varlen_query_rope", "rope_channel_pair"]

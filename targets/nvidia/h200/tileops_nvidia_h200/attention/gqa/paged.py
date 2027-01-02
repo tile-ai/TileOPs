@@ -15,7 +15,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E, WARPGROUP_THREADS, WGMMA_ROWS
+from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.attention import AttentionCall, GQAPagedFwdInterface
 from tileops_nvidia_h200.attention._common import (
@@ -33,6 +33,7 @@ from tileops_nvidia_h200.attention.online_softmax import (
     make_sink_scale,
 )
 from tileops_nvidia_h200.attention.varlen_rope import rope_channel_pair
+from tileops_nvidia_h200.constants import WARPGROUP_THREADS, WGMMA_ROWS
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
 
 __all__ = ["GQAPagedFwdKernel"]

@@ -15,7 +15,8 @@ import tilelang
 import tilelang.language as T
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E, WARP_LANES, WARP_SHUFFLE_STAGES
+from tileops._kernels.constants import LOG2E
+from tileops_nvidia_h200.constants import WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops_nvidia_h200.linear_attention.channel_gate import log_decay
 from tileops_nvidia_h200.linear_attention.delta_decode import key_of
 from tileops_nvidia_h200.linear_attention.prefill_common import L2NORM_EPS

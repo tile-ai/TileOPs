@@ -19,16 +19,16 @@ _NUMBER_VALUE, _TENSOR_VALUE = "number_value", "tensor_value"
 
 
 class MaskedFillFwdOp(Op):
-    """MaskedFill (``torch.Tensor.masked_fill(mask, value)``) with a scalar or 0-dim Tensor value.
+    """``torch.Tensor.masked_fill(mask, value)`` with a scalar or 0-dim Tensor value.
 
     Output shape is the bidirectional broadcast of ``input`` and ``mask``. A Number value
     follows PyTorch's coercion to the element type: bool reduces non-zero to ``True``;
     integer dtypes range-check the real value against ``torch.iinfo`` and truncate floats
     toward zero (``1.5 -> 1``); ``torch.uint8`` additionally wraps Python ints in
-    ``[-255, 0)`` via two's complement. A Tensor value is read by the kernel at forward time.
+    ``[-255, 0)`` via two's complement. A Tensor value is read on the device at each call.
 
-    Which form a call passes is read off the call, so one instance serves both. A Number
-    value reaches the kernel's cache key, since the kernel is built for it.
+    One instance serves both forms. A Number value is compiled into the kernel, so each
+    new value builds a new kernel.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {

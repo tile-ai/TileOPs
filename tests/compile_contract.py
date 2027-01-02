@@ -8,30 +8,9 @@ does not register.
 
 import importlib
 import operator
+from collections.abc import Iterable
 
 import torch
-
-# Modules whose import populates the registry. Add a module here when it
-# gains contract-backing compile tests.
-_EVIDENCE_MODULES = (
-    "tests.ops.test_compile_boundary",
-    "tests.ops.test_concat",
-    "tests.ops.test_convolution",
-    "tests.ops.test_elementwise_compile",
-    "tests.ops.test_fused_qk_norm_rope",
-    "tests.ops.test_gated_decode",
-    "tests.ops.test_gated_stream_mean",
-    "tests.ops.test_moe_compile",
-    "tests.ops.test_merge_attention_states",
-    "tests.ops.test_mla_paged",
-    "tests.ops.test_ngram_hash",
-    "tests.ops.test_mla_kv_cache_write",
-    "tests.ops.test_paged_kv_cache_write",
-    "tests.ops.test_pool",
-    "tests.ops.test_paged_cache_gather",
-    "tests.ops.test_residual_stream_inject",
-    "tests.ops.test_rms_norm",
-)
 
 _registered: set[str] = set()
 
@@ -143,9 +122,8 @@ def assert_fake_matches_eager(op, *inputs, **kwargs) -> None:
         )
 
 
-def compile_contract_ops() -> frozenset[str]:
-    """The registered op names, after importing every evidence module; imported here, so
-    they can import this module."""
-    for module in _EVIDENCE_MODULES:
+def compile_contract_ops(evidence_modules: Iterable[str]) -> frozenset[str]:
+    """The op names *evidence_modules* register at import."""
+    for module in evidence_modules:
         importlib.import_module(module)
     return frozenset(_registered)

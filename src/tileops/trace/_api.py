@@ -105,8 +105,8 @@ class _Trace:
     def group(self, name: str, lead: int) -> GroupScope:
         """Declare the logical work-group enclosed markers belong to.
 
-        Governs only *who records* (the elected writer is ``tx == lead``); the
-        enclosed compute still runs on all threads.
+        It governs only which thread records (the writer is ``tx == lead``); the enclosed
+        compute still runs on all threads.
 
         Args:
             name: Work-group name, interned to a stable group id.
@@ -239,8 +239,9 @@ class _Trace:
         return list(range(-n, 0))
 
     def finalize(self, primfunc, traced: bool | None = None, max_events: int = MAX_EVENTS_DEFAULT):
-        """Lower the markers when traced, else strip them. Pass the same ``traced`` as to
-        ``out_idx``.
+        """Lower the markers when traced, else strip them.
+
+        Pass the same ``traced`` as to ``out_idx``.
 
         Args:
             primfunc: The built kernel; its body carries ``trace.*`` markers.
@@ -248,8 +249,8 @@ class _Trace:
             max_events: Per-slot event capacity when lowering.
 
         Returns:
-            A ``PrimFunc`` ready for ``@tilelang.jit`` (with a trailing ``slots``
-            output when traced).
+            A ``PrimFunc`` ready for ``@tilelang.jit``, with a trailing ``slots`` output
+                when traced.
 
         Example:
             ```python linenums="1"
@@ -275,8 +276,9 @@ class _Trace:
         return passes.lower(primfunc, max_events=max_events)
 
     def strip(self, primfunc):
-        """No-op every marker, whatever the switch says; the generated CUDA is identical to
-        an un-instrumented build.
+        """No-op every marker, whatever the switch says.
+
+        The generated CUDA is identical to an un-instrumented build.
 
         Args:
             primfunc: The built kernel; its body may carry ``trace.*`` markers.
@@ -348,8 +350,9 @@ class _Trace:
         )
 
     def dump(self, events: list, compiled, *, stem: str) -> str:
-        """Write events as an HTML timeline at ``{output}/{stem}``, or ``{stem}_1``, ``_2``,
-        ... when taken.
+        """Write events as an HTML timeline at ``{output}/{stem}``.
+
+        A taken stem becomes ``{stem}_1``, ``{stem}_2`` and so on.
 
         Args:
             events: Event list from ``decode``.

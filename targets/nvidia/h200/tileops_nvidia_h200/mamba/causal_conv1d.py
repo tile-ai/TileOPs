@@ -29,7 +29,7 @@ import torch
 from tvm import DataType
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E, MAX_GRID_YZ_BLOCKS, WARP_LANES
+from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Kernel
 from tileops.contracts.mamba import (
     CausalConv1dCall,
@@ -37,6 +37,7 @@ from tileops.contracts.mamba import (
     CausalConv1dUpdateCall,
     CausalConv1dUpdateFwdInterface,
 )
+from tileops_nvidia_h200.constants import MAX_GRID_YZ_BLOCKS, WARP_LANES
 from tileops_nvidia_h200.elementwise._division import approx_fdiv
 from tileops_nvidia_h200.state_pool import state_row
 

@@ -8,6 +8,7 @@ import torch
 
 from tileops.validation.workloads.attention.dsa import DSAPagedCall
 from tileops.validation.workloads.numerics import (
+    _BLOCK,
     Custom,
     Exact,
     NegativeControl,
@@ -244,9 +245,11 @@ def test_negative_control_exposes_a_weak_contract(atol):
         _verify_one(lambda x: x, (torch.ones(1),), reference=lambda x: x, evidence=evidence)
 
 
-def test_a_rejected_negative_control_leaves_the_caller_locals_to_reference_counting():
+@pytest.mark.parametrize("size", [1, _BLOCK + 1], ids=["whole", "in-blocks"])
+def test_a_rejected_negative_control_leaves_the_caller_locals_to_reference_counting(size):
     """A CUDA graph in the caller's locals must die when the caller returns, never at a gc
-    pass that may run during a later capture."""
+    pass that may run during a later capture, whether the output is compared whole or in
+    blocks."""
 
     class Held:
         pass
@@ -255,7 +258,7 @@ def test_a_rejected_negative_control_leaves_the_caller_locals_to_reference_count
         held = Held()
         evidence = Exact(atol=0, rtol=0, controls=(zeroed_input(0, "dropped-input"),))
         result = _verify_one(
-            lambda x: x, (torch.ones(1),), reference=lambda x: x, evidence=evidence
+            lambda x: x, (torch.ones(size),), reference=lambda x: x, evidence=evidence
         )
         assert result.checked_outputs == 1
         return weakref.ref(held)
@@ -429,14 +432,19 @@ def test_check_refuses_a_kernel_in_place_of_the_op_path():
     import types
 
     from tests.workload_test_base import check
+    from tileops._kernels.kernel_base import Kernel
     from tileops._ops.elementwise import ReLUFwdOp
-    from tileops_nvidia_h200.elementwise.activations import ReLUFwdKernel
 
     def reference(x):
         raise AssertionError("the reference ran")
 
     workload = types.SimpleNamespace(ref_program=reference, verification=lambda *inputs: Exact())
-    kernel = ReLUFwdKernel.__new__(ReLUFwdKernel)
+
+    class AnyKernel(Kernel):
+        def forward(self, x):
+            return x
+
+    kernel = AnyKernel.__new__(AnyKernel)
     for op, runs in ((kernel, None), (ReLUFwdOp(), kernel), (ReLUFwdOp(), kernel.forward)):
         with pytest.raises(AssertionError, match="runs="):
             check(workload, op, torch.ones(1), runs=runs)

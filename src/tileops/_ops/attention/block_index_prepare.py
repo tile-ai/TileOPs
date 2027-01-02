@@ -19,16 +19,16 @@ __all__ = ["BlockIndexPrepareFwdOp"]
 class BlockIndexPrepareFwdOp(Op):
     """Normalize and rotate queries, updating a raw-key ring and completed block keys in place.
 
-    Request b contributes one token at device-resident positions[b]. Its raw key replaces
-    ring slot position % C. Only the final token of a C-token block emits a block key,
-    before this call returns; an incomplete block is never normalized or scored here.
-    The caller supplies the preceding tokens in their ring slots and valid positions
-    smaller than both the rotary table and C * (N + 1) - 1.
+    Request ``b`` contributes one token at device-resident ``positions[b]``. Its raw key
+    replaces ring slot ``position % C``. Only the final token of a ``C``-token block emits a
+    block key, before this call returns; an incomplete block is never normalized or scored
+    here. The caller supplies the preceding tokens in their ring slots and valid positions
+    smaller than both the rotary table and ``C * (N + 1) - 1``.
 
-    Queries and pooled keys use zero-centered RMSNorm (1 + weight), rounded to BF16,
+    Queries and pooled keys use zero-centered RMSNorm (``1 + weight``), rounded to BF16,
     then partial NeoX RoPE. Cosines and sines, both products, and their sum each round
     to BF16. Pooling accumulates in FP32 and rounds its mean to BF16 before RMSNorm.
-    The four-token path sums (token0 + token2) + (token1 + token3).
+    Four-token pooling sums ``(token0 + token2) + (token1 + token3)``.
     Cache rows outside the current raw slot and newly completed block are untouched.
     """
 
@@ -63,21 +63,26 @@ class BlockIndexPrepareFwdOp(Op):
         raw_ring: torch.Tensor,
         block_keys: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return query [B,H,D] and int32 [B,1] starts, ends and incomplete-tail IDs.
+        """Return the prepared queries and each request's block window and tail ID.
+
+        Outputs have fixed shapes, for CUDA Graph capture.
 
         Args:
-            q: BF16 queries [B,H,D].
-            raw_key: BF16 current raw keys [B,D].
-            q_weight: BF16 zero-centered query norm weights [D].
-            k_weight: BF16 zero-centered pooled-key norm weights [D].
-            positions: Int64 token positions [B], read on device.
-            cos_sin: FP16, BF16 or FP32 table [P,R], cosines then sines; R <= D.
-            raw_ring: Contiguous BF16 [B,C,D], updated in place.
-            block_keys: Contiguous BF16 [B,N,D], updated in place.
+            q: BF16 queries ``[B, H, D]``.
+            raw_key: BF16 current raw keys ``[B, D]``.
+            q_weight: BF16 zero-centered query norm weights ``[D]``.
+            k_weight: BF16 zero-centered pooled-key norm weights ``[D]``.
+            positions: Int64 token positions ``[B]``, read on device.
+            cos_sin: FP16, BF16 or FP32 table ``[P, R]``, cosines then sines; ``R <= D``.
+            raw_ring: Contiguous BF16 ``[B, C, D]``, updated in place.
+            block_keys: Contiguous BF16 ``[B, N, D]``, updated in place.
 
         Returns:
-            Rotated queries, zero starts, exclusive complete-block ends, and tail IDs
-            (-1 when the token closes its block). Outputs have fixed shapes for graphs.
+            query: Normalized, rotated BF16 queries ``[B, H, D]``.
+            starts: ``int32`` ``[B, 1]``, all zero.
+            ends: ``int32`` ``[B, 1]``, the exclusive end of the complete blocks.
+            tail: ``int32`` ``[B, 1]`` incomplete-tail IDs, -1 when the token closes its
+                block.
         """
         kernel = self.kernel_for(
             "prepare",

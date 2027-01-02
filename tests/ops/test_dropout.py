@@ -161,6 +161,7 @@ def test_dropout_deterministic_replay(n_total: int, dtype: torch.dtype, p: float
 
 
 @pytest.mark.smoke
+@pytest.mark.in_tree_kernels
 def test_dropout_takes_a_seed_past_int64() -> None:
     """The kernel takes the seed's 64 bits as a signed integer."""
     x = torch.ones(4096, dtype=torch.float16, device=run_device())

@@ -21,8 +21,8 @@ class PagedKVCacheGatherFwdOp(Op):
     """Copy ragged cache ranges into ``out``, optionally dequantizing FP8.
 
     FP8 values are dequantized by one FP32 multiply and rounded once to the destination
-    dtype. A non-contiguous destination uses a contiguous staging buffer and a copy back
-    into the caller's view; its previous contents are never read.
+    dtype. A non-contiguous ``out`` costs a temporary contiguous buffer and a copy back into
+    it; its previous contents are never read.
 
     The caller guarantees well-formed ``cu_seqlens`` and in-range ``block_table`` and
     ``seq_starts``, or passes ``validate_inputs=True``, which checks them on the CPU on every
@@ -68,12 +68,12 @@ class PagedKVCacheGatherFwdOp(Op):
         """Gather each request's logical cache range into its packed destination rows.
 
         Args:
-            kv_cache: Contiguous cache $[NP \\times PS \\times *E]$, FP16, BF16 or FP8 E4M3.
-            block_table: Physical pages of logical request pages, int32 $[B \\times W]$.
-            cu_seqlens: Packed destination boundaries, int32 $[B + 1]$.
-            seq_starts: Optional first logical cache position of each request, int32 $[B]$.
-            kv_scale: FP32 $[1]$ dequantization multiplier, required exactly for an FP8 cache.
-            out: Required write-only destination $[T_q \\times *E]$, in ``out_dtype`` or the
+            kv_cache: Contiguous cache ``[NP, PS, *E]``, FP16, BF16 or FP8 E4M3.
+            block_table: Physical pages of logical request pages, int32 ``[B, W]``.
+            cu_seqlens: Packed destination boundaries, int32 ``[B + 1]``.
+            seq_starts: Optional first logical cache position of each request, int32 ``[B]``.
+            kv_scale: FP32 ``[1]`` dequantization multiplier, required exactly for an FP8 cache.
+            out: Required write-only destination ``[T_q, *E]``, in ``out_dtype`` or the
                 cache dtype; $T_q$ is ``cu_seqlens[-1]``, which no input shape carries.
 
         Returns:

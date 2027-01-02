@@ -27,20 +27,25 @@ class DeepseekV4FlashForCausalLM(CausalLM):
 
     A decode step takes one token; with ``mtp``, up to ``DRAFTS``. The model then also builds
     and loads its MTP layer and keeps the last call's last decoder layer's streams, ``[S,
-    hc_mult, dim]`` bfloat16, which :meth:`draft` reads. The MTP layer runs a request's
+    hc_mult, dim]`` bfloat16, which ``draft`` reads. The MTP layer runs a request's
     positions as the decoder does: a draft at ``start_pos`` 0 the prefill's first positions, a
     later draft those of a decode step.
 
-    The model runs its request in the one slot of its own :class:`RequestCache`.
-    :meth:`prefill_batch` and :meth:`decode_batch` run the requests of a cache the caller holds.
+    The model runs its request in the one slot of its own ``RequestCache``.
+    ``prefill_batch`` and ``decode_batch`` run the requests of a cache the caller holds.
     """
 
     _config_type = DeepseekV4FlashConfig
     _load_weights = staticmethod(load_weights)
 
     def __init__(self, config: DeepseekV4FlashConfig, *, mtp: bool = False, **options: Any) -> None:
-        """``options`` are :class:`CausalLM`'s; ``mtp`` builds the MTP layer, which the
-        config must have, attending to a sliding window only."""
+        """Build the model for ``config``; ``options`` are ``CausalLM``'s keywords.
+
+        Args:
+            config: The model config.
+            mtp: Build the multi-token prediction (MTP) layer, which the config must have,
+                attending to a sliding window only.
+        """
         super().__init__(config, **options)
         if mtp and config.n_mtp_layers != 1:
             raise ValueError(
@@ -116,16 +121,26 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         slots: Sequence[int],
         cache: RequestCache,
     ) -> torch.Tensor:
-        """Run the next chunk of each of ``B`` requests, one after the other; return the float32
-        logits of each chunk's last token, ``[B, vocab_size]``.
+        """Run the next chunk of each of ``B`` requests, one after the other.
 
-        ``ids[b]`` (``[S_b]``) are the tokens from ``positions[b]`` on of the request in slot
-        ``slots[b]`` of ``cache``; the position is the number of the request's tokens already run,
-        0 for a new one. However a prompt splits into chunks, :meth:`decode_batch` continues after
-        it. The state of every other request stays as it is. Raises ``ValueError``, before any
-        state changes, on an empty chunk, any other position, tokens past the end of ``cache``,
-        and a slot or cache :meth:`decode_batch` refuses. A request whose chunk raises while it
-        runs is left at position 0."""
+        However a prompt splits into chunks, ``decode_batch`` continues after it. The state of every
+        other request stays as it is. A request whose chunk raises while it runs is left at
+        position 0.
+
+        Args:
+            ids: Per request, its ``[S_b]`` tokens from ``positions[b]`` on.
+            positions: Per request, the number of its tokens already run; 0 for a new one.
+            slots: Per request, its slot in ``cache``.
+            cache: The requests' decoding state.
+
+        Returns:
+            The float32 logits of each chunk's last token, ``[B, vocab_size]``.
+
+        Raises:
+            ValueError: A chunk is empty, starts at any other position or runs past the end of
+                ``cache``, or a slot or the cache is one ``decode_batch`` refuses. Raised before any
+                state changes.
+        """
         self._check_requests([t.numel() for t in ids], positions, slots, cache)
         logits = []
         with torch.accelerator.device_index(self.device.index):
@@ -175,21 +190,30 @@ class DeepseekV4FlashForCausalLM(CausalLM):
         slots: Sequence[int],
         cache: RequestCache,
     ) -> torch.Tensor:
-        """Decode one token of each of ``B`` requests in one step; return the float32 logits
-        ``[B, vocab_size]``.
+        """Decode one token of each of ``B`` requests in one step.
 
-        ``ids[b]`` (``[B]``) is the token at ``positions[b]`` of the request in slot ``slots[b]`` of
-        ``cache``, which holds the state of the tokens before it. The state of every other request,
-        ``forward``'s included, stays as it is. The layers run the requests in the order of their
-        slots, as the indexer scores four rows at a time over all entries from the first of their
-        slots to the last. With ``cuda_graph`` on a CUDA device, the first step of a number of
-        requests over a cache captures a graph that later ones replay; the graphs of a cache share a
-        memory pool and a logits buffer that are freed with it. Raises ``ValueError``, before any
-        state changes, on no request, ``ids``, ``positions`` and ``slots`` of different lengths, a
-        slot given twice or holding no request, a position other than the number of the request's
-        tokens already run or outside ``cache``, and a cache of another config, longer than the
-        model or whose ``max_seq_len`` is not a multiple of every compression ratio. A step that
-        raises while it runs can be run again."""
+        The state of every other request, ``forward``'s included, stays as it is. With
+        ``cuda_graph`` on a CUDA device, the first step of a number of requests over a cache
+        captures a graph that later ones replay; the graphs of a cache share a memory pool and a
+        logits buffer that are freed with it. A step that raises while it runs can be run again.
+
+        Args:
+            ids: ``[B]``, each request's token at its position.
+            positions: Per request, the number of its tokens already run.
+            slots: Per request, its slot in ``cache``, which holds the state of the tokens
+                before it.
+            cache: The requests' decoding state.
+
+        Returns:
+            The float32 logits, ``[B, vocab_size]``.
+
+        Raises:
+            ValueError: No request is given; ``ids``, ``positions`` and ``slots`` differ in length;
+                a slot is given twice or holds no request; a position is not the number of the
+                request's tokens already run, or lies outside ``cache``; or the cache has another
+                config, is longer than the model, or has a ``max_seq_len`` that is not a multiple of
+                every compression ratio. Raised before any state changes.
+        """
         size = ids.numel()
         self._check_requests([1] * size, positions, slots, cache)
         by_slot = sorted(range(size), key=slots.__getitem__)

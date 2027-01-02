@@ -26,21 +26,17 @@ __all__ = ["GroupNormFwdOp"]
 
 
 class GroupNormFwdOp(Op):
-    """Group Normalization forward operator.
-
-    Computes group normalization over ``(C/num_groups, *spatial)`` slices:
+    r"""Group Normalization forward.
 
     $$
-    y = \\frac{x - \\mathrm{E}[x]}{\\sqrt{\\mathrm{Var}[x] + \\epsilon}}
-    \\cdot w + b
+    y = \frac{x - \mathrm{E}[x]}{\sqrt{\mathrm{Var}[x] + \epsilon}} \cdot w + b
     $$
 
-    where the mean and variance are computed per group over
-    ``(C/num_groups, *spatial)`` elements. ``weight`` and ``bias`` are independent, as in
-    torch: an absent one scales by one or shifts by zero.
+    Mean and variance are computed per group over ``(C / num_groups, *spatial)`` elements.
+    ``weight`` and ``bias`` are independent, as in torch: an absent one scales by one or shifts
+    by zero.
 
-    Supported dtypes:
-        ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
+    Supports ``float32``, ``float16`` and ``bfloat16``.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -76,11 +72,11 @@ class GroupNormFwdOp(Op):
 
         Args:
             input: Input tensor of shape ``(N, C, *spatial)``.
-            weight: Affine scale of shape $[C]$, or ``None``.
-            bias: Affine shift of shape $[C]$, or ``None``.
+            weight: Affine scale of shape ``[C]``, or ``None``.
+            bias: Affine shift of shape ``[C]``, or ``None``.
 
         Returns:
-            Normalized tensor of the same shape as *input*.
+            Normalized tensor of the same shape as ``input``.
         """
         channels = input.shape[1]
         affine = weight is not None or bias is not None

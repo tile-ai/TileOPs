@@ -9,7 +9,6 @@ import torch
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.moe import FusedTopKFwdOp
-from tileops.backend import OpNotAvailableError
 from tileops.validation.workloads.device import run_device
 from tileops.validation.workloads.moe import FusedTopKWorkload
 from tileops.validation.workloads.workload_base import manifest_call
@@ -573,19 +572,6 @@ def test_sigmoid_scores_a_logit_below_the_normal_range_zero(path) -> None:
         torch.testing.assert_close(
             weights, torch.full_like(weights, expected), rtol=0, atol=0, equal_nan=True
         )
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_fused_topk_refuses_a_softmax_selection_with_a_bias() -> None:
-    """No in-tree kernel adds a correction bias to softmax scores; the op refuses before
-    building."""
-    gating = torch.randn(4, 64, device=run_device())
-    bias = torch.randn(64, device=run_device())
-    op = FusedTopKFwdOp(4)
-    with pytest.raises(OpNotAvailableError, match="not softmax ones"):
-        op(gating, bias)
-    assert not op._entries_built("fused_topk")
 
 
 @pytest.mark.smoke

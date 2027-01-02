@@ -7,14 +7,14 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import (
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops.contracts.pool import AvgPool1dFwdInterface, AvgPoolCall
+from tileops_nvidia_h200.constants import (
     MAX_BLOCK_THREADS,
     MAX_GRID_YZ_BLOCKS,
     SM_RESIDENT_BLOCKS,
-    VECTOR_ACCESS_BYTES,
     WARP_LANES,
 )
-from tileops.contracts.pool import AvgPool1dFwdInterface, AvgPoolCall
 from tileops_nvidia_h200.pool.common import ACCUM_DTYPE, AvgPoolKernelBase, AvgPoolWindow
 
 __all__ = ["AvgPool1dRegisterKernel"]

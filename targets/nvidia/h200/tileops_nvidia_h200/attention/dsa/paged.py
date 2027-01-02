@@ -13,12 +13,13 @@ import torch
 from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E, WARPGROUP_THREADS
+from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops.contracts.attention import DSAPagedCall, DSAPagedFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.attention.dsa.combine import dsa_paged_combine_kernel
 from tileops_nvidia_h200.attention.ws_roles import mark_role_branches
+from tileops_nvidia_h200.constants import WARPGROUP_THREADS
 
 __all__ = ["DSAPagedClusterKernel", "DSAPagedKernelBase", "DSAPagedWSKernel"]
 

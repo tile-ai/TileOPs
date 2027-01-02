@@ -25,9 +25,8 @@ class ClampFwdOp(Op):
     given, and a Number bound is never paired with a Tensor bound, as in ``torch.clamp``'s two
     overloads. A single bound is ``torch.clamp_min`` / ``torch.clamp_max``.
 
-    Which form and which bounds a call passes is read off the call, so one instance serves
-    every form, one specialization each. A Number bound's value reaches the kernel's cache key,
-    since the kernel is built for it.
+    One instance serves every form a call passes. A Number bound is compiled into the
+    kernel, so each new bound value builds a new kernel.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {

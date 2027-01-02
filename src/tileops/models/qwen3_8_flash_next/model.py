@@ -29,6 +29,12 @@ class Qwen3_8FlashNextForCausalLM(CausalLM):
     def __init__(
         self, config: Qwen3_8FlashNextConfig, *, fused_decode: bool = False, **options: Any
     ):
+        """Build the model for ``config``; ``options`` are ``CausalLM``'s keywords.
+
+        Args:
+            config: The model config.
+            fused_decode: Use the single-token fused decode path the class describes.
+        """
         super().__init__(config, **options)
         self._ops = ModelOps(config, fused_decode=fused_decode)
         self._layers = [

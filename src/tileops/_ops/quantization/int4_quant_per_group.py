@@ -17,14 +17,14 @@ class INT4QuantPerGroupFwdOp(_QuantizeOp):
     """DeepSpeed's asymmetric INT4 quantization, grouped along K.
 
     For a group's minimum ``lo`` and maximum ``hi``, the quantization multiplier is
-    ``16 / (hi - lo)`` (1 for a constant group), and its offset is ``(hi + lo) / 2``.
-    Codes are ``clamp(round((w - offset) * multiplier), -8, 7)``, with ties to even.
-    Adjacent signed codes occupy the high and low nibbles of each int8 byte.
-    ``params`` stores the inverse multiplier and offset as float32, one row per group.
-    Floating-point division may move a code at a rounding boundary by one step.
+    ``16 / (hi - lo)`` (1 for a constant group) and the offset is ``(hi + lo) / 2``. Codes are
+    ``clamp(round((w - offset) * multiplier), -8, 7)``, ties to even. Adjacent signed codes
+    occupy the high and low nibbles of each int8 byte. ``params`` stores the inverse multiplier
+    and the offset as float32, one row per group. A code at a rounding boundary may differ by
+    one step.
 
-    The in-tree kernels serve power-of-two group sizes from 32 to 1024 or multiples
-    of 128 up to 65536, with ``N * K <= 2**31 - 1``. Nonfinite groups are unspecified.
+    Serves power-of-two group sizes from 32 to 1024 or multiples of 128 up to 65536, with
+    ``N * K <= 2**31 - 1``. Nonfinite groups are unspecified.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -37,7 +37,7 @@ class INT4QuantPerGroupFwdOp(_QuantizeOp):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtypes are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             group_size: Elements per group along ``K`` (default 128).
@@ -48,13 +48,13 @@ class INT4QuantPerGroupFwdOp(_QuantizeOp):
         super().__init__(target=target)
 
     def forward(self, w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Quantize and pack the groups of ``w``.
+        r"""Quantize and pack the groups of ``w``.
 
         Args:
-            w: $[N \\times K]$, ``float16``.
+            w: ``[N, K]``, ``float16``.
 
         Returns:
-            ``packed_weight`` $[N \\times K / 2]$ in ``int8`` and ``params``
-                $[(N K / group\\_size) \\times 2]$ in ``float32``.
+            packed_weight: ``[N, K / 2]`` ``int8``.
+            params: ``[(N K / group_size), 2]`` ``float32``.
         """
         return self._launch(w, group_size=self.group_size)

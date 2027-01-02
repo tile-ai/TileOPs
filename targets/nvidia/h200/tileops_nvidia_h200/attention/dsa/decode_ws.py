@@ -1,5 +1,6 @@
 """SM90 warp-specialized DSA decode: a gathering producer and two seesaw consumers."""
 
+import dataclasses
 from typing import ClassVar
 
 import tilelang
@@ -8,16 +9,22 @@ import torch
 from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E, WARPGROUP_THREADS
-from tileops._kernels.kernel_base import CompiledProgram
+from tileops._kernels.constants import LOG2E
+from tileops._kernels.kernel_base import CompiledProgram, Entry
 from tileops.contracts.attention import DSADecodeCall
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.attention.dsa.combine import dsa_paged_combine_kernel
 from tileops_nvidia_h200.attention.dsa.decode import DSADecodeKernelBase
 from tileops_nvidia_h200.attention.online_softmax import make_sink_scale
 from tileops_nvidia_h200.attention.ws_roles import mark_role_branches
+from tileops_nvidia_h200.constants import WARPGROUP_THREADS
 
 __all__ = ["DSADecodeWSKernel"]
+
+MAX_INDICES = 1 << 30
+"""The indices of a call stay below this: ``DSADecodeWSKernel.refusal`` refuses more and the
+builder's ``T.assume`` bounds rest on it. It is half of int32's range because those bounds also
+admit the items one pass of the CTAs past the call's last, whose indices must fit int32 too."""
 
 
 @target_cache(maxsize=32)
@@ -32,9 +39,6 @@ __all__ = ["DSADecodeWSKernel"]
     ],
 )
 def _dsa_decode_ws_kernel(
-    batch,
-    seq_len,
-    seq_len_kv,
     heads,
     dim,
     tail_dim,
@@ -46,24 +50,31 @@ def _dsa_decode_ws_kernel(
     dtype,
     is_causal,
     has_sink,
-    ctas,
     skip,
     split,
+    sms,
+    persistent,
+    batch_rows,
 ):
     """One work item per (token, 64-head block); the selected keys are taken in block pairs.
+
+    The program serves every row count that takes its *skip*, *split* and *persistent*. Without
+    *batch_rows* it takes one batch of any number of tokens and keys; with it, any number of
+    batches of ``(seq_len, seq_len_kv)`` rows each, fixed so that no run-time division finds an
+    item's batch. A call has fewer than ``MAX_INDICES`` indices, so int32 addresses them.
 
     A slot is live when its index is in ``[0, seq_len_kv)`` and, if *is_causal*, within
     the query's causal limit; slots past ``topk`` are dead. With *skip*, the producer finds
     the row's last live slot and every role skips the blocks past it. With *has_sink* the
     program takes per-head ``Sinks`` logits that join each row's denominator.
 
-    *ctas* CTAs run: one item each, or, with fewer CTAs than items, every *ctas*-th item in
-    turn. With *split* above 1, *split* CTAs run each item, each taking the next
-    ceil(blocks / split) of the row's 64-slot blocks, the last CTA what remains. Two run as a
-    cluster that merges the halves; ``Sinks`` join the merged denominator. More each store
-    their rows' float32 output, normalized by their own sums, in ``Part``, and the rows'
-    base-2 maxes and their sums in ``Stats``, which take the places of ``O`` and ``Sinks``,
-    for a combine to merge.
+    When *persistent*, *sms* CTAs each run every *sms*-th item in turn. Otherwise a CTA runs one
+    item, and at most *sms* CTAs run unless there is a key tail and no split. With *split* above 1,
+    *split* CTAs run each item, each taking the next ceil(blocks / split) of the row's 64-slot
+    blocks, the last CTA what remains. Two run as a cluster that merges the halves; ``Sinks`` join
+    the merged denominator. More each store their rows' float32 output, normalized by their own
+    sums, in ``Part``, and the rows' base-2 maxes and their sums in ``Stats``, which take the
+    places of ``O`` and ``Sinks``, for a combine to merge.
     """
     # The tiles below are fixed; DSADecodeWSKernel.refusal states the shapes they cover.
     block_h = 64  # query heads per CTA: one m64 WGMMA row block
@@ -98,10 +109,16 @@ def _dsa_decode_ws_kernel(
     dq = dim + tail_dim
     group_heads = heads // kv_group
     head_blocks = group_heads // block_h
-    items = batch * kv_group * seq_len * head_blocks
+    if batch_rows is None:
+        batch, (seq_len, seq_len_kv) = 1, T.dynamic("seq_len, seq_len_kv")
+    else:
+        batch, (seq_len, seq_len_kv) = T.dynamic("batch"), batch_rows
+    tokens = batch * seq_len
+    items = tokens * kv_group * head_blocks
+    max_items = MAX_INDICES * head_blocks // topk
+    ctas = sms if persistent else items * split
     paired = split == 2
     partials = split > 2
-    persistent = split == 1 and ctas < items
     if persistent and tail_dim:
         # The output leaves through four tiles beside the pipeline: a key tail's tiles take
         # their room.
@@ -123,9 +140,9 @@ def _dsa_decode_ws_kernel(
     def coords(item):
         """Item `item`'s batch, token, kv group and first query head; head blocks vary fastest."""
         rest = item // head_blocks
-        g = rest // seq_len % kv_group
-        h0 = g * group_heads + item % head_blocks * block_h
-        return rest // seq_len // kv_group, rest % seq_len, g, h0
+        t, g = rest // kv_group, rest % kv_group
+        b, s = (0, t) if batch_rows is None else (t // seq_len, t % seq_len)
+        return b, s, g, g * group_heads + item % head_blocks * block_h
 
     def item_count(cta):
         """The items CTA `cta` runs."""
@@ -434,6 +451,7 @@ def _dsa_decode_ws_kernel(
         done_odd = T.alloc_var("int32", init=0) if persistent else 0
         n_items = item_count(cta)
         for k in T.serial(n_items):
+            T.assume(k <= max_items // sms)
             b, s, g, h0 = coords(item_of(cta, k))
             limit = q_start + s - kv_stride + 1
             if persistent:
@@ -576,8 +594,8 @@ def _dsa_decode_ws_kernel(
         for i in T.Parallel(block_h):
             rL[i] = sL[0, i] + sL[1, i]
             if w == 0:
-                Stats[0, rank, b, h0 + i, s] = rM[i]
-                Stats[1, rank, b, h0 + i, s] = rL[i]
+                Stats[0, rank, 0, h0 + i, b * seq_len + s] = rM[i]
+                Stats[1, rank, 0, h0 + i, b * seq_len + s] = rL[i]
             rL[i] = 1 / T.if_then_else(rL[i] == 0, 1.0, rL[i])
         for i, j in T.Parallel(block_h, half):
             rO[i, j] *= rL[i]
@@ -1119,6 +1137,13 @@ def _dsa_decode_ws_kernel(
 
     @T.macro
     def run(cta, Q, KV, Indices, O, Sinks):
+        T.assume(batch > 0)
+        T.assume(seq_len > 0)
+        T.assume(seq_len_kv >= 0)
+        T.assume(cta < max_items * split)
+        if split > 1 or not (persistent or has_tail):
+            T.assume(cta < sms)
+            T.assume(tokens <= sms // split)
         rank = cta % split
         off = rank * span * block_k
         own = T.min(span, blocks - rank * span) if split > 1 else blocks
@@ -1288,8 +1313,8 @@ def _dsa_decode_ws_kernel(
             Q: T.Tensor([batch, seq_len, heads, dq], dtype),
             KV: T.Tensor([batch, seq_len_kv, kv_group, dq], dtype),
             Indices: T.Tensor([batch, seq_len, kv_group, topk], "int32"),
-            Part: T.Tensor([split, batch * seq_len, heads, dim], accum),
-            Stats: T.Tensor([2, split, batch, heads, seq_len], accum),
+            Part: T.Tensor([split, tokens, heads, dim], accum),
+            Stats: T.Tensor([2, split, 1, heads, tokens], accum),
         ):
             attend(Q, KV, Indices, Part, Stats)
 
@@ -1341,28 +1366,38 @@ class DSADecodeWSKernel(DSADecodeKernelBase):
             return "requires a multiple of 64 heads per KV group"
         if call.dim != 512 or call.tail_dim not in (0, 64):
             return "requires dim 512 and tail_dim 0 or 64"
+        if call.batch * call.seq_len * call.kv_group * call.topk >= MAX_INDICES:
+            return f"requires fewer than {MAX_INDICES} indices"
         return super().refusal(call)
 
     @classmethod
     def entry_options(cls, call: DSADecodeCall) -> dict:
-        """The CTA count, the dead-block skip and the key split for `call`."""
+        """The key split, the dead-block skip, how CTAs take the items of `call` and, of several
+        batches, the rows of each."""
         items = call.batch * call.seq_len * (call.heads // 64)
         split = cls.split_for(items, call.topk, call.tail_dim, call.sm_count)
-        ctas = items * split if split > 1 else cls.ctas_for(items, call.tail_dim, call.sm_count)
         return {
-            "ctas": ctas,
             "skip": cls.skips_dead_blocks(call),
             "split": split,
+            "persistent": split == 1 and cls.persists(items, call.tail_dim, call.sm_count),
+            "batch_rows": None if call.batch == 1 else (call.seq_len, call.seq_len_kv),
         }
 
+    @classmethod
+    def entry_for(cls, call: DSADecodeCall) -> Entry:
+        """One entry serves every row and key count that takes the same options."""
+        options = cls.entry_options(call)
+        served = dataclasses.replace(call, batch=0, seq_len=0, seq_len_kv=0)
+        return (served, *options.values()), lambda: cls(call, **options)
+
     @staticmethod
-    def ctas_for(items: int, tail_dim: int, sms: int) -> int:
-        """The CTAs that run `items` work items, one per (token, 64-head block).
+    def persists(items: int, tail_dim: int, sms: int) -> bool:
+        """Whether one CTA an SM runs the `items` work items, one per (token, 64-head block).
 
         One CTA per SM runs item after item and overlaps each item's Q load and output store with
         its neighbours; more CTAs than SMs would run in waves with nothing to overlap.
         """
-        return sms if items > sms and tail_dim == 0 else items
+        return items > sms and tail_dim == 0
 
     @staticmethod
     def split_for(items: int, topk: int, tail_dim: int, sms: int) -> int:
@@ -1395,12 +1430,21 @@ class DSADecodeWSKernel(DSADecodeKernelBase):
         visible = min(call.seq_len_kv, (call.q_start_index_s + 1) // call.kv_stride)
         return not call.is_causal or visible < call.topk
 
-    def __init__(self, call: DSADecodeCall, *, ctas: int, skip: bool, split: int) -> None:
+    def __init__(
+        self,
+        call: DSADecodeCall,
+        *,
+        skip: bool,
+        split: int,
+        persistent: bool,
+        batch_rows: tuple[int, int] | None,
+    ) -> None:
         super().__init__(call)
         self.has_attn_sink = call.has_attn_sink
-        self.ctas = ctas
         self.skip = skip
         self.split = split
+        self.persistent = persistent
+        self.batch_rows = batch_rows
         self._sinkless = (
             torch.zeros(self.heads, dtype=torch.float32, device=self._build_device)
             if split > 2 and not self.has_attn_sink
@@ -1412,9 +1456,6 @@ class DSADecodeWSKernel(DSADecodeKernelBase):
         """The program ``forward`` launches and, past two CTAs an item, the combine; it reads no
         configuration."""
         self.kernel = kernel = _dsa_decode_ws_kernel(
-            self.batch,
-            self.seq_len,
-            self.seq_len_kv,
             self.heads,
             self.dim,
             self.tail_dim,
@@ -1426,15 +1467,17 @@ class DSADecodeWSKernel(DSADecodeKernelBase):
             self.dtype_str,
             self.is_causal,
             self.has_attn_sink and self.split <= 2,
-            self.ctas,
             self.skip,
             self.split,
+            self.build_target.sm_count,
+            self.persistent,
+            self.batch_rows,
         )
         if self.split <= 2:
             return kernel
         combine = dsa_paged_combine_kernel(
-            self.batch,
-            self.seq_len,
+            1,
+            self.build_target.sm_count,
             self.heads,
             self.split,
             sink=self.has_attn_sink,
@@ -1442,6 +1485,7 @@ class DSADecodeWSKernel(DSADecodeKernelBase):
             sums=True,
             # Each step over the partials waits on its loads; unrolled, the loads overlap.
             unroll=True,
+            any_rows=True,
         )
         return CompiledProgram(kernel), CompiledProgram(combine)
 
@@ -1455,21 +1499,18 @@ class DSADecodeWSKernel(DSADecodeKernelBase):
         """Launch the program and, past two CTAs an item, the combine, which a call without
         ``attn_sink`` hands zeros, allocated with the kernel, that it does not read."""
         self._require_devices(q=q, kv=kv, indices=indices, attn_sink=attn_sink)
-        out = torch.empty(
-            (self.batch, self.seq_len, self.heads, self.dim), dtype=q.dtype, device=q.device
-        )
+        batch, seq_len = q.shape[:2]
+        out = torch.empty((batch, seq_len, self.heads, self.dim), dtype=q.dtype, device=q.device)
         if self.split <= 2:
             sinks = () if attn_sink is None else (attn_sink,)
             self.program(self._compile)(q, kv, indices, out, *sinks)
             return out
-        tokens = self.batch * self.seq_len
+        tokens = batch * seq_len
         part = torch.empty(
             (self.split, tokens, self.heads, self.dim), dtype=torch.float32, device=q.device
         )
         stats = torch.empty(
-            (2, self.split, self.batch, self.heads, self.seq_len),
-            dtype=torch.float32,
-            device=q.device,
+            (2, self.split, 1, self.heads, tokens), dtype=torch.float32, device=q.device
         )
         sink = self._sinkless if attn_sink is None else attn_sink
         main, combine = self.program(self._compile)

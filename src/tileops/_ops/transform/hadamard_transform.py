@@ -26,14 +26,12 @@ class HadamardTransformFwdOp(Op):
 
     The row length is ``n = base_order * m`` with ``m`` a power of two. Read as ``base_order``
     segments of ``m``, a row becomes ``x @ kron(B, H_m) / sqrt(n)``: ``H_m`` is the Sylvester
-    Hadamard matrix and ``B`` is :meth:`base_matrix`, the order-``base_order`` Hadamard matrix
-    ``fast_hadamard_transform``'s ``hadamard_transform_12N`` / ``20N`` / ``28N`` / ``40N`` use.
-    Those kernels do not reduce to this product below ``m = 4``; this op does at every ``m``.
+    Hadamard matrix and ``B`` is ``base_matrix()``, the order-``base_order`` Hadamard matrix of
+    ``fast_hadamard_transform``'s ``hadamard_transform_12N`` / ``20N`` / ``28N`` / ``40N``.
+    Those kernels deviate from this product below ``m = 4``; this op does not.
 
-    Every add and subtract is a float32 operation on the 16-bit input, and the result rounds
-    once to the input dtype. An output is a sum of ``n`` terms of the input's magnitude taken
-    ``log2(m)`` levels deep, plus ``base_order`` terms where it is above 1, so a cancellation
-    to far below the input's magnitude keeps only float32's precision of those terms.
+    Arithmetic is float32 and the result rounds once to the input dtype. A cancellation to far
+    below the input's magnitude keeps only float32's precision of the ``n`` summed terms.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {

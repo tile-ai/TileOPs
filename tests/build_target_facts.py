@@ -5,6 +5,10 @@ The substituted architecture cannot load on the real device, exposing accidental
 
 import contextlib
 import functools
+import importlib
+import inspect
+import pkgutil
+import types
 from collections.abc import Iterator
 
 import torch
@@ -12,6 +16,7 @@ from tilelang.contrib.nvcc import get_target_arch
 from tilelang.jit import JITImpl
 
 import tileops._utils.utils as device_utils
+from tileops._kernels.build_target import target_cache
 
 
 def arch(index: int) -> int:
@@ -64,3 +69,62 @@ def compiles() -> Iterator[list]:
         yield built
     finally:
         JITImpl.compile = compile_
+
+
+# The code of every function ``target_cache`` returns.
+_TARGET_KEYED = target_cache()(lambda: None).__code__
+
+
+def unkeyed(value: object, seen: "set[int] | None" = None) -> bool:
+    """Find target-unaware caches reachable from imported objects.
+
+    Objects created or rebound only at call time are outside this audit.
+    """
+    seen = set() if seen is None else seen
+    if id(value) in seen:
+        return False
+    seen.add(id(value))
+    if isinstance(value, JITImpl):
+        return True
+    if isinstance(value, functools._lru_cache_wrapper):
+        return unkeyed(value.__wrapped__, seen)
+    if isinstance(value, types.FunctionType) and value.__code__ is _TARGET_KEYED:
+        # Its own memo cache holds the target; a JIT object it wraps directly compiles through it.
+        held = [] if isinstance(value.__wrapped__, JITImpl) else [value.__wrapped__]
+    elif isinstance(value, (staticmethod, classmethod)):
+        held = [value.__func__]
+    elif isinstance(value, dict):
+        held = list(value.values())
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        held = list(value)
+    elif isinstance(value, functools.partial):
+        held = [value.func, *value.args, *value.keywords.values()]
+    elif isinstance(value, types.FunctionType):
+        held = [_contents(cell) for cell in value.__closure__ or ()]
+        held += [value.__wrapped__] if hasattr(value, "__wrapped__") else []
+    else:
+        held = []
+    return any(unkeyed(item, seen) for item in held)
+
+
+def _contents(cell: types.CellType) -> object:
+    """What *cell* holds, ``None`` while it is unbound."""
+    try:
+        return cell.cell_contents
+    except ValueError:
+        return None
+
+
+def unkeyed_caches(package: types.ModuleType) -> list[str]:
+    """The modules' and classes' attributes of *package* that cache builds without the target."""
+    found = []
+    for info in pkgutil.walk_packages(package.__path__, f"{package.__name__}."):
+        module = importlib.import_module(info.name)
+        owners = [module, *(c for _, c in inspect.getmembers(module, inspect.isclass))]
+        for owner in owners:
+            found += [
+                f"{getattr(owner, '__qualname__', module.__name__)}.{name}"
+                for name, value in vars(owner).items()
+                if unkeyed(value)
+            ]
+    return found

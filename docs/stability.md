@@ -39,7 +39,7 @@ A call is supported under these conditions:
 - A compiled callable (`torch.compile` output) does not outlive the op instance it calls.
 - An input the call does not write is contiguous, unless the op documents otherwise.
 - A `Bwd` op is called directly; it does not plug into `torch.autograd`.
-- CUDA Graph capture is supported for the ops [`tests/cuda_graph_contract.py`](../tests/cuda_graph_contract.py) lists, on the calls their `cuda_graph` tests make ([CUDA Graph validation](development.md#cuda-graph-validation)).
+- CUDA Graph capture is supported for the ops [`check_cuda_graph_coverage.py`](../scripts/ci/check_cuda_graph_coverage.py) lists, on the calls their `cuda_graph` tests make ([CUDA Graph validation](development.md#cuda-graph-validation)).
 
 ## Caching and logging
 

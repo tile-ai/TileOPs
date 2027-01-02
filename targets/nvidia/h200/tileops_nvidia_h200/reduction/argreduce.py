@@ -14,17 +14,16 @@ import torch
 import tvm.tirx as tirx
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import (
+from tileops._kernels.constants import MAX_CLUSTER_BLOCKS, VECTOR_ACCESS_BYTES
+from tileops._kernels.kernel_base import CompiledProgram, Kernel
+from tileops.contracts.reduction import ArgreduceCall, ArgreduceFwdInterface
+from tileops_nvidia_h200.constants import (
     MAX_BLOCK_THREADS,
-    MAX_CLUSTER_BLOCKS,
     SM_RESIDENT_BLOCKS,
     STATIC_SHARED_BYTES,
-    VECTOR_ACCESS_BYTES,
     WARP_LANES,
     WARP_SHUFFLE_STAGES,
 )
-from tileops._kernels.kernel_base import CompiledProgram, Kernel
-from tileops.contracts.reduction import ArgreduceCall, ArgreduceFwdInterface
 from tileops_nvidia_h200.reduction._primitives import (
     FRAGMENT_ELEMS_PER_THREAD,
     restore_reduced,

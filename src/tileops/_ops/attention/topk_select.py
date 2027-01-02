@@ -13,35 +13,21 @@ __all__ = ["TopKSelectFwdOp"]
 
 
 class TopKSelectFwdOp(Op):
-    """The ``top_k`` highest-scoring key positions of each query row's own window.
+    """Select the ``top_k`` highest-scoring key positions in each query row's own window.
 
-    It returns attention key positions only, where ``FusedTopKFwdOp`` returns routing
-    weights and expert ids from router logits and ``TopKTopPMaskFwdOp`` returns the logits
-    with every entry outside the top k set to ``-inf``.
-
-    Row ``(b, s, g)`` selects from ``logits[b, s, starts[b, s]:ends[b, s], g]``.
-
-    Two deviations from ``torch.topk``, which returns its indices sorted:
+    Row ``(b, s, g)`` selects from ``logits[b, s, starts[b, s]:ends[b, s], g]``. Two
+    deviations from ``torch.topk``:
 
     - The indices come back in no particular order along the ``top_k`` axis. Two calls on
       one input select the same positions and may place them in different slots.
     - A window holding fewer than ``top_k`` positions, ``top_k`` above ``seq_len_kv``
-      included, selects all of them and fills the rest with ``fill_value``; by default
-      ``seq_len_kv * pool_size``, one past the last position, which selects nothing.
+      included, selects all of them and fills the rest with ``fill_value``.
 
-    With ``pool_size`` above 1 a key stands for that many adjacent positions, and a selected
-    key ``p`` comes back as ``p * pool_size`` to ``p * pool_size + pool_size - 1``, in order,
-    where ``p`` itself would: the positions of a sparse attention over pooled index keys.
-
-    A call's ``offset`` is added to every selected position and to no filled slot, for a
-    caller whose keys follow ``offset`` others: one ``int``, or an ``int32`` tensor of one
-    offset per batch row, which a CUDA graph replay reads anew.
-
-    A call's ``tail`` follows all ``top_k * pool_size`` entries of a group's row. With
-    ``tail_align`` it starts instead on the first multiple of ``tail_align`` entries at or past
-    a short window's selected positions, capped at ``top_k * pool_size``, ahead of the fills
-    past that start, so a sparse attention that stops at a row's last live entry skips those
-    fills.
+    With ``pool_size`` above 1 a key stands for that many adjacent positions: a selected key
+    ``p`` comes back as ``p * pool_size`` to ``p * pool_size + pool_size - 1``, in order.
+    ``offset`` is added to every selected position and to no filled slot; an ``int32``
+    tensor offset is read anew on each CUDA Graph replay. ``tail`` entries follow each
+    group's selected positions, or start where ``tail_align`` places them.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -63,7 +49,7 @@ class TopKSelectFwdOp(Op):
         tail_align: int | None = None,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             top_k: Keys selected per query row.
@@ -97,22 +83,23 @@ class TopKSelectFwdOp(Op):
         """Select each query row's ``top_k`` highest-scoring keys inside its window.
 
         Args:
-            logits: Scores [batch, seq_len, seq_len_kv, kv_group], ``float32``.
-            starts: First key of each row's window [batch, seq_len], ``int32``.
-            ends: One past the last key of each row's window [batch, seq_len], ``int32``.
+            logits: Scores ``[batch, seq_len, seq_len_kv, kv_group]``, ``float32``.
+            starts: First key of each row's window ``[batch, seq_len]``, ``int32``.
+            ends: One past the last key of each row's window ``[batch, seq_len]``, ``int32``.
             offset: Added to each selected position: an ``int``, or an ``int32`` tensor
-                [batch] of each batch row's.
-            tail: Optional int32 [batch, seq_len] index, or [batch, seq_len, R] for R of
-                them, appended unchanged after the selected positions of each group, or
+                ``[batch]`` of each batch row's.
+            tail: Optional ``int32`` ``[batch, seq_len]`` index, or ``[batch, seq_len, R]``
+                for ``R`` of them, appended unchanged after the selected positions of each group, or
                 placed by ``tail_align``; neither ranked nor shifted by offset.
 
         Returns:
-            Selected positions plus ``offset`` [batch, seq_len, kv_group,
-            top_k * pool_size + R], ``int32``, with R the tail entries of a query row, 0
-            without ``tail``. With ``tail_align`` a group's ``n = min(max(ends - starts, 0),
-            top_k)`` selected keys take its first ``n * pool_size`` entries and the tail the R
-            from ``min(roundup(n * pool_size, tail_align), top_k * pool_size)``; fills take
-            the rest.
+            Selected positions plus ``offset``,
+                ``[batch, seq_len, kv_group, top_k * pool_size + R]``, ``int32``, with ``R``
+                the tail entries of a query row, 0 without ``tail``. With ``tail_align`` a
+                group's ``n = min(max(ends - starts, 0), top_k)`` selected keys take its first
+                ``n * pool_size`` entries, the tail takes the ``R`` entries from
+                ``min(roundup(n * pool_size, tail_align), top_k * pool_size)`` and fills take
+                the rest.
         """
         batch, seq_len, seq_len_kv, kv_group = logits.shape
         logits = logits.contiguous()

@@ -10,7 +10,8 @@ import pytest
 pytestmark = pytest.mark.smoke
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CONSUMERS = ("tests/ops", "benchmarks/ops")
+KERNEL_TESTS = tuple(str(p.relative_to(REPO_ROOT)) for p in REPO_ROOT.glob("targets/*/*/tests"))
+CONSUMERS = ("tests/ops", *KERNEL_TESTS, "benchmarks/ops")
 VALIDATION = "src/tileops/validation"
 
 
@@ -44,7 +45,7 @@ def _methods_named(*names: str) -> Callable[[ast.AST], str | None]:
 
 
 def test_tests_do_not_author_gen_inputs() -> None:
-    assert _offenders(["tests"], _methods_named("gen_inputs")) == {}
+    assert _offenders(["tests", *KERNEL_TESTS], _methods_named("gen_inputs")) == {}
 
 
 def test_workloads_carry_no_consumer_execution() -> None:

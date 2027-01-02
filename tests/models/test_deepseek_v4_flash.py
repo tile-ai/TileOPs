@@ -544,6 +544,24 @@ def test_decode_queries_see_exactly_their_window(moved):
             assert ring == list(range(max(0, pos - win + 1), pos)), f"ring before {pos}"
 
 
+@pytest.mark.sm90
+def test_prompts_of_as_many_key_blocks_take_as_many_key_slots(checkpoint, monkeypatch):
+    """A prefill's queries hold their window keys, and the compressed entries a layer shows them
+    all of, in whole 64-slot blocks, so a prompt of another length seldom builds new attention
+    programs."""
+    model = DeepseekV4FlashForCausalLM.from_pretrained(
+        checkpoint[0], device=run_device(), max_seq_len=512
+    )
+    attention = mock.Mock(wraps=model._ops.attention)
+    monkeypatch.setattr(model._ops, "attention", attention)
+    top_k = _SMALL["index_topk"]
+    for prompt_len, window, entries in ((5, 64, 0), (60, 64, 0), (130, 128, 64), (300, 128, 64)):
+        attention.reset_mock()
+        model(torch.zeros((1, prompt_len), dtype=torch.int64, device=run_device()), 0)
+        slots = [call.args[2].shape[-1] for call in attention.call_args_list]
+        assert slots == [window, window + top_k, window + entries]
+
+
 _VERIFIED = (
     (1, "drrarraadarada"),
     (120, "aaarrarada"),
@@ -919,19 +937,17 @@ def test_batched_steps_match_the_official_model_run_a_request_at_a_time(checkpoi
 
 @pytest.mark.sm90
 def test_a_batch_of_one_gives_the_one_request_step_bitwise(checkpoint, monkeypatch):
-    """A prompt of one token or at least the sliding window in one chunk, and steps of one request
-    after it, the first run again after it raised past the last layer and the later ones replayed
-    from a CUDA graph, return the logits ``forward`` returns in the model's own cache bitwise,
-    before the first window of 4 closes and over the closing of one of 128, and leave ``forward``'s
-    request where it was. Attention sums the keys of any other prompt in another order, as
-    ``forward``'s index has fewer columns; the test above bounds those. An indexer top-k of 8 lets
-    its scores reach the logits."""
+    """A prompt in one chunk, of one token, short of the sliding window or past it, and steps of
+    one request after it, the first run again after it raised past the last layer and the later
+    ones replayed from a CUDA graph, return the logits ``forward`` returns in the model's own cache
+    bitwise, before the first window of 4 closes and over the closing of one of 128, and leave
+    ``forward``'s request where it was. An indexer top-k of 8 lets its scores reach the logits."""
     path, _ = checkpoint
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     model = DeepseekV4FlashForCausalLM(config, device=run_device(), max_seq_len=_BATCH_LEN)
     model.load_weights(read_checkpoint(path))
     ids = _batch_ids()
-    compared = (16, 1, 15)
+    compared = (16, 1, 4, 15)
     cache, logits = _prefilled(model, ids, whole=compared)
     with monkeypatch.context() as patch, pytest.raises(MemoryError):
         patch.setattr(model, "_logits", mock.Mock(side_effect=MemoryError))

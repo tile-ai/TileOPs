@@ -95,7 +95,7 @@ jobs:
         run: |
           python -m pytest -q -n auto --durations=20 -p tests.privateuse1.target \
             --tileops-device=tileops_test --tileops-target=tileops_test -m smoke \
-            tests/ops tests/test_privateuse1.py
+            tests/ops targets/nvidia/h200/tests tests/test_privateuse1.py
 
   # =========================================================================
   # Phase 1 — Benchmark (exclusive GPU access for accurate profiling)
@@ -291,7 +291,7 @@ jobs:
           # gpu-smoke.yml and their code reads as untested here.
           # tests/models runs in the model-test job.
           # Retain captured case stdout/stderr in JUnit, including passing tests.
-          python3 -m pytest tests/ --ignore=tests/models -m "full or nightly" -v --tb=short --timeout=900 --timeout-method=thread --junit-xml=test_results.xml --cov=tileops --cov=tileops_nvidia_h200 --cov-branch --cov-report=html:htmlcov --cov-report=xml:coverage.xml \
+          python3 -m pytest tests/ targets/nvidia/h200/tests --ignore=tests/models -m "full or nightly" -v --tb=short --timeout=900 --timeout-method=thread --junit-xml=test_results.xml --cov=tileops --cov=tileops_nvidia_h200 --cov-branch --cov-report=html:htmlcov --cov-report=xml:coverage.xml \
             --capture=fd \
             -o junit_logging=out-err \
             -o junit_log_passing_tests=true | tee tileops_op_test.log

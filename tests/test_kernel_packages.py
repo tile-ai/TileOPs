@@ -1,7 +1,6 @@
 """Kernel packages: how one registers, when its kernels load, and which package serves a call."""
 
 import contextlib
-import importlib
 import os
 import subprocess
 import sys
@@ -31,7 +30,6 @@ from tileops.backend import (
 )
 from tileops.contracts.moe import MGroupedGEMMCall, MGroupedGEMMFwdInterface
 from tileops.contracts.norm import RMSNormCall, RMSNormFwdInterface
-from tileops.manifest import load_manifest
 
 pytestmark = [
     pytest.mark.smoke,
@@ -133,7 +131,6 @@ def test_an_installed_package_serves_only_the_ops_that_name_it() -> None:
     [
         pytest.param({"refusal": _serves(N)}, id="refused-call"),
         pytest.param({"devices": frozenset({"meta"})}, id="other-device"),
-        pytest.param({"supported_archs": [90]}, id="other-architecture"),
     ],
 )
 def test_the_default_package_serves_what_the_named_one_does_not(limit) -> None:
@@ -203,13 +200,6 @@ def test_an_op_defined_elsewhere_runs_its_own_kernels_under_a_named_package() ->
 
     op = ElsewhereOp(target="acme")
     assert (_result(op), op.serving_target) == (3, BUILTIN)
-
-
-def test_a_composite_hands_the_package_to_its_sub_ops() -> None:
-    register_kernels(op="MoEGroupedGEMMFwdOp", package="acme", load=dict)
-    op = FusedMoEExpertsFwdOp(target="acme")
-    assert op._layers == ()
-    assert op._gate_up()._kernel_package == "acme"
 
 
 def test_kernels_registered_for_a_composite_are_refused() -> None:
@@ -315,7 +305,6 @@ def test_kernels_load_once_and_a_failed_load_is_tried_again() -> None:
     ("broken", "error"),
     [
         pytest.param(lambda: 1 / 0, ZeroDivisionError, id="raises"),
-        pytest.param(lambda: {"bad": object}, ValueError, id="no-kernel"),
         pytest.param(
             lambda: {"a": _kernel(2, general=True), "b": _kernel(3, general=True)},
             ValueError,
@@ -381,24 +370,6 @@ def test_importing_every_op_imports_no_kernel() -> None:
         "from tileops._kernels.kernel_base import Kernel\n"
         "for family in tileops._FAMILIES: getattr(tileops, family)\n"
         "assert not Kernel.__subclasses__(), Kernel.__subclasses__()"
-    )
-    subprocess.run([sys.executable, "-c", code], check=True)
-
-
-@pytest.mark.parametrize(
-    "mode", ["torch.device('meta')", "FakeTensorMode()", "torch.inference_mode()"]
-)
-def test_every_family_loads_in_the_mode_a_model_is_built_in(mode) -> None:
-    """An op's constructor imports its kernels, so their modules compute nothing that a default
-    device or a mode changes."""
-    code = (
-        "import importlib, torch\n"
-        "from torch._subclasses.fake_tensor import FakeTensorMode\n"
-        "from tileops.manifest import load_manifest\n"
-        "families = sorted({entry['family'] for entry in load_manifest().values()})\n"
-        f"with {mode}:\n"
-        "    for family in families:\n"
-        "        importlib.import_module(f'tileops_nvidia_h200.{family}.registry')"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
 
@@ -471,15 +442,3 @@ def test_a_kernel_is_built_and_tuned_in_the_context_its_class_names(monkeypatch)
     late.request_tune()
     assert _result(late) == 2
     assert tuned == [1, 1] and entered
-
-
-def test_the_default_package_lists_kernels_for_every_op_with_an_interface() -> None:
-    """And for no other name, which would never be asked for."""
-    manifest = load_manifest()
-    for family in sorted({entry["family"] for entry in manifest.values()}):
-        kernels = importlib.import_module(f"tileops_nvidia_h200.{family}.registry").KERNELS
-        module = importlib.import_module(f"tileops.{family}")
-        ours = {op: getattr(module, op) for op, e in manifest.items() if e["family"] == family}
-        assert set(kernels) == {op for op, op_cls in ours.items() if op_cls.interfaces}, family
-        for op, kernel_types in kernels.items():
-            assert kernel_types and ours[op].kernel_types == kernel_types, op

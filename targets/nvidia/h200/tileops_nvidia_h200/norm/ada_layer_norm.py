@@ -10,11 +10,11 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import STATIC_SHARED_BYTES
 from tileops.contracts.norm import (
     AdaLayerNormFwdInterface,
     AdaLayerNormZeroFwdInterface,
 )
+from tileops_nvidia_h200.constants import STATIC_SHARED_BYTES
 from tileops_nvidia_h200.norm._config import (
     make_centred_row_reduce,
     make_read_leads,

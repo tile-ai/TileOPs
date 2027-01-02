@@ -101,11 +101,8 @@ def test_a_launch_runs_the_one_generation_pinned_for_it():
 
 
 def test_a_failed_tuning_or_build_publishes_nothing(monkeypatch):
-    """A tuning, a build, a publication's compile, a build of the first launch under a tuned
-    config or a row-tiled sweep's rebuild that raises leaves the published generation
-    serving, and a later attempt that succeeds publishes."""
-    import tileops._kernels.autotune as autotune
-    from tileops_nvidia_h200.reduction._primitives import RowTiledAutotuneMixin
+    """A tuning, a build, a publication's compile, or a build of the first launch under a
+    tuned config that raises leaves the published generation serving, and a later attempt that succeeds publishes."""
 
     kernel, one = _Scaling(), torch.ones(1)
     kernel(one)
@@ -130,43 +127,6 @@ def test_a_failed_tuning_or_build_publishes_nothing(monkeypatch):
     del kernel.forward
     kernel.autotune()
     assert kernel.config == {"scale": 3} and kernel(one).tolist() == [3]
-
-    class Rows(RowTiledAutotuneMixin, Kernel):
-        devices = frozenset({"cpu"})
-        autotune_configs = [{"block_m": 1, "threads": 128, "tile_n": n} for n in (64, 32)]
-        default_config = property(lambda self: {**self.autotune_configs[0], "tile_n": 64})
-
-        def forward(self, x):
-            return x
-
-        def __init__(self) -> None:
-            super().__init__()
-            self._tile_n, self.built = 64, []
-            self.kernel = self._build_row_kernel(64)
-            self.init_config()
-
-        def _build_row_kernel(self, tile_n: int):
-            # The sweep builds each candidate once; the winner's rebuild raises.
-            if tile_n in self.built and tile_n != 64:
-                raise RuntimeError("the rebuild failed")
-            self.built.append(tile_n)
-            return object()
-
-        def _call_autotuned_kernel(self, tuned, kernel, config):
-            return tuned
-
-    # The sweep times tile 64, then tile 32 faster, and picks tile 32.
-    latencies = iter([2.0, 1.0])
-
-    def tuner(configs, **kwargs):
-        return lambda kernel: SimpleNamespace(latency=next(latencies), config=configs[0])
-
-    monkeypatch.setattr(autotune, "autotune", tuner)
-    rows = Rows()
-    published = rows._generation
-    with pytest.raises(RuntimeError, match="rebuild failed"):
-        rows.autotune()
-    assert rows._generation is published and rows._tile_n == 64
 
 
 class _Slow(_Scaling):

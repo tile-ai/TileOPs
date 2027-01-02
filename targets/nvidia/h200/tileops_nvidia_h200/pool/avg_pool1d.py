@@ -5,8 +5,8 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import MAX_GRID_YZ_BLOCKS, STATIC_SHARED_BYTES
 from tileops.contracts.pool import AvgPool1dFwdInterface, AvgPoolCall
+from tileops_nvidia_h200.constants import MAX_GRID_YZ_BLOCKS, STATIC_SHARED_BYTES
 from tileops_nvidia_h200.pool.common import (
     ACCUM_DTYPE,
     AvgPoolKernelBase,

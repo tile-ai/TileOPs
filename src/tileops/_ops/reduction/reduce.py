@@ -92,7 +92,7 @@ class _ReduceOpBase(Op):
         super().__init__(target=target)
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        """Reduce *input* over the configured axes.
+        """Reduce ``input`` over the configured axes.
 
         Args:
             input: Input tensor of any rank.

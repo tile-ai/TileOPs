@@ -14,17 +14,17 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
+from tileops._kernels.constants import QUANT_SCALE_BLOCK
+from tileops._kernels.kernel_base import Entry, Kernel
+from tileops.contracts.gemm import BMMW8A16Call, BMMW8A16FwdInterface
+from tileops_nvidia_h200.constants import (
     BLOCK_SHARED_BYTES_OPT_IN,
-    QUANT_SCALE_BLOCK,
     SETMAXNREG_GRANULARITY,
     SHARED_BUFFER_ALIGN_BYTES,
     SM90_REGISTERS,
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.gemm import BMMW8A16Call, BMMW8A16FwdInterface
 from tileops_nvidia_h200.gemm.common import declared_strides
 from tileops_nvidia_h200.gemm.heuristics import STATIC_SMEM_BYTES
 from tileops_nvidia_h200.tiling import align_up
