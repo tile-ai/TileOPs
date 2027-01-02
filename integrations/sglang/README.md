@@ -26,6 +26,10 @@ server stops at startup.
 
 To serve SGLang's own model instead, set `SGLANG_PLUGINS=none`.
 
+New request shapes compile kernels, which can take minutes. In a container, keep the
+[kernel cache](../../docs/stability.md#caching-and-logging) on a volume, so that a restart does not
+compile them again.
+
 ### Qwen3.8-27B
 
 ```bash
@@ -39,19 +43,7 @@ sglang serve \
   --max-running-requests 1
 ```
 
-| Flag                                                         | Why                                                  |
-| ------------------------------------------------------------ | ---------------------------------------------------- |
-| `--json-model-override-args '{"language_model_only": true}'` | Text only: SGLang builds no vision tower.            |
-| `--page-size 64`                                             | The model reads 64-token pages of SGLang's KV cache. |
-| `--disable-prefill-cuda-graph`                               | The model is checked under a decode CUDA graph only. |
-| `--disable-radix-cache`                                      | The model writes no prefix-cache state snapshots.    |
-| `--chunked-prefill-size 8192`                                | Prefills long prompts faster than in one call.       |
-| `--max-running-requests 1`                                   | The model runs one request at a time.                |
-
-The first request of a new prompt length compiles kernels, which takes one to two minutes. Prompts
-longer than a chunk share the full chunks' kernels, so only the length of their last chunk counts.
-In a container, keep the [kernel cache](../../docs/stability.md#caching-and-logging) on a volume, so a
-restart does not compile them again.
+The model runs text only, one request at a time.
 
 ### DeepSeek-V4-Flash
 
@@ -71,22 +63,9 @@ sglang serve \
   --watchdog-timeout 3600
 ```
 
-| Flag                                                     | Why                                                                                                 |
-| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `--json-model-override-args '{"num_hidden_layers": 10}'` | Runs the first layers only, which does not give useful text: the whole model does not fit one H200. |
-| `--disable-radix-cache`                                  | The model shares no prefixes between requests.                                                      |
-| `--disable-decode-cuda-graph`                            | The model captures its decode steps in CUDA graphs of its own.                                      |
-| `--disable-prefill-cuda-graph`                           | A prompt's chunks run without a graph.                                                              |
-| `--disable-flashinfer-autotune`                          | It tunes SGLang's kernels by a decode step of no request, which the model cannot run.               |
-| `--max-running-requests 32`                              | The requests the model's cache holds, allocated at startup; SGLang's default is 256.                |
-| `--context-length 8192`                                  | The tokens it holds of each, a multiple of 128; the default is the model's 1M.                      |
-| `--chunked-prefill-size 1024`                            | Long prompts share the kernels of a full chunk.                                                     |
-| `--max-total-tokens 262144`                              | Requests times context. SGLang admits requests by its own KV pool, allocated but not used.          |
-| `--swa-full-tokens-ratio 0.25`                           | Sizes the sliding-window part of that pool, which limits admission too.                             |
-| `--watchdog-timeout 3600`                                | SGLang stops a server whose step takes longer, and compiling can take minutes.                      |
-
-The first chunk of each new length and the first decode step of each new number of requests compile
-kernels, which takes minutes while every request waits. Keep the kernel cache, as above.
+The whole model does not fit one H200, so this runs its first 10 layers, whose text means nothing.
+The model's own cache holds the requests: its size is the running requests times the context length,
+which `--max-total-tokens` must match.
 
 ## Limits
 

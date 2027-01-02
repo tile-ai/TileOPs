@@ -31,7 +31,7 @@ TARGETS = {
         # The weights and the KV pool fit in the memory fraction below, and one prefill chunk's
         # activations in the rest.
         min_free_gib=75,
-        # integrations/sglang/README.md gives the reason of each flag without one here.
+        # The flags without a comment are those of integrations/sglang/README.md.
         # The LM head runs in float32 in both servers, as the plugin's does.
         server_args=(
             "--json-model-override-args",
