@@ -6,3 +6,4 @@ self-hosted-runner:
     - sglang
     - vllm
     - serving
+    - serving-vllm

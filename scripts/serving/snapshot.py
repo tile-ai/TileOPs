@@ -29,22 +29,25 @@ def _check(result: dict) -> None:
     full_report(result)
 
 
-def collect(results_dir: Path) -> dict:
+def collect(results_dir: Path, targets: list[str] | None = None) -> dict:
     """The ``result.json`` of every target below *results_dir*. A target without a readable one is
     under ``missing``."""
+    expected = list(TARGETS) if targets is None else targets
     results, unreadable = {}, []
     for path in sorted(results_dir.rglob("result.json")):
         try:
             result = json.loads(path.read_text())
             _check(result)
-            results[result["run"]["target"]] = result
+            name = result["run"]["target"]
+            if name in expected:
+                results[name] = result
         except Exception as e:  # Another target's results do not depend on this file.
             unreadable.append(f"{type(e).__name__}: {e}")
     reason = "; ".join(["no result", *unreadable])
     return {
         "schema_version": SCHEMA_VERSION,
         "results": [results[name] for name in sorted(results)],
-        "missing": [{"target": t, "reason": reason} for t in TARGETS if t not in results],
+        "missing": [{"target": t, "reason": reason} for t in expected if t not in results],
     }
 
 
@@ -69,8 +72,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Write the night's serving results as one file")
     parser.add_argument("--results-dir", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument(
+        "--target", action="append", choices=list(TARGETS), help="Expected target (default all)"
+    )
     args = parser.parse_args()
-    night = collect(args.results_dir)
+    night = collect(args.results_dir, args.target)
     for m in night["missing"]:
         print(f"::error::serving target {m['target']}: {m['reason']}")
     args.out.write_text(json.dumps(night, ensure_ascii=False) + "\n")

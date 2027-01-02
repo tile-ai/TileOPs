@@ -94,6 +94,31 @@ This path supports dense BF16 text inference on one CUDA GPU (TP1, PP1).
 Prefix caching, ReplaySSM, speculation, LoRA, quantization and prompt
 embeddings are unsupported.
 
+## Serving benchmark
+
+Use a full Git checkout in the vLLM development image with one idle H200
+and at least 96 GiB free. Mount the checkpoint at `/models/Qwen3.8-27B`.
+From the repository root, run
+
+```bash
+python -m pip install --no-deps --no-build-isolation -e . -e ./targets/nvidia/h200 ./integrations/vllm
+python scripts/serving_benchmark.py --target vllm-qwen3.8-27b \
+  --model-root /models --output-dir serving_out
+```
+
+The benchmark starts the TileOPs and native servers in sequence. Both use
+BF16 weights, FP32 logits, a 24 GiB cache budget, 8192-token prefill chunks
+and a single-request decode graph. Prefix caching is off. Each workload
+runs once cold and five more times. The native model scores the generated
+tokens, including cases with 831, 832 and 833 prompt tokens around the
+832-token KV page boundary.
+
+Check `serving_out/report.md` for correctness and eligible timings.
+`result.json` and both server logs contain the underlying measurements.
+In the manual Serving workflow, `include_vllm` adds a `serving-vllm` runner
+with the same environment and `TILEOPS_MODEL_ROOT` set to the checkpoint
+parent directory.
+
 ## Tests
 
 After installing the wheel and pytest, run

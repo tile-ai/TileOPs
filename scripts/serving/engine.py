@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -57,7 +59,9 @@ class Engine(Protocol):
 
     def version(self) -> str: ...
 
-    def command(self, model_path: Path, port: int, args: Sequence[str]) -> list[str]: ...
+    def command(
+        self, model_path: Path, port: int, args: Sequence[str], *, impl: str
+    ) -> list[str]: ...
 
     def environment(self, impl: str) -> dict[str, str]:
         """The variables that make the engine serve *impl*."""
@@ -91,3 +95,19 @@ class Engine(Protocol):
     def score(self, port: int, ids: list[int], output: list[int], timeout_s: float) -> TokenScores:
         """Score *output* as the continuation of *ids*, from its first token."""
         ...
+
+
+def tilelang_compiles(log: str) -> list[Compile]:
+    """Compilations reported by TileLang in either engine server."""
+    line = (
+        r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) "
+        r".*TileLang (begins|completes) to compile kernel `([^`]+)`"
+    )
+    found, begun = [], {}
+    for time_, event, kernel in re.findall(line, log):
+        at = datetime.fromisoformat(time_)
+        if event == "begins":
+            begun[kernel] = at
+        else:
+            found.append(Compile(kernel, (at - begun.pop(kernel, at)).total_seconds()))
+    return found

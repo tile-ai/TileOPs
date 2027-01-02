@@ -75,7 +75,7 @@ class Server:
     ) -> None:
         self._engine = engine
         self._log_path = log_path
-        self.command = engine.command(model_path, port, args)
+        self.command = engine.command(model_path, port, args, impl=impl)
         # Every compile cache starts empty.
         env = os.environ | engine.environment(impl)
         # A line must reach the log when it is printed: requests are matched to what they logged.
@@ -89,6 +89,7 @@ class Server:
             "FLASHINFER_WORKSPACE_BASE",
             "XDG_CACHE_HOME",
             "SGLANG_CACHE_DIR",
+            "VLLM_CACHE_ROOT",
         ):
             path = cache_dir / name.lower()
             path.mkdir(parents=True)
