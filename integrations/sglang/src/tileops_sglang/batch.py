@@ -11,20 +11,25 @@ from tileops.models._components.gated_delta_net import GatedDeltaNetState
 from tileops.models._components.hybrid_decoder import LINEAR_ATTENTION
 from tileops.models._components.step import Step
 
-__all__ = ["hybrid_step"]
+__all__ = ["check_batch", "hybrid_step"]
 
 
-def hybrid_step(
-    batch: ForwardBatch, layer_types: tuple[str, ...], cos_sin: torch.Tensor
-) -> tuple[Step, list[AttentionState | GatedDeltaNetState]]:
-    """The step of an extend or decode ``batch`` and each layer's state in SGLang's pools."""
+def check_batch(batch: ForwardBatch) -> None:
+    """Raise ``ValueError`` unless ``batch`` is an extend or decode batch of causal attention."""
     mode = batch.forward_mode
     # is_extend() also takes speculative verification and diffusion batches.
     if mode not in (ForwardMode.EXTEND, ForwardMode.DECODE):
         raise ValueError(f"tileops-sglang runs extend and decode batches, not {mode.name}")
     if batch.bidir_blocks is not None:
         raise ValueError("tileops-sglang computes causal attention only")
-    decode = mode == ForwardMode.DECODE
+
+
+def hybrid_step(
+    batch: ForwardBatch, layer_types: tuple[str, ...], cos_sin: torch.Tensor
+) -> tuple[Step, list[AttentionState | GatedDeltaNetState]]:
+    """The step of an extend or decode ``batch`` and each layer's state in SGLang's pools."""
+    check_batch(batch)
+    decode = batch.forward_mode == ForwardMode.DECODE
     tokens = batch.input_ids.shape[0]
     device = batch.input_ids.device
     # Text only: each rotary section takes the token position. A decode graph's

@@ -30,10 +30,13 @@ def register() -> None:
 def _refuse_request(manager, obj, *args, **kwargs) -> None:
     """Refuse requests the model would fail on inside the scheduler."""
     architectures = manager.model_config.hf_config.architectures or ()
-    if "Qwen3_5ForConditionalGeneration" not in architectures:
+    deepseek = "DeepseekV4ForCausalLM" in architectures
+    if not deepseek and "Qwen3_5ForConditionalGeneration" not in architectures:
         return
     if getattr(obj, "input_embeds", None) is not None:
         raise ValueError("tileops-sglang serves token ids, not input embeddings")
     bidir = getattr(obj, "bidir_prefix_len", None)
     if bidir is not None and bidir >= 0:
         raise ValueError("tileops-sglang computes causal attention only")
+    if deepseek and getattr(obj, "return_logprob", False) and obj.logprob_start_len >= 0:
+        raise ValueError("tileops-sglang computes no logprobs of DeepSeek-V4-Flash's prompt tokens")
