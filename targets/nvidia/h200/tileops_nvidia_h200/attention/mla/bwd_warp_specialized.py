@@ -21,7 +21,7 @@ from tileops._kernels.kernel_base import CompiledProgram
 from tileops.contracts.attention import MLABwdCall, MLADenseBwdInterface, MLAVarlenBwdInterface
 from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.attention.mla.bwd import _delta_kernel, _MLABwdBase, packed_dense_call
-from tileops_nvidia_h200.attention.ws_schedule import claim_work, release_work
+from tileops_nvidia_h200.attention.work_claiming import claim_work, release_work
 from tileops_nvidia_h200.tiling import one_wave_divisor
 
 __all__ = ["MLADenseBwdWSKernel", "MLAVarlenBwdWSKernel"]

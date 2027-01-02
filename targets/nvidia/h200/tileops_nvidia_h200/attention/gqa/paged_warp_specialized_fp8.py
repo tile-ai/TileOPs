@@ -17,13 +17,13 @@ from tileops_nvidia_h200.attention._common import (
 )
 from tileops_nvidia_h200.attention.gqa.fp8_widen import widen_fp8_tile
 from tileops_nvidia_h200.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
-from tileops_nvidia_h200.attention.gqa.paged_ws import GQAPagedFwdWSKernel
+from tileops_nvidia_h200.attention.gqa.paged_warp_specialized import GQAPagedFwdWSKernel
 from tileops_nvidia_h200.attention.online_softmax import (
     make_add_partial_sums,
     make_apply_softcap,
     make_ws_online_softmax,
 )
-from tileops_nvidia_h200.attention.ws_schedule import claim_work, release_work, stop_consumers
+from tileops_nvidia_h200.attention.work_claiming import claim_work, release_work, stop_consumers
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
 from tileops_nvidia_h200.stream_counter import stream_counter
 from tileops_nvidia_h200.tiling import align_up

@@ -12,7 +12,7 @@ from tileops.backend import OpNotAvailableError
 from tileops.validation.workloads.attention.dsa import DSADecodeWorkload
 from tileops.validation.workloads.device import run_device
 from tileops_nvidia_h200.attention.dsa.decode import DSADecodeBasicKernel, DSADecodeKernel
-from tileops_nvidia_h200.attention.dsa.decode_ws import DSADecodeWSKernel
+from tileops_nvidia_h200.attention.dsa.decode_warp_specialized import DSADecodeWSKernel
 
 
 @pytest.mark.sm89

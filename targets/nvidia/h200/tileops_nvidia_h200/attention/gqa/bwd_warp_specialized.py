@@ -11,7 +11,7 @@ from tileops.contracts.attention import AttentionCall, GQABwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.attention.gqa.bwd import _GQABwdBase
-from tileops_nvidia_h200.attention.ws_schedule import claim_work, release_work
+from tileops_nvidia_h200.attention.work_claiming import claim_work, release_work
 from tileops_nvidia_h200.tiling import one_wave_divisor
 
 __all__ = ["GQABwdWSKernel"]

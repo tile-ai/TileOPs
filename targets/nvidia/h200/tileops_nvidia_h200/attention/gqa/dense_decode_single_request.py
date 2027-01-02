@@ -9,11 +9,6 @@ from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
 from tileops_nvidia_h200.attention._common import check_head_groups, contiguous_args, rope_args
-from tileops_nvidia_h200.attention.gqa.decode import (
-    GQADecodeKernel,
-    dense_decode_program,
-    gqa_decode_kernel,
-)
 from tileops_nvidia_h200.attention.gqa.decode_common import (
     COMPILE_FLAGS,
     RING_DEPTH,
@@ -21,6 +16,11 @@ from tileops_nvidia_h200.attention.gqa.decode_common import (
     ctx_splits_for,
     make_gqa_decode_bs1_combine,
     make_gqa_decode_bs1_split,
+)
+from tileops_nvidia_h200.attention.gqa.dense_decode import (
+    GQADecodeKernel,
+    dense_decode_program,
+    gqa_decode_kernel,
 )
 
 __all__ = ["GQADecodeBs1Kernel"]

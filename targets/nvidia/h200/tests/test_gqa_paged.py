@@ -12,7 +12,7 @@ from tileops.attention import GQAPagedFwdOp
 from tileops.backend import OpNotAvailableError
 from tileops.validation.workloads.attention.gqa.paged import GQAPagedFwdWorkload
 from tileops_nvidia_h200.attention.gqa.paged import GQAPagedFwdKernel
-from tileops_nvidia_h200.attention.gqa.paged_ws import GQAPagedFwdWSKernel
+from tileops_nvidia_h200.attention.gqa.paged_warp_specialized import GQAPagedFwdWSKernel
 
 FP8 = torch.float8_e4m3fn
 
@@ -1460,7 +1460,7 @@ def test_gqa_paged_fp8_decode(
     """SM90 FP8 decode widens each stored tile and dequantizes by the scales, holding the rows
     on M at a full 64-row tile and the keys on M below it, its chunk count within *splits*; a
     NaN row past a cache, or a value a causal row must not see, must not reach the output."""
-    from tileops_nvidia_h200.attention.gqa.paged_fp8_decode import GQAPagedFP8DecodeKernel
+    from tileops_nvidia_h200.attention.gqa.paged_decode_fp8 import GQAPagedFP8DecodeKernel
 
     out_dtype = torch.bfloat16 if dtype == FP8 else None
     workload_semantics = {k: v for k, v in semantics.items() if k != "zero_key_scale"}
@@ -1500,7 +1500,7 @@ def test_gqa_paged_fp8_decode_refuses_a_tile_prefix_past_shared_memory(
     """The FP8 decode kernel holds a per-request tile prefix in shared memory beside its tiles.
     An 8-row tile at head dimension 128 takes 54 KB beside the prefix, so SM90's 227 KB block
     serves at most 44287 requests and leaves larger batches to another kernel."""
-    from tileops_nvidia_h200.attention.gqa.paged_fp8_decode import GQAPagedFP8DecodeKernel
+    from tileops_nvidia_h200.attention.gqa.paged_decode_fp8 import GQAPagedFP8DecodeKernel
     from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN
 
     meta = torch.device("meta")
@@ -1526,7 +1526,7 @@ def test_gqa_paged_fp8_decode_refuses_pages_under_128_bytes(page_size: int, serv
     """Each page's TMA copy lands at a multiple of its bytes in shared memory, which TMA needs
     128-byte aligned, so at head dimension 64 the FP8 decode kernel serves two-row pages and
     leaves one-row pages to another kernel."""
-    from tileops_nvidia_h200.attention.gqa.paged_fp8_decode import GQAPagedFP8DecodeKernel
+    from tileops_nvidia_h200.attention.gqa.paged_decode_fp8 import GQAPagedFP8DecodeKernel
     from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN
 
     meta = torch.device("meta")
@@ -1634,7 +1634,7 @@ def test_gqa_paged_fp8_warp_specialized(
     """SM90 FP8 prefill: the producer warpgroup converts stored tiles, zeroing value rows past
     a cache, while the consumers dequantize the scores and the output. A table of at least
     eight key tiles builds the split of a small request's tiles between the warpgroups."""
-    from tileops_nvidia_h200.attention.gqa.paged_fp8_ws import GQAPagedFP8WSKernel
+    from tileops_nvidia_h200.attention.gqa.paged_warp_specialized_fp8 import GQAPagedFP8WSKernel
 
     workload = paged_case(
         q_lens, cache_lens, page_size, dtype, cache_dtype=FP8, out_dtype=out_dtype, **semantics
@@ -1668,7 +1668,7 @@ def test_gqa_paged_fp8_split_runs(
     softcap applies inside each run before the combine. Under graph replay, the arrival
     counts return to zero after each call, so a second replay over new values combines again.
     """
-    from tileops_nvidia_h200.attention.gqa.paged_fp8_ws import GQAPagedFP8WSKernel
+    from tileops_nvidia_h200.attention.gqa.paged_warp_specialized_fp8 import GQAPagedFP8WSKernel
 
     if mode == "capped":
         monkeypatch.setattr(GQAPagedFP8WSKernel, "_SPLIT_WORKSPACE", 0)

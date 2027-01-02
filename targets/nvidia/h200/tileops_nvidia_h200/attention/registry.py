@@ -2,7 +2,7 @@
 
 from tileops_nvidia_h200.attention.block_index_prepare import BlockIndexPrepareKernel
 from tileops_nvidia_h200.attention.dsa.decode import DSADecodeBasicKernel, DSADecodeKernel
-from tileops_nvidia_h200.attention.dsa.decode_ws import DSADecodeWSKernel
+from tileops_nvidia_h200.attention.dsa.decode_warp_specialized import DSADecodeWSKernel
 from tileops_nvidia_h200.attention.dsa.paged import DSAPagedClusterKernel, DSAPagedWSKernel
 from tileops_nvidia_h200.attention.dsa.paged_mma import DSAPagedMMAKernel
 from tileops_nvidia_h200.attention.fp8_lightning_index_query import FP8LightningIndexQueryKernel
@@ -16,53 +16,56 @@ from tileops_nvidia_h200.attention.gqa.bwd import (
     GQABwdPreprocessKernel,
     GQABwdWGMMAPipelinedKernel,
 )
-from tileops_nvidia_h200.attention.gqa.bwd_ws import GQABwdWSKernel
-from tileops_nvidia_h200.attention.gqa.decode import (
+from tileops_nvidia_h200.attention.gqa.bwd_warp_specialized import GQABwdWSKernel
+from tileops_nvidia_h200.attention.gqa.dense_decode import (
     GQADecodeKernel,
     GQADecodeNarrowGroupKernel,
     GQADecodeSplitKernel,
 )
-from tileops_nvidia_h200.attention.gqa.decode_bs1 import GQADecodeBs1Kernel
-from tileops_nvidia_h200.attention.gqa.decode_fp8 import GQADenseFP8DecodeKernel
-from tileops_nvidia_h200.attention.gqa.decode_ws import GQADecodeWSKernel
-from tileops_nvidia_h200.attention.gqa.dense import GQADenseWSKernel
-from tileops_nvidia_h200.attention.gqa.dense_fp8 import GQADenseFP8Kernel
-from tileops_nvidia_h200.attention.gqa.dense_persistent import GQADensePersistentWSKernel
+from tileops_nvidia_h200.attention.gqa.dense_decode_fp8 import GQADenseFP8DecodeKernel
+from tileops_nvidia_h200.attention.gqa.dense_decode_single_request import GQADecodeBs1Kernel
+from tileops_nvidia_h200.attention.gqa.dense_decode_warp_specialized import GQADecodeWSKernel
 from tileops_nvidia_h200.attention.gqa.dense_prefill import GQADensePrefillFwdKernel
+from tileops_nvidia_h200.attention.gqa.dense_prefill_fp8 import GQADenseFP8Kernel
+from tileops_nvidia_h200.attention.gqa.dense_prefill_persistent import GQADensePersistentWSKernel
+from tileops_nvidia_h200.attention.gqa.dense_prefill_warp_specialized import GQADenseWSKernel
 from tileops_nvidia_h200.attention.gqa.dense_sliding_window import (
     GQADenseSlidingWindowBandKernel,
     GQADenseSlidingWindowKernel,
 )
 from tileops_nvidia_h200.attention.gqa.paged import GQAPagedFwdKernel
-from tileops_nvidia_h200.attention.gqa.paged_decode_bs1 import GQADecodePagedBs1Kernel
-from tileops_nvidia_h200.attention.gqa.paged_fp8_decode import GQAPagedFP8DecodeKernel
-from tileops_nvidia_h200.attention.gqa.paged_fp8_ws import GQAPagedFP8WSKernel
-from tileops_nvidia_h200.attention.gqa.paged_ws import GQAPagedFwdWSKernel
-from tileops_nvidia_h200.attention.gqa.prefill_varlen import GQAPrefillVarlenFwdKernel
-from tileops_nvidia_h200.attention.gqa.prefill_varlen_ws import (
-    GQAPrefillVarlenWSFwdKernel,
-    GQAVarlenPackedWSFwdKernel,
-)
-from tileops_nvidia_h200.attention.gqa.sliding_window_varlen import (
-    GQASlidingWindowVarlenFwdWGMMAPipelinedKernel,
-)
+from tileops_nvidia_h200.attention.gqa.paged_decode_fp8 import GQAPagedFP8DecodeKernel
+from tileops_nvidia_h200.attention.gqa.paged_decode_single_request import GQADecodePagedBs1Kernel
+from tileops_nvidia_h200.attention.gqa.paged_warp_specialized import GQAPagedFwdWSKernel
+from tileops_nvidia_h200.attention.gqa.paged_warp_specialized_fp8 import GQAPagedFP8WSKernel
+from tileops_nvidia_h200.attention.gqa.varlen import GQAPrefillVarlenFwdKernel
 from tileops_nvidia_h200.attention.gqa.varlen_fp8 import (
     GQAVarlenFP8FwdKernel,
     GQAVarlenFP8WSFwdKernel,
 )
+from tileops_nvidia_h200.attention.gqa.varlen_sliding_window import (
+    GQASlidingWindowVarlenFwdWGMMAPipelinedKernel,
+)
+from tileops_nvidia_h200.attention.gqa.varlen_warp_specialized import (
+    GQAPrefillVarlenWSFwdKernel,
+    GQAVarlenPackedWSFwdKernel,
+)
 from tileops_nvidia_h200.attention.merge_states import MergeAttentionStatesKernel
-from tileops_nvidia_h200.attention.mha.decode_paged import MHADecodePagedKernel
-from tileops_nvidia_h200.attention.mha.decode_paged_ws import MHADecodePagedWSKernel
+from tileops_nvidia_h200.attention.mha.paged_decode import MHADecodePagedKernel
+from tileops_nvidia_h200.attention.mha.paged_decode_warp_specialized import MHADecodePagedWSKernel
 from tileops_nvidia_h200.attention.mla.bwd import MLADenseBwdKernel, MLAVarlenBwdKernel
-from tileops_nvidia_h200.attention.mla.bwd_ws import MLADenseBwdWSKernel, MLAVarlenBwdWSKernel
+from tileops_nvidia_h200.attention.mla.bwd_warp_specialized import (
+    MLADenseBwdWSKernel,
+    MLAVarlenBwdWSKernel,
+)
 from tileops_nvidia_h200.attention.mla.decode import (
     MLADecodeMMAKernel,
     MLADecodeSeesawKernel,
     MLADecodeWSKernel,
 )
 from tileops_nvidia_h200.attention.mla.paged import MLAPagedFwdKernel, MLAPagedSeesawKernel
-from tileops_nvidia_h200.attention.mla.prefill_varlen import MLAVarlenPrefillFwdKernel
-from tileops_nvidia_h200.attention.mla.prefill_varlen_ws import MLAVarlenPrefillWSFwdKernel
+from tileops_nvidia_h200.attention.mla.varlen import MLAVarlenPrefillFwdKernel
+from tileops_nvidia_h200.attention.mla.varlen_warp_specialized import MLAVarlenPrefillWSFwdKernel
 from tileops_nvidia_h200.attention.mla_cache_write import MLAKVCacheWriteKernel
 from tileops_nvidia_h200.attention.nsa.compressed_varlen import (
     NSACompressedFwdVarlenKernel,

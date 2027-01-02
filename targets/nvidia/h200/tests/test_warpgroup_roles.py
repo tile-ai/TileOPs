@@ -2,7 +2,7 @@
 
 import pytest
 
-from tileops_nvidia_h200.attention.ws_roles import _ROLE_INDEX, _uniform_role_branches
+from tileops_nvidia_h200.attention.warpgroup_roles import _ROLE_INDEX, _uniform_role_branches
 from tileops_nvidia_h200.constants import WARPGROUP_THREADS
 
 pytestmark = pytest.mark.smoke

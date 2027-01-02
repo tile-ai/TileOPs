@@ -20,13 +20,13 @@ from tileops_nvidia_h200.attention._common import (
     contiguous_args,
     dense_decode_region,
 )
-from tileops_nvidia_h200.attention.gqa.decode import GQADecodeKernel, dense_decode_program
 from tileops_nvidia_h200.attention.gqa.decode_common import (
     COMPILE_FLAGS,
     allocate_partials,
     balanced_split,
     make_gqa_decode_bs1_combine,
 )
+from tileops_nvidia_h200.attention.gqa.dense_decode import GQADecodeKernel, dense_decode_program
 from tileops_nvidia_h200.attention.online_softmax import make_apply_softcap, make_dense_sink_scale
 
 __all__ = ["GQADecodeWSKernel"]

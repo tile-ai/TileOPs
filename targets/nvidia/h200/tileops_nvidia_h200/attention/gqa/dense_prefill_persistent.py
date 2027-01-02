@@ -15,7 +15,11 @@ from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
 from tileops.contracts.attention import AttentionCall
 from tileops_nvidia_h200._csrc import csrc_include
-from tileops_nvidia_h200.attention.gqa.dense import COMPILE_FLAGS, PASS_CONFIGS, GQADenseWSKernel
+from tileops_nvidia_h200.attention.gqa.dense_prefill_warp_specialized import (
+    COMPILE_FLAGS,
+    PASS_CONFIGS,
+    GQADenseWSKernel,
+)
 from tileops_nvidia_h200.attention.online_softmax import (
     make_add_partial_sums,
     make_apply_softcap,

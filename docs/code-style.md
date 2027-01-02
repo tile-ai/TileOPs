@@ -30,7 +30,7 @@ one holds.
 
 - Abbreviation spellings have one source of truth, `ABBREVIATIONS` in `src/tileops/_ops/_naming.py`; manifest entry names, classes and the torch operator names derived from them follow it.
 
-- Filenames are lowercase with underscores and spell an abbreviation out as a word (`rms_norm.py`, not `rmsnorm.py`).
+- Filenames are lowercase with underscores and spell an abbreviation out as a word (`rms_norm.py`, not `rmsnorm.py`; `paged_warp_specialized.py`, not `paged_ws.py`).
 
 - Docstrings: Google style. One-line summary, blank line, then optional `Args:` / `Returns:` / `Raises:` / `Example:`. Never mix Sphinx or NumPy headers in one file.
 

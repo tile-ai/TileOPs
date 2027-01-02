@@ -11,7 +11,7 @@ from tileops.contracts.attention import (
     FP8LightningIndexerCall,
     FP8LightningIndexerFwdInterface,
 )
-from tileops_nvidia_h200.attention.ws_roles import mark_role_branches
+from tileops_nvidia_h200.attention.warpgroup_roles import mark_role_branches
 from tileops_nvidia_h200.constants import SETMAXNREG_GRANULARITY, SM90_REGISTERS
 
 __all__ = [

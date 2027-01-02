@@ -19,7 +19,7 @@ from tileops_nvidia_h200.attention.online_softmax import (
 )
 from tileops_nvidia_h200.attention.varlen import VarlenKernel
 from tileops_nvidia_h200.attention.varlen_rope import make_varlen_query_rope
-from tileops_nvidia_h200.attention.ws_schedule import claim_work, release_work, stop_consumers
+from tileops_nvidia_h200.attention.work_claiming import claim_work, release_work, stop_consumers
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
 from tileops_nvidia_h200.stream_counter import stream_counter
 from tileops_nvidia_h200.tiling import align_up

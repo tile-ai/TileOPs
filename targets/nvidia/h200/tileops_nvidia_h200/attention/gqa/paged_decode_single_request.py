@@ -22,7 +22,7 @@ from tileops_nvidia_h200.attention.gqa.decode_common import (
     make_gqa_decode_bs1_split,
 )
 from tileops_nvidia_h200.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
-from tileops_nvidia_h200.attention.mha.decode_paged import gqa_decode_paged_block_ns
+from tileops_nvidia_h200.attention.mha.paged_decode import gqa_decode_paged_block_ns
 
 __all__ = ["GQADecodePagedBs1Kernel"]
 

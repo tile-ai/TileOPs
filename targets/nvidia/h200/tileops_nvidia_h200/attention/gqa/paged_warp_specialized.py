@@ -26,7 +26,7 @@ from tileops_nvidia_h200.attention.online_softmax import (
     make_sink_scale,
     make_ws_lazy_max,
 )
-from tileops_nvidia_h200.attention.ws_schedule import claim_work, release_work, stop_consumers
+from tileops_nvidia_h200.attention.work_claiming import claim_work, release_work, stop_consumers
 from tileops_nvidia_h200.constants import WGMMA_ROWS
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
 from tileops_nvidia_h200.stream_counter import stream_counter
