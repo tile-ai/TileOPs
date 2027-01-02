@@ -973,6 +973,24 @@ def test_batched_steps_replay_the_eager_step_bitwise(checkpoint, graph_calls):
     assert dropped() is None and len(graph._batch_graphs) == 1
 
 
+@pytest.mark.sm90
+def test_a_block_of_the_batched_indexer_scores_one_request(checkpoint, monkeypatch):
+    """Each block of queries the indexer's kernel scores in a step of three requests has the
+    window of one of them, so it walks no other's entries."""
+    model = DeepseekV4FlashForCausalLM.from_pretrained(
+        checkpoint[0], device=run_device(), max_seq_len=256, cuda_graph=False
+    )
+    cache, ids = RequestCache(model.config, 4, 256, model.device), _batch_ids()[:3, :9]
+    slots = [cache.allocate() for _ in range(4)][::-1][:3]
+    model.prefill_batch(list(ids[:, :8]), [0] * 3, slots, cache)
+    score = mock.Mock(wraps=model._ops.index_logits)
+    monkeypatch.setattr(model._ops, "index_logits", score)
+    model.decode_batch(ids[:, 8], [8] * 3, slots, cache)
+    (queries,) = {k._ROWS // k.heads for k in score._mock_wraps.iter_kernels()}
+    first, end = score.call_args.args[3:5]
+    assert (end - first).view(-1, queries).count_nonzero(dim=1).tolist() == [1, 1, 1]
+
+
 def test_batched_calls_refuse_what_a_cache_cannot_run():
     """No request, a slot given twice or holding no request, a position its request is not at or
     past the cache, lists of different lengths, and a cache longer than the model, with part of a

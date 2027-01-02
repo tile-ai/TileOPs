@@ -298,6 +298,7 @@ class BatchStep:
 
     decoding = True
     whole = False
+    _QUERIES = 4
 
     def __init__(
         self,
@@ -331,8 +332,10 @@ class BatchStep:
                 if state.index is not None:
                     first = slots * state.index.codes.shape[1]
                     self._code_rows[ratio] = (first + starts // ratio).long()
-                    windows = first.view(-1, 1), (first + closed).view(-1, 1)
-                    self._selectable[ratio] = *windows, base + win + 1 - first
+                    lo = first.view(-1, 1).repeat(1, self._QUERIES if batch > 1 else 1)
+                    hi = lo.clone()
+                    hi[:, 0] += closed
+                    self._selectable[ratio] = lo, hi, base + win + 1 - first
                 else:
                     entry = torch.arange(state.kv.shape[1] - win - 1, device=device)
                     seen = torch.where(entry < closed.view(-1, 1), entry + win + 1, -1)
@@ -374,7 +377,11 @@ class BatchStep:
         return entries, *self._entry_ropes[table, ratio], self._zero
 
     def selectable(self, ratio: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """As ``Step.selectable``, each query a batch row, ``[B, 1]``, with a shift of its own."""
+        """As ``Step.selectable``, each query a batch row with a shift of its own, ``[B, 1]`` or,
+        of more than one, ``[B, _QUERIES]``: the query's window, then empty ones. At the published
+        64 heads a block of the indexer's kernel scores ``_QUERIES`` queries. It walks every entry
+        from the first to the last that any of them may select, so in a block of two requests it
+        would walk every slot between theirs."""
         return self._selectable[ratio]
 
 
@@ -500,7 +507,8 @@ class Indexer:
         keys and padded with -1, for the queries ``q`` (``[S, n_heads * head_dim]``) that the
         attention's ``indexer_wq_b`` projects from its low-rank queries, under the head
         ``weights`` that ``pool`` returned for the call into ``state``. The slots of ``state``
-        are one key axis, of which each query scores the entries it may select."""
+        are one key axis, of which each query scores the entries it may select. Where ``step``
+        gives a query more than one window, the query repeats, and its first window counts."""
         seqlen = step.seqlen
         ops.side.join(2)
         if weights is None:
@@ -517,8 +525,11 @@ class Indexer:
             width = index_rows((step.start_pos + seqlen) // self.ratio)
             codes, scales = codes[:, :width], scales[:, :width]
         first, end, shift = step.selectable(self.ratio)
+        windows = first.numel() // seqlen
+        if windows > 1:
+            q, weights = (x.repeat_interleave(windows, 0) for x in (q, weights))
         logits = ops.index_logits(
-            q.view(1, seqlen, self.n_heads, self.head_dim),
+            q.view(1, -1, self.n_heads, self.head_dim),
             codes.view(1, -1, 1, self.head_dim),
             weights,
             first.view(-1),
@@ -526,7 +537,8 @@ class Indexer:
             scales.view(1, -1, 1),
         )
         logits = logits.view(*first.shape, -1, 1)
-        return ops.index_topk(logits, first, end, offset=shift).view(1, seqlen, -1)
+        selected = ops.index_topk(logits, first, end, offset=shift)
+        return selected.view(1, seqlen, windows, -1)[:, :, 0]
 
 
 class Attention:
