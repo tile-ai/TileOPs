@@ -112,7 +112,7 @@ A specialization holds the facts reusable decisions depend on. A plan holds no t
 
 **Every call tensor an implementation receives starts on a 16-byte boundary.** Why: TMA descriptors and 16-byte vector loads fault on a misaligned base.
 
-**The executor enforces [manifest.md § Effects](manifest.md#effects) on every call before any implementation runs.** Why: a kernel that tiles, gathers, scatters or reduces reads while it writes, so the overlaps an op tolerates are part of its contract, and a target honours the same ones.
+**Before any implementation runs, every call checks that a written tensor shares no byte with another call tensor outside its `overlaps`, and that no two of its elements share an address ([manifest.md § Effects](manifest.md#effects)).** Why: a kernel that tiles, gathers, scatters or reduces reads while it writes, so the overlaps an op tolerates are part of its contract, and a target honours the same ones.
 
 **Effects follow the registered schema on either route.**
 

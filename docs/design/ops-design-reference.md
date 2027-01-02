@@ -6,6 +6,7 @@ What a kernel guarantees, when a family base is extracted, and how ops and kerne
 
 A kernel holds to these rules:
 
+- A kernel publishes its configuration in generations, and one launch reads one generation. Why: a launch never mixes two configurations.
 - A config field left `None` is resolved per launch by the program builder; a stated value overrides it. Why: some best values depend on a launch fact, such as the row count.
 - A tuning publishes one configuration for the whole kernel.
 - CUDA autotuning and benchmarks rank by the same metric, median device-busy time, and flush L2 the same way before each timed call. Why: tuning selects what performs best under the reported metric and cache state.

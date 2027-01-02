@@ -28,7 +28,7 @@ A field enters the manifest only when all three hold:
 - **Key.** The op's Python class name, named as [ops-design-reference.md § Naming Conventions](ops-design-reference.md#naming-conventions) states. The validator requires `cls.__name__ == key`.
 - **`family`.** The op's public module and a segment of its operator namespace: the op is importable as `tileops.<family>.<Op>`, and the family's `__all__` agrees with the manifest.
 - **`status`.** Required. `implemented`: an implementation conforms to the manifest. `spec-only`: no conforming implementation exists yet; code may be absent or partial.
-- `status` decides which code-dependent checks run. The methods a class gets are generated from its signature alone.
+- `status` decides which code-dependent checks run. A class gets the methods its whole entry generates, whatever its `status`.
 - **`ref_api`.** Optional qualified name of the API the op follows semantically; benchmark baseline selection remains independent.
 
 ## Signature
@@ -284,7 +284,7 @@ A call has two phases.
 
 [`scripts/validate_manifest.py`](../../scripts/validate_manifest.py) checks every entry on every combination of its discriminant values: type-family `match`, the `member` of each argument with several members, `nullable`, `mutated`, output-buffer presence, and the quantities relevance reads.
 
-The validator checks the rules of this document on every accepted discriminant branch and instantiates every workload row. It also checks that an implemented class has a compile boundary exactly when its entry has no `composition` ([ops-design.md § Compile Dispatch Boundary](ops-design.md#compile-dispatch-boundary)).
+The validator checks the decidable rules of this document on every accepted discriminant branch and instantiates every workload row. Two rules are the author's: the shape coverage of [§ Workloads](#workloads) and the satisfiability of a refinement. It also checks that an implemented class has a compile boundary exactly when its entry has no `composition` ([ops-design.md § Compile Dispatch Boundary](ops-design.md#compile-dispatch-boundary)).
 
 - All checks are decidable; every evaluation either succeeds or names the failing declaration.
 - Diagnostics are a contract: the CLI, the diagnostic text and order, and the error/advisory classification change only through a deliberate, recorded change. The output is deterministic, independent of hash order.
@@ -411,7 +411,7 @@ The validator checks the rules of this document on every accepted discriminant b
 | 4   | `forall` index other than `DType` | exactly the branch's relevant indices no generator solves                                                                                                                                          |
 | 5   | `dtype_cases`                     | non-empty list of assignments, each a mapping `{<DType index>: <dtype>}` over the relevant `forall` `DType` indices; only when there are such indices; a dtype parameter is written as a parameter |
 | 6   | `nightly`                         | `skip`: the nightly benchmark sweep leaves the row out; `every-dtype`: the sweep runs every dtype, where it otherwise runs only the bfloat16 call of a float16/bfloat16 pair                       |
-| 7   | `label`                           | the row's name                                                                                                                                                                                     |
+| 7   | `label`                           | the row's name: non-empty, characters `[A-Za-z0-9._-]`, at most 24                                                                                                                                 |
 
 **<a id="t-predicates"></a>Table 18** Predicate classes
 

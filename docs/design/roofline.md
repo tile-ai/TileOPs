@@ -104,7 +104,7 @@ The validator checks structure only; names and forms belong to the analysis (§4
 
 ### 4.3 Roofline Tool
 
-- **Anomaly.** Efficiency above the calibrated ceiling beyond the tool's noise margin means the formula or the calibration is wrong. The tool reports the row and excludes it from green verdicts.
+- **Anomaly.** Efficiency above the calibrated ceiling beyond the tool's noise margin means the formula or the calibration is wrong. The tool reports the row as a warning.
 - **Physics check.** A row whose implied rate (`bytes / time` or `flops / time`) exceeds the *theoretical* ceiling of its roof is physically impossible. It is reported as a formula error and fails the run's health; this is the standing guard on overestimated formulas. Exact values are checked by the structural oracle (§4.6), reads against hardware counters by the bytes audit (§4.5).
 
 ### 4.4 Op Codegen
