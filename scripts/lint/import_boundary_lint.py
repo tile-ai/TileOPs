@@ -190,9 +190,6 @@ def source_findings(source: str, rel: str, root: Path = REPO_ROOT) -> list[tuple
     return out
 
 
-_VALIDATION = "src/tileops/validation/"
-
-
 def _layer_message(rel: str, module: str, symbol: str | None, type_only: bool) -> str | None:
     full = f"{module}.{symbol}" if symbol and symbol != "*" else module
     for trees, banned, why in _LAYER_RULES:
@@ -205,7 +202,7 @@ def _layer_message(rel: str, module: str, symbol: str | None, type_only: bool) -
                 return f"imports {prefix} — {why}"
     if (
         rel.startswith("src/tileops/")
-        and not rel.startswith(_VALIDATION)
+        and not rel.startswith("src/tileops/validation/")
         and _within(full, "tileops.validation")
     ):
         return "imports tileops.validation — running an op needs nothing of the validation code"

@@ -57,7 +57,7 @@ The command runs the workloads of every op the package registers, checks each re
 Each case is listed with the result, whether its outputs were checked, the packages that ran it and its device time. A case passes only if:
 
 - the outputs match the reference within the tolerance, and at least one output was checked;
-- every kernel that ran belongs to the package.
+- every kernel that ran belongs to the package, including one that prepares an input, such as `GEMMW4A8FwdOp.repack`.
 
 The command exits with an error when a case does not pass, and when no case was selected.
 

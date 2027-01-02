@@ -137,23 +137,33 @@ def _rms_norm(refuses: str | None = None) -> type[Kernel]:
     return Norm
 
 
-@pytest.mark.usefixtures("isolated_registry", "on_the_cpu")
-@pytest.mark.parametrize("fault", [None, "default-package", "nothing-checked"])
-def test_a_right_result_is_not_enough(monkeypatch, fault) -> None:
-    """The default package serving the call, or a reference that gave no result, validates nothing."""
-    add_kernel(monkeypatch, RMSNormFwdOp, "norm", _rms_norm())
-    package = _rms_norm("serves nothing" if fault == "default-package" else None)
-    register_kernels(op="RMSNormFwdOp", package="acme", load=lambda: {"norm": package})
-    monkeypatch.setattr(api, "verify_only", True)
-    monkeypatch.setattr("tileops.backend._registry.default_target", "acme")
-    if fault == "nothing-checked":
-        monkeypatch.setattr(
-            api, "verify", lambda *a, **k: {"tileops": CheckResult(0, None, None, "out of memory")}
-        )
-    (case, *_) = (c for c in api.cases(RMSNormFwdOp) if c.id.startswith("qk-norm-head"))
-    request = SimpleNamespace(config=SimpleNamespace(getoption=lambda name: "acme"))
-    if fault is None:
+@pytest.fixture
+def run_case(monkeypatch, isolated_registry, on_the_cpu):
+    """Run one RMSNorm case on the package's kernel, a right default kernel standing behind it."""
+
+    def run(kernel: type[Kernel]) -> None:
+        add_kernel(monkeypatch, RMSNormFwdOp, "norm", _rms_norm())
+        register_kernels(op="RMSNormFwdOp", package="acme", load=lambda: {"norm": kernel})
+        monkeypatch.setattr(api, "verify_only", True)
+        monkeypatch.setattr("tileops.backend._registry.default_target", "acme")
+        (case, *_) = (c for c in api.cases(RMSNormFwdOp) if c.id.startswith("qk-norm-head"))
+        request = SimpleNamespace(config=SimpleNamespace(getoption=lambda name: "acme"))
         suite.test_workload(case, request, lambda *a: None)
-        return
-    with pytest.raises(pytest.fail.Exception, match="not validated"):
-        suite.test_workload(case, request, lambda *a: None)
+
+    return run
+
+
+def test_a_right_result_of_the_package_s_kernel_is_validated(run_case) -> None:
+    run_case(_rms_norm())
+
+
+def test_a_right_result_of_the_default_package_is_not_validated(run_case) -> None:
+    with pytest.raises(pytest.fail.Exception, match="not validated: the kernels of nvidia-h200"):
+        run_case(_rms_norm("serves nothing"))
+
+
+def test_a_result_no_reference_checked_is_not_validated(run_case, monkeypatch) -> None:
+    unchecked = CheckResult(0, None, None, "reference ran out of memory")
+    monkeypatch.setattr(api, "verify", lambda *a, **k: {api.TILEOPS: unchecked})
+    with pytest.raises(pytest.fail.Exception, match="not validated: reference ran out of memory"):
+        run_case(_rms_norm())
