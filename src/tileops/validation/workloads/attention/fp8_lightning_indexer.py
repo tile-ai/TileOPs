@@ -110,6 +110,14 @@ class FP8LightningIndexerWorkload(WorkloadBase):
         scales = torch.full((self.batch, self.seq_len_kv, self.kv_group), 1e30, device=device)
         return q, k, weights, ks, ke, scales
 
+    def gen_signed_scale_inputs(self) -> tuple:
+        """Random queries, keys and weights, and key scales of random signs, over whole windows."""
+        q, k, weights, ks, ke, scales = self.gen_weight_boundary_inputs()
+        q = torch.randn(q.shape, device=q.device).to(q.dtype)
+        k = torch.randn(k.shape, device=k.device).to(k.dtype)
+        scales = torch.randn(scales.shape, device=scales.device) / 448.0
+        return q, k, torch.randn(weights.shape, device=weights.device), ks, ke, scales
+
     def ref_program(
         self,
         q: torch.Tensor,

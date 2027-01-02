@@ -170,12 +170,7 @@ def test_indexer_signed_external_key_scales(queries, keys, heads, index_dim, gro
     """Random keys whose scales take random signs: each key row's scores take its own sign, in
     both row halves of a thread's accumulators."""
     workload = FP8LightningIndexerWorkload(1, queries, heads, index_dim, keys, groups)
-    q, k, weights, starts, ends, scales = workload.gen_weight_boundary_inputs()
-    q = torch.randn(q.shape, device=q.device).to(q.dtype)
-    k = torch.randn(k.shape, device=k.device).to(k.dtype)
-    weights = torch.randn(weights.shape, device=weights.device)
-    scales = torch.randn(scales.shape, device=scales.device) / 448.0
-    check(workload, FP8LightningIndexerFwdOp(), q, k, weights, starts, ends, scales)
+    check(workload, FP8LightningIndexerFwdOp(), *workload.gen_signed_scale_inputs())
 
 
 @pytest.mark.sm90
