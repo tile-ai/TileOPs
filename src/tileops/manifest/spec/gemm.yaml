@@ -187,6 +187,7 @@ GEMMFP8FwdOp:
   - {M: 4096, N: 512, K: 4096, SA: [4096, 32], SB: [4, 32], dtype_cases: [{T: float8_e4m3fn}], label: dsv4-flash-kv-4k}
   - {M: 512, N: 1024, K: 4096, SA: [512, 32], SB: [8, 32], dtype_cases: [{T: float8_e4m3fn}], label: dsv4-flash-q-a-512}
   - {M: 512, N: 512, K: 4096, SA: [512, 32], SB: [4, 32], dtype_cases: [{T: float8_e4m3fn}], label: dsv4-flash-kv-512}
+  - {M: 257, N: 40960, K: 1024, SA: [257, 8], SB: [320, 8], dtype_cases: [{T: float8_e4m3fn}], label: dsv4-flash-q-b-index-257}
 
   roofline:
     # The contraction; two scale multiplies per result, once per tensor or once per

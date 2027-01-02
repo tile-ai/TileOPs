@@ -1242,7 +1242,7 @@ def _gemm_fp8_block128_wave_kernel(
                                 former[0] = T.min(
                                     T.int32(block_n), scale_block_n - n_start % scale_block_n
                                 )
-                            if m is None:
+                            if run_time_grid:
                                 counters[0] = w * k_blocks
                                 counters[1] = w * num_scale_groups
                             T.clear(final0)
