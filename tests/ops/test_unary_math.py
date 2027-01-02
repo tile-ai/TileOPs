@@ -216,19 +216,22 @@ def test_unary_math_edge(op_cls, values: list[float]) -> None:
 
 @pytest.mark.smoke
 @pytest.mark.parametrize(
-    "op_cls, dtype, x",
+    "op_cls, reference, dtype, x",
     [
-        (Log1pFwdOp, torch.float16, 2.0**-24),
-        (Log1pFwdOp, torch.bfloat16, 2.0**-30),
-        (Expm1FwdOp, torch.float32, 2.0**-25),
-        (Expm1FwdOp, torch.float32, 3 * 2.0**-149),
-        (Expm1FwdOp, torch.bfloat16, 2.0**-30),
+        (Log1pFwdOp, torch.log1p, torch.float16, 2.0**-24),
+        (Log1pFwdOp, torch.log1p, torch.bfloat16, 2.0**-30),
+        (Expm1FwdOp, torch.expm1, torch.float32, 1e-5),
+        (Expm1FwdOp, torch.expm1, torch.float32, 3 * 2.0**-149),
+        (Expm1FwdOp, torch.expm1, torch.bfloat16, 2.0**-30),
     ],
 )
-def test_unary_math_keeps_an_input_far_below_one(op_cls, dtype: torch.dtype, x: float) -> None:
-    """log(1 + x) and exp(x) - 1 are x itself here; a float32 1 + x rounds to one."""
+def test_unary_math_keeps_an_input_far_below_one(
+    op_cls, reference, dtype: torch.dtype, x: float
+) -> None:
+    """A float32 1 + x or exp(x) rounds away all or most of x here."""
     values = torch.tensor([x, -x], device=run_device(), dtype=dtype)
-    assert torch.equal(op_cls()(values), values)
+    expected = reference(values.double()).to(dtype)
+    torch.testing.assert_close(op_cls()(values), expected, atol=0, rtol=1e-6)
 
 
 @pytest.mark.smoke

@@ -1667,7 +1667,7 @@ _MAX_POOL_SPECIAL_VALUE_CASES = [
 @pytest.mark.parametrize(
     "size, stride",
     [
-        pytest.param((9, 8), (1, 8), marks=pytest.mark.smoke),
+        pytest.param((9, 9), (1, 9), marks=pytest.mark.smoke),
         pytest.param((2**16 + 1, 2**15), (1, 2**15), marks=pytest.mark.full),
         pytest.param((2**31 + 1,), (2**30,), marks=pytest.mark.full),
         pytest.param((2049, 1024, 1024), (1, 1024, 1024), marks=pytest.mark.full),
