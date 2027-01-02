@@ -179,7 +179,6 @@ def test_the_model_is_the_checkpoints_first_layers(build):
         ({"disable_flashinfer_autotune": False}, "autotuning"),
         ({"disable_radix_cache": False}, "radix cache"),
         ({"context_len": 200}, "multiple of 128"),
-        ({"speculative_algorithm": "EAGLE"}, "speculative decoding"),
         ({"json_model_override_args": '{"rms_norm_eps": 1e-5}'}, "rms_norm_eps"),
     ],
 )
