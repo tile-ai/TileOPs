@@ -23,9 +23,10 @@ class DSADenseFwdOp(Op):
     ``exp(attn_sink[h])`` to head ``h``'s softmax denominator.
 
     On SM90 the in-tree kernels serve a value dimension of 512 with a tail of 0 or 64 and a
-    multiple of 64 heads per kv head, with or without the causal mask and ``attn_sink``.
-    Otherwise they serve causal calls without ``attn_sink``, with a power-of-two value
-    dimension and a zero or power-of-two tail dimension, subject to shared-memory limits.
+    multiple of 64 heads per kv head, with or without the causal mask and ``attn_sink``, in
+    calls of fewer than 2^30 ``indices``. Otherwise they serve causal calls without
+    ``attn_sink``, with a power-of-two value dimension and a zero or power-of-two tail dimension,
+    subject to shared-memory limits.
     """
 
     contraction_dtype_from = "q"

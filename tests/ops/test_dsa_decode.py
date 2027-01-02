@@ -330,24 +330,32 @@ def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> N
     ],
 )
 def test_dsa_decode_graph_replay(seq_len_kv, topk) -> None:
-    """DeepSeek-V4-Flash's decode attention of a token over a layer's window and compressed
-    keys, index-only with a sink, at max_seq_len 4096. The sink is no input of the
-    workload, so the test captures through CapturedGraph; the replayed sinks sit near
-    log(topk), as heavy as the keys, so a sink read stale changes the output."""
-    workload = DSADecodeWorkload(
-        1, 64, 1, seq_len_kv, 512, 0, topk, 1, 1, 0, is_causal=False, dtype=torch.bfloat16
-    )
+    """DeepSeek-V4-Flash's decode attention of one request's token and of three requests' over
+    a layer's window and compressed keys, index-only with a sink, at max_seq_len 4096: two
+    graphs, each replayed after both were captured, with its own number of rows. The sink is no
+    input of the workload, so the test captures through CapturedGraph; the replayed sinks sit
+    near log(topk), as heavy as the keys, so a sink read stale changes the output."""
     op = DSADenseFwdOp(0, 1, 0, is_causal=False)
-    graph = CapturedGraph(
-        (op, (*workload.gen_inputs(), torch.randn(workload.heads, device=run_device())))
-    )
-    q, kv, _ = workload.gen_inputs()
-    indices = _padded_topk_indices(1, 1, 1, topk, seq_len_kv, -1, torch.Generator().manual_seed(0))
-    sinks = torch.randn(workload.heads, device=run_device()) + torch.tensor(topk).log()
-    inputs = (q, kv, indices, sinks)
-    graph.renew(inputs)
-    graph.replay()
-    check(workload, op, *inputs, runs=lambda *args, **kwargs: graph.outputs[0])
+    workloads = [
+        DSADecodeWorkload(
+            1, 64, m, m * seq_len_kv, 512, 0, topk, 1, 1, 0, is_causal=False, dtype=torch.bfloat16
+        )
+        for m in (1, 3)
+    ]
+    graphs = [
+        CapturedGraph((op, (*w.gen_inputs(), torch.randn(w.heads, device=run_device()))))
+        for w in workloads
+    ]
+    generator = torch.Generator().manual_seed(0)
+    for workload, graph in zip(workloads, graphs, strict=True):
+        m, kv_rows = workload.seq_len, workload.seq_len_kv
+        q, kv, _ = workload.gen_inputs()
+        indices = _padded_topk_indices(1, m, 1, topk, kv_rows, -1, generator)
+        sinks = torch.randn(workload.heads, device=run_device()) + torch.tensor(topk).log()
+        inputs = (q, kv, indices, sinks)
+        graph.renew(inputs)
+        graph.replay()
+        check(workload, op, *inputs, runs=lambda *args, graph=graph, **kwargs: graph.outputs[0])
 
 
 @pytest.mark.sm90
@@ -371,7 +379,8 @@ def test_dsa_decode_graph_replay(seq_len_kv, topk) -> None:
 )
 def test_dsa_decode_skips_dead_tails(batch, seq_len, seq_len_kv, heads, topk, is_causal) -> None:
     """Rows end in dead slots of every length, a row with none live included: the blocks
-    past a row's last live slot weigh nothing, however the rows are spread over the SMs."""
+    past a row's last live slot weigh nothing, however the rows are spread over the SMs. With
+    no keys at all every slot is dead and the output is zero."""
     # Every causal row sees fewer than topk keys.
     q_start = topk // 2 if is_causal else 0
     workload = DSADecodeWorkload(
@@ -397,8 +406,12 @@ def test_dsa_decode_skips_dead_tails(batch, seq_len, seq_len_kv, heads, topk, is
         live = 0 if r == 0 else int(live)
         indices[r, :live] = torch.randperm(seq_len_kv, generator=generator)[:live]
     inputs = [q, kv, indices.view(batch, seq_len, 1, topk).to(q.device)]
+    sink = None
     if not is_causal:
-        sink = torch.randn(heads, generator=generator)
+        sink = torch.randn(heads, generator=generator).to(q.device)
         sink[0], sink[1] = float("inf"), float("-inf")
-        inputs.append(sink.to(q.device))
-    check(workload, DSADenseFwdOp(0, 1, q_start, is_causal=is_causal), *inputs)
+        inputs.append(sink)
+    op = DSADenseFwdOp(0, 1, q_start, is_causal=is_causal)
+    check(workload, op, *inputs)
+    none = torch.full_like(inputs[2], -1)
+    assert op(q, kv[:, :0], none, attn_sink=sink).eq(0).all()

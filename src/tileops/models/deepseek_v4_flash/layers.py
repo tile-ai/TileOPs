@@ -32,14 +32,22 @@ __all__ = [
 ]
 
 
+def _key_slots(keys: int) -> int:
+    """``keys`` rounded up to whole 64-slot blocks, the unit ``DSADenseFwdOp``'s kernel reads, so
+    prompts of the same block count share a program. The dead slots go after the keys, so the
+    keys fill the same blocks as without them."""
+    return -(-keys // 64) * 64
+
+
 @dataclasses.dataclass(frozen=True)
 class Step:
     """The index metadata of one forward call on one device, shared by its layers.
 
     ``window`` holds each query's sliding-window keys, int32, -1 where none: token positions in a
-    prefill, ``[S, min(S, window_size)]``, cache rows in a decode step of one or two tokens,
-    ``[S, window_size]``. ``offset`` is where the compressed entries start among a layer's keys:
-    after the prompt in a prefill, after the ring and its spare row in a decode step.
+    prefill, ``[S, min(_key_slots(S), window_size)]``, cache rows in a decode step of one or two
+    tokens, ``[S, window_size]``. ``offset`` is where the compressed entries start among a
+    layer's keys: after the prompt in a prefill, after the ring and its spare row in a decode
+    step.
     ``cu_seqlens`` and ``slots`` are the int32 ``[0, S]`` and ``[0]`` the pooling ops read, the
     layers' states holding one slot;
     ``starts``, int32 ``[start_pos]``, is the position the pooling ops, the RoPE offsets,
@@ -83,7 +91,9 @@ class Step:
         starts = torch.tensor([start_pos], dtype=torch.int32, device=device)
         if start_pos == 0:
             pos = torch.arange(seqlen, device=device).unsqueeze(1)
-            idx = (pos - win + 1).clamp(min=0) + torch.arange(min(seqlen, win), device=device)
+            idx = (pos - win + 1).clamp(min=0) + torch.arange(
+                min(_key_slots(seqlen), win), device=device
+            )
             window = torch.where(idx > pos, -1, idx)
         else:
             window = _ring_window(starts, seqlen, win)
@@ -642,11 +652,13 @@ class Attention:
 
         if self.indexer is not None:
             selected = self.indexer(ops, rope, index_q, weights, step, state.index)
-            idx = torch.cat([step.key_indices(self.ratio, 0), selected.unsqueeze(2)], dim=-1)
+            used = win if step.decoding else min(step.start_pos + seqlen, win)
+            window, dead = step.key_indices(self.ratio, 0).tensor_split((used,), dim=-1)
+            idx = torch.cat([window, selected.unsqueeze(2), dead], dim=-1)
         else:
             width = state.kv.shape[1] - win - 1
             if step.whole:
-                width = seqlen // self.ratio if self.ratio else 0
+                width = _key_slots(seqlen // self.ratio) if self.ratio else 0
             idx = step.key_indices(self.ratio, width)
 
         side.join(0)
