@@ -21,6 +21,9 @@ from tileops_nvidia_h200.attention.ws_roles import mark_role_branches
 __all__ = ["DSADecodeWSKernel"]
 
 MAX_INDICES = 1 << 30
+"""The indices of a call stay below this: ``DSADecodeWSKernel.refusal`` refuses more and the
+builder's ``T.assume`` bounds rest on it. It is half of int32's range because those bounds also
+admit the items one pass of the CTAs past the call's last, whose indices must fit int32 too."""
 
 
 @target_cache(maxsize=32)

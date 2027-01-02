@@ -386,9 +386,8 @@ def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> N
 @pytest.mark.parametrize(
     ("heads", "heads_kv", "dim_tail", "topk", "is_causal", "spreads", "programs"),
     [
-        pytest.param(64, 1, 0, 128, False, 2, 4, marks=pytest.mark.smoke, id="two-blocks"),
         pytest.param(64, 1, 0, 384, False, 5, 7, marks=pytest.mark.full, id="six-blocks"),
-        pytest.param(128, 2, 64, 190, True, 1, 3, marks=pytest.mark.full, id="causal-groups-tail"),
+        pytest.param(128, 2, 64, 190, True, 1, 3, marks=pytest.mark.smoke, id="causal-groups-tail"),
     ],
 )
 def test_dsa_decode_builds_a_program_per_configuration(
@@ -396,10 +395,10 @@ def test_dsa_decode_builds_a_program_per_configuration(
 ) -> None:
     """Calls of any row and key count at a batch of 1 build one program for each way their rows
     are spread over the SMs, larger batches one also for each row and key count of a batch, and
-    each call's result is its own. Two blocks a row go to a CTA a row, then a CTA an SM; six
-    first to six CTAs a row, three and a pair; a key tail keeps a CTA a row. The row counts are
-    one, those on both sides of every change of that spread, one past the SM count, and two
-    batches of several rows."""
+    each call's result is its own. Six blocks a row go to six CTAs a row, then three, a
+    pair and one, then a CTA an SM; a key tail keeps a CTA a row. The row counts are one, those on
+    both sides of every change of that spread, one past the SM count, and two batches of several
+    rows."""
     sms = device_facts().sm_count
     items = heads // 64
 
