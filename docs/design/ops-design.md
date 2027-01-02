@@ -10,7 +10,7 @@ An operator has an **Op** and the **Kernels** it calls. The Op is host-side: it 
 
 An op knows its `signature.params` at construction. Every index the call's tensors carry is solved per call.
 
-**A shape the tensors carry arrives with the call.** Only `signature.params` belongs in `__init__`, plus the code-owned execution-policy parameters of [manifest.md table 7](manifest.md#t-policy). What the kernel is compiled for goes in the call spec, so a second shape builds a second kernel. Why: a dimension taken twice lets an instance disagree with the tensors it is handed.
+**A shape the tensors carry arrives with the call.** Only `signature.params` belongs in `__init__`, plus the code-owned execution-policy parameters of [manifest.md table 6](manifest.md#t-policy). What the kernel is compiled for goes in the call spec, so a second shape builds a second kernel. Why: a dimension taken twice lets an instance disagree with the tensors it is handed.
 
 **A dtype the inputs determine arrives with the call.** An op reads it from the input tensors in `forward()`. Why: the caller states the dtype once, and an op cannot be constructed in a state that disagrees with its tensors.
 

@@ -369,7 +369,7 @@ def _parity_errors(op_name: str, entry: dict) -> list[str]:
         suffix = ", ".join(f"{n}={d}" for n, d in _POLICY_PARAMETERS.items())
         errors.append(f"{where}: __init__ must end its policy parameters with *, {suffix}")
     # Launch-policy parameters an op takes when its class lists them in `launch_parameters`,
-    # with their defaults (docs/design/manifest.md table 7).
+    # with their defaults (docs/design/manifest.md table 6).
     launch_defaults = {"pdl": False}
     launch = tuple(getattr(cls, "launch_parameters", ()))
     for n in launch:

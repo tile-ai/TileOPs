@@ -3,24 +3,24 @@
 The rule for each slot of an op file that inherits `Op` directly. The decisions behind the rules are
 in [ops-design.md](./ops-design.md) and [ops-design-reference.md](./ops-design-reference.md).
 
-### Slot S1: <a id="slot-s1"></a> Module docstring
+## Module docstring
 
 - **Rule.** The file opens with a docstring: a one-line module summary, then an optional
   `Provides:` block listing `<ClassName>: <one-line semantics>` per concrete op. The semantics
   follow the manifest `ref_api` and `signature`.
 - The docstring names no tile size or kernel internal.
 
-### Slot S5: <a id="slot-s5"></a> `__all__`
+## `__all__`
 
 - **Rule.** `__all__` lists the module's public op classes and no kernel class.
 
-### Slot S6: <a id="slot-s6"></a> Class name
+## Class name
 
 - **Rule.** The class name follows
   [Naming Conventions](./ops-design-reference.md#naming-conventions), and the manifest entry key
   is the class name ([manifest.md § Top-Level Fields](./manifest.md#top-level-fields)).
 
-### Slot S7: <a id="slot-s7"></a> Class docstring
+## Class docstring
 
 - **Rule.** A one-sentence summary, then what a caller acts on: the semantics and any deviation
   from the reference. An `Example:` block is optional.
@@ -30,21 +30,21 @@ in [ops-design.md](./ops-design.md) and [ops-design-reference.md](./ops-design-r
 - An op with a `validate_inputs` parameter states what a violated content obligation causes when
   the check is off.
 
-### Slot S12: <a id="slot-s12"></a> `__init__` signature
+## `__init__` signature
 
 - **Rule.** `__init__` takes `signature.params` as
   [manifest.md § Parameters](./manifest.md#parameters) states. The execution-policy parameters of
-  [manifest.md table 7](./manifest.md#t-policy) follow as keyword-only: `target` first, then the
+  [manifest.md table 6](./manifest.md#t-policy) follow as keyword-only: `target` first, then the
   op's injected implementation objects and launch-policy parameters.
 
-### Slot S13: <a id="slot-s13"></a> `__init__` body
+## `__init__` body
 
 - **Rule.** Assign each manifest parameter to `self.<name>`, then call
   `super().__init__(target=target)`, which checks them. Derived attributes and sub-ops follow.
 - The constructor builds no kernel and holds no kernel cache: `forward` fetches kernels through
   `kernel_for` ([Kernel caching](./ops-design.md#kernel-caching-and-enumeration)).
 
-### Slot S14: <a id="slot-s14"></a> `interfaces` and the kernel registry
+## `interfaces` and the kernel registry
 
 - **Rule.** `interfaces` maps each place the op calls a kernel to its kernel interface. The op
   names no kernel class.
@@ -52,7 +52,7 @@ in [ops-design.md](./ops-design.md) and [ops-design-reference.md](./ops-design-r
   dispatch key. The manifest lists no kernels.
 - An op defined outside TileOPs assigns `kernel_types` itself.
 
-### Slot S15: <a id="slot-s15"></a> `forward` signature
+## `forward` signature
 
 - **Rule.** `forward` takes the call-time inputs as
   [manifest.md § Argument Types](./manifest.md#argument-types) states, with `out` where
@@ -61,7 +61,7 @@ in [ops-design.md](./ops-design.md) and [ops-design-reference.md](./ops-design-r
   other return structures follow
   [Effects](./manifest.md#effects).
 
-### Slot S16: <a id="slot-s16"></a> `forward` body
+## `forward` body
 
 - **Rule.** The generated checks run before the body. The body, in order:
   1. normalizes parameter-dependent axes with the manifest's axis rule;
@@ -73,14 +73,14 @@ in [ops-design.md](./ops-design.md) and [ops-design-reference.md](./ops-design-r
 - The op states no device requirement and does not reshape for a kernel. Rank reduction, padding
   and their inverses belong to the kernel's call wrapper.
 
-### Slot S17: <a id="slot-s17"></a> Generated methods
+## Generated methods
 
 - **Rule.** The op file defines no `_infer_output_shapes`, signature check or `eval_roofline`.
   They are generated from the manifest entry
   ([manifest.md § Call Semantics](./manifest.md#call-semantics),
   [roofline.md § Op Codegen](./roofline.md#44-op-codegen)).
 
-### Slot S20: <a id="slot-s20"></a> Package registration
+## Package registration
 
 - **Rule.** The op is exported from its public module `tileops.<family>` and listed in its
   `__all__`, as [manifest.md § Top-Level Fields](./manifest.md#top-level-fields) states for

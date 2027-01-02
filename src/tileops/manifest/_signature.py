@@ -1092,7 +1092,7 @@ def _shared_form(node: ast.expr) -> str:
 def _solve_axes(
     shapes: dict[str, ast.List], known: set[str], lets: dict, steps: list, done: set
 ) -> bool:
-    """Run the axis rules of table 19 over `shapes` and `lets` to a fixpoint.
+    """Run the axis rules of table 14 over `shapes` and `lets` to a fixpoint.
 
     `steps` and `known` are extended in place; the result is whether anything was solved or
     checked.
