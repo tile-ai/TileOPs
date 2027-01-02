@@ -43,14 +43,14 @@ class _AdaptivePool2dFwdOpBase(Op):
         super().__init__(target=target)
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        """Pool ``input``.
+        r"""Pool ``input``.
 
         Args:
-            input: Input, $[C \\times H \\times W]$ or $[N \\times C \\times H \\times W]$.
+            input: Input, ``[C, H, W]`` or ``[N, C, H, W]``.
 
         Returns:
             A new tensor with the leading axes of ``input`` and ``output_size`` as its last
-            two extents, in the dtype of ``input``.
+                two extents, in the dtype of ``input``.
         """
         input = input.contiguous()
         c_in, h_in, w_in = input.shape[-3:]
@@ -102,8 +102,9 @@ class AdaptiveMaxPool2dIndicesFwdOp(_AdaptivePool2dFwdOpBase):
             input: ``(C, H_in, W_in)`` or ``(N, C, H_in, W_in)``, float16 or bfloat16.
 
         Returns:
-            ``output`` with the leading axes of ``input`` and ``output_size`` as its last two
-            extents, in the input dtype, and ``indices``, int64 of the same shape: the flat
-            position of each maximum within its ``(H_in, W_in)`` plane.
+            output: The leading axes of ``input`` and ``output_size`` as its last two extents,
+                in the input dtype.
+            indices: int64, shaped like ``output``: the flat position of each maximum within
+                its ``(H_in, W_in)`` plane.
         """
         return super().forward(input)

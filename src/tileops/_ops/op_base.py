@@ -1577,7 +1577,7 @@ class Op(ABC):
 
         Returns:
             The op's output tensor, or a tuple of them in the order its manifest entry
-            declares.
+                declares.
         """
         raise NotImplementedError("forward method is not implemented")
 

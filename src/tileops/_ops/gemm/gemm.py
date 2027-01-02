@@ -37,11 +37,9 @@ def _check_packed(packed_weight: torch.Tensor) -> None:
 
 
 class GEMMFwdOp(Op):
-    """Dense GEMM with an optional bias. Nothing is committed at construction: ``m, n, k``
-    and the dtype come from the ``forward`` inputs, so ``eval_roofline()`` is valid only
-    after a call.
+    """Dense GEMM with an optional bias and an optional fused SiLU-and-mul.
 
-    The ``(trans_a, trans_b)`` pair selects one of four layouts:
+    Layouts by ``(trans_a, trans_b)``:
 
     | Flags | Layout | Product |
     | --- | --- | --- |
@@ -50,25 +48,13 @@ class GEMMFwdOp(Op):
     | ``(True, False)`` | TN | $d = a^{\\top} \\mathbin{@} b$ |
     | ``(True, True)`` | TT | $d = a^{\\top} \\mathbin{@} b^{\\top}$ |
 
-    A bias is added to every row of the product: the contraction accumulates in
-    ``float32``, the bias is added to that sum, and the result is rounded once to the
-    input dtype, as ``torch.nn.functional.linear`` rounds it. ``out_dtype=torch.float32``
-    returns that sum unrounded, as ``F.linear(a.float(), b.float())`` computes it.
+    The contraction accumulates in ``float32``; the bias is added to that sum and the result
+    is rounded once to the input dtype, as ``torch.nn.functional.linear`` rounds it.
+    ``out_dtype=torch.float32`` skips the rounding; its error grows as $K^{1.5}$ (below
+    about 2e-3 at $K = 4096$ over standard normal operands).
 
-    ``activation="silu_and_mul"`` takes ``b`` as the ``N`` gate rows, then the ``N`` up rows
-    (columns under NN), and returns ``silu(gate) * up``, $[M \\times N]$. The result equals
-    this op without ``activation`` followed by ``SiLUAndMulFwdOp``: gate and up are rounded
-    to the output dtype first, and the product is rounded once.
-
-    Accuracy of a float32 output: each K step's products are added to the float32 sum with
-    truncation, so the error grows as $K^{1.5}$ (below about 2e-3 at $K = 4096$ over
-    standard normal operands).
-
-    ``pdl=True`` launches an SM90 call of one row of ``a`` that reads ``b`` into registers
-    as a programmatic dependent launch (PDL): it may start while the kernel before it on the
-    stream still runs, waits for that kernel before reading any input, and lets the next
-    kernel start early. Its results are bitwise those without it; other calls ignore it.
-    The next kernel on the stream must wait for this one, as ``Op`` states.
+    ``activation="silu_and_mul"`` takes ``b`` as ``N`` gate rows, then ``N`` up rows (columns
+    under NN), and equals this op without ``activation`` followed by ``SiLUAndMulFwdOp``.
     """
 
     contraction_dtype_from = "T"
@@ -92,16 +78,19 @@ class GEMMFwdOp(Op):
         """Build the op; shapes and dtypes arrive with each call.
 
         Args:
-            trans_a: Whether ``a`` is stored transposed ($[K \\times M]$).
-            trans_b: Whether ``b`` is stored transposed ($[N \\times K]$). Default ``True`` (NT).
+            trans_a: Whether ``a`` is stored transposed (``[K, M]``).
+            trans_b: Whether ``b`` is stored transposed (``[N, K]``). Default ``True`` (NT).
             out_dtype: ``torch.float32`` for an unrounded float32 ``d``; ``None`` rounds to
                 the operands' dtype.
             activation: ``"silu_and_mul"`` to apply SiLU-and-mul over ``b``'s gate and up
                 rows; ``None`` for the plain product. The call raises on any other value.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
-            pdl: Launch the calls the class docstring names as programmatic dependent
-                launches; results are unchanged.
+            pdl: Launch an SM90 call of one row of ``a`` that reads ``b`` into registers as
+                a programmatic dependent launch (PDL): it may start while the kernel before it
+                still runs, waits for that kernel before reading any input, and lets the next
+                kernel start early, so that kernel must wait for this one, as ``Op`` states.
+                Results are bitwise unchanged; other calls ignore it.
         """
         self.trans_a = trans_a
         self.trans_b = trans_b
@@ -113,20 +102,19 @@ class GEMMFwdOp(Op):
     def forward(
         self, a: torch.Tensor, b: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Multiply the two matrices under the layout the constructor selected, and add
-        the bias.
+        """Multiply the two matrices under the constructor's layout and add the bias.
 
         Args:
-            a: Left operand, $[M \\times K]$, or $[K \\times M]$ when ``trans_a``.
-            b: Right operand, $[N \\times K]$ under the default NT layout, or
-                $[K \\times N]$ when ``trans_b`` is false; $2N$ rows (columns) under
+            a: Left operand, ``[M, K]``, or ``[K, M]`` when ``trans_a``.
+            b: Right operand, ``[N, K]`` under the default NT layout, or
+                ``[K, N]`` when ``trans_b`` is false; $2N$ rows (columns) under
                 ``activation``.
-            bias: Optional bias, $[N]$, or $[2N]$ under ``activation``, in the dtype of the
+            bias: Optional bias, ``[N]``, or ``[2N]`` under ``activation``, in the dtype of the
                 inputs.
 
         Returns:
-            The product plus bias, or its ``activation``, $[M \\times N]$, in ``out_dtype``,
-            or the dtype of the inputs when it is ``None``.
+            The product plus bias, or its ``activation``, ``[M, N]``, in ``out_dtype``,
+                or the dtype of the inputs when it is ``None``.
 
         Example:
             ```python linenums="1"
@@ -168,19 +156,15 @@ class GEMMFwdOp(Op):
 
 
 class GEMMFP8FwdOp(Op):
-    """Dense FP8 NT GEMM, input-inferred: $d = (a \\cdot s_a) \\mathbin{@} (b \\cdot s_b)^{\\top} + \\text{bias}$.
+    """Dense FP8 NT GEMM with per-tensor or block scales.
 
-    ``a`` is $[M \\times K]$ and ``b`` is $[N \\times K]$ (NT only, no transpose flag).
-    ``a_scale`` and ``b_scale`` are both per-tensor $[1 \\times 1]$ scales, or ``a_scale`` is
-    per 1x128 block along K, $[M \\times \\lceil K/128 \\rceil]$, with ``b_scale`` per 1x128
-    block, $[N \\times \\lceil K/128 \\rceil]$, or per 128x128 block, $[\\lceil N/128 \\rceil
-    \\times \\lceil K/128 \\rceil]$.
+    It computes $d = (a \\cdot s_a) \\mathbin{@} (b \\cdot s_b)^{\\top} + \\text{bias}$.
 
-    ``pdl=True`` launches an SM90 call of at most 16 rows of ``a`` that streams ``b`` as a
-    programmatic dependent launch (PDL): it may start while the kernel before it on the
-    stream still runs, waits for that kernel before reading any input, and lets the next
-    kernel start early. Its results are bitwise those without it; other calls ignore it.
-    The next kernel on the stream must wait for this one, as ``Op`` states.
+    ``a`` is ``[M, K]`` and ``b`` is ``[N, K]`` (NT only, no transpose flag).
+    ``a_scale`` and ``b_scale`` are both per-tensor ``[1, 1]`` scales, or ``a_scale`` is
+    per 1x128 block along K, ``[M, ceil(K/128)]``, with ``b_scale`` per 1x128
+    block, ``[N, ceil(K/128)]``, or per 128x128 block,
+    ``[ceil(N/128), ceil(K/128)]``.
     """
 
     contraction_dtype_from = "T"
@@ -201,8 +185,11 @@ class GEMMFP8FwdOp(Op):
             out_dtype: Output dtype, ``torch.bfloat16`` or ``torch.float16``.
             target: Which set of kernels serves this op — a target name, ``BUILTIN`` for the
                 in-tree kernels, or ``None`` to decide from the input device.
-            pdl: Launch the calls the class docstring names as programmatic dependent
-                launches; results are unchanged.
+            pdl: Launch an SM90 call of at most 16 rows of ``a`` that streams ``b`` as a
+                programmatic dependent launch (PDL): it may start while the kernel before it
+                still runs, waits for that kernel before reading any input, and lets the next
+                kernel start early, so that kernel must wait for this one, as ``Op`` states.
+                Results are bitwise unchanged; other calls ignore it.
         """
         self.out_dtype = out_dtype
         self.pdl = pdl
@@ -219,17 +206,17 @@ class GEMMFP8FwdOp(Op):
         """Multiply the two FP8 matrices, apply the scales, and add the bias.
 
         Args:
-            a: Left operand, $[M \\times K]$, ``torch.float8_e4m3fn``.
-            b: Right operand, $[N \\times K]$, same dtype as ``a``.
-            a_scale: ``torch.float32`` scales for ``a``: per-tensor $[1 \\times 1]$, or
-                per 1x128 block $[M \\times \\lceil K/128 \\rceil]$.
-            b_scale: ``torch.float32`` scales for ``b``: $[1 \\times 1]$ when ``a_scale`` is,
-                else per 1x128 block $[N \\times \\lceil K/128 \\rceil]$ or per 128x128
-                block $[\\lceil N/128 \\rceil \\times \\lceil K/128 \\rceil]$.
-            bias: Optional bias, $[N]$, in ``out_dtype``.
+            a: Left operand, ``[M, K]``, ``torch.float8_e4m3fn``.
+            b: Right operand, ``[N, K]``, same dtype as ``a``.
+            a_scale: ``torch.float32`` scales for ``a``: per-tensor ``[1, 1]``, or
+                per 1x128 block ``[M, ceil(K/128)]``.
+            b_scale: ``torch.float32`` scales for ``b``: ``[1, 1]`` when ``a_scale`` is,
+                else per 1x128 block ``[N, ceil(K/128)]`` or per 128x128
+                block ``[ceil(N/128), ceil(K/128)]``.
+            bias: Optional bias, ``[N]``, in ``out_dtype``.
 
         Returns:
-            The scaled product plus bias, $[M \\times N]$, in ``out_dtype``.
+            The scaled product plus bias, ``[M, N]``, in ``out_dtype``.
 
         Example:
             ```python linenums="1"
@@ -260,20 +247,20 @@ class GEMMFP8FwdOp(Op):
 
 
 class GEMMINT8W8A8FwdOp(Op):
-    """INT8 NT GEMM with per-token and per-channel dequantization, input-inferred:
-    $d = (a \\mathbin{@} b^{\\top}) \\cdot s_a \\cdot s_b + \\text{bias}$.
+    """INT8 NT GEMM with per-token and per-channel dequantization.
 
-    ``a`` is an $[M \\times K]$ activation and ``b`` an $[N \\times K]$ weight, both
+    It computes $d = (a \\mathbin{@} b^{\\top}) \\cdot s_a \\cdot s_b + \\text{bias}$.
+
+    ``a`` is an ``[M, K]`` activation and ``b`` an ``[N, K]`` weight, both
     ``torch.int8`` (NT only, no transpose flag). ``a_scale`` is one ``float32`` scale for ``a``
-    ($[1 \\times 1]$) or one per token ($[M \\times 1]$); ``b_scale`` one for ``b`` ($[1 \\times
-    1]$) or one per output channel ($[1 \\times N]$).
+    (``[1, 1]``) or one per token (``[M, 1]``); ``b_scale`` one for ``b``
+    (``[1, 1]``) or one per output channel (``[1, N]``).
 
-    Accuracy: the product is accumulated in int32 and is exact while $K \\le 131071$
-    ($|a_i b_i| \\le 2^{14}$); past it a sum can wrap. Each result is
-    converted to float32, multiplied by its token scale and then its channel scale, the bias
-    is added in float32, and the sum is rounded once to ``out_dtype``. A result can differ
+    Accuracy: the int32 accumulation is exact while $K \\le 131071$; past it a sum can wrap.
+    Each result is converted to float32, multiplied by its token scale and then its channel
+    scale, plus the bias in float32, and rounded once to ``out_dtype``. A result can differ
     from ``vllm._custom_ops.cutlass_scaled_mm`` by one unit in the last place of
-    ``out_dtype``, where the two order the float32 multiplies differently.
+    ``out_dtype``.
     """
 
     contraction_dtype_from = "a"
@@ -309,16 +296,16 @@ class GEMMINT8W8A8FwdOp(Op):
         """Multiply the two INT8 matrices, dequantize, and add the bias.
 
         Args:
-            a: Activation, $[M \\times K]$, ``torch.int8``.
-            b: Weight, $[N \\times K]$, ``torch.int8``.
-            a_scale: ``torch.float32`` scale of ``a``: $[1 \\times 1]$, or one per row,
-                $[M \\times 1]$.
-            b_scale: ``torch.float32`` scale of ``b``: $[1 \\times 1]$, or one per row of
-                ``b``, $[1 \\times N]$.
-            bias: Optional bias, $[N]$, in ``out_dtype``.
+            a: Activation, ``[M, K]``, ``torch.int8``.
+            b: Weight, ``[N, K]``, ``torch.int8``.
+            a_scale: ``torch.float32`` scale of ``a``: ``[1, 1]``, or one per row,
+                ``[M, 1]``.
+            b_scale: ``torch.float32`` scale of ``b``: ``[1, 1]``, or one per row of
+                ``b``, ``[1, N]``.
+            bias: Optional bias, ``[N]``, in ``out_dtype``.
 
         Returns:
-            The dequantized product plus bias, $[M \\times N]$, in ``out_dtype``.
+            The dequantized product plus bias, ``[M, N]``, in ``out_dtype``.
 
         Example:
             ```python linenums="1"
@@ -385,7 +372,7 @@ class GEMMW4A16FwdOp(Op):
         """Put a row-major packed weight into the order ``forward`` reads.
 
         Args:
-            packed_weight: Row-major packed weights, $[N \\times K/2]$, ``torch.uint8``:
+            packed_weight: Row-major packed weights, ``[N, K/2]``, ``torch.uint8``:
                 two INT4 per byte, even $K$ in the low nibble.
 
         Returns:
@@ -413,16 +400,16 @@ class GEMMW4A16FwdOp(Op):
         """Multiply the activations by the dequantized INT4 weight.
 
         Args:
-            activation: Activations, $[M \\times K]$, ``torch.float16``.
-            packed_weight: Weights, $[N \\times K/2]$, ``torch.uint8``, in the order
+            activation: Activations, ``[M, K]``, ``torch.float16``.
+            packed_weight: Weights, ``[N, K/2]``, ``torch.uint8``, in the order
                 ``repack`` returns.
-            weight_scale: Group scales, $[N \\times K/\\text{group\\_size}]$, in the
+            weight_scale: Group scales, ``[N, K/group_size]``, in the
                 activation dtype.
-            weight_zero: Group zero points, $[N \\times K/\\text{group\\_size}]$,
+            weight_zero: Group zero points, ``[N, K/group_size]``,
                 ``torch.uint8``.
 
         Returns:
-            The product, $[M \\times N]$, in ``torch.float16``.
+            The product, ``[M, N]``, in ``torch.float16``.
 
         Example:
             ```python linenums="1"
@@ -452,27 +439,22 @@ class GEMMW4A16FwdOp(Op):
 class GEMMW4A8FwdOp(Op):
     """Dense W4A8 NT GEMM: FP8 activations times a group-scaled signed INT4 weight.
 
-    Inputs are activation ``[M, K]`` in ``float8_e4m3fn``, prepacked weight ``[N, K/2]``,
-    ``float8_e4m3fn`` group scales ``[N, K/group_size]``, and ``float32`` channel scales
-    ``[N]`` and token scales ``[M]``; the output is ``[M, N]`` in ``bfloat16``.
-
     Weight ``(n, k)`` enters the product as ``q * weight_group_scale[n, k // group_size]``
-    rounded to ``float8_e4m3fn``, nearest even, with ``q`` its signed INT4 value in
-    ``[-8, 7]``. Output ``(m, n)`` is that FP8 product summed over K in FP32, times
+    rounded to ``float8_e4m3fn``, nearest even, ``q`` the signed INT4 code. Output ``(m, n)``
+    is those products summed over K in FP32, times
     ``activation_scale[m] * weight_channel_scale[n]``, rounded to ``bfloat16``.
 
-    Accuracy: for finite inputs each output is within ``5e-5 * K + 2e-2 * |r|`` of ``r``,
-    the FP32 contraction with token-first scaling and BF16 rounding, and the squared error
-    of the whole output is at most ``5e-5`` of its and ``r``'s combined energy. Where a zero
-    channel or token scale makes ``r`` zero, the output is exactly zero. Infinities and NaNs
-    appear where ``r`` has them; NaN payloads and the sign of zero are unspecified.
-    Results are not bitwise reproducible across calls.
+    Accuracy: for finite inputs each output is within ``5e-5 * K + 2e-2 * |r|`` of ``r``, the FP32
+    contraction with token-first scaling and BF16 rounding. The squared error of the whole output is
+    at most ``5e-5`` of its and ``r``'s combined energy. Where a zero channel or token scale makes
+    ``r`` zero, the output is exactly zero. Infinities and NaNs appear where ``r`` has them; NaN
+    payloads and the sign of zero are unspecified. Results are not bitwise reproducible across
+    calls.
 
-    ``forward`` reads the weight in the order ``repack`` returns, which has the shape and
-    dtype of the row-major packing, so passing the row-major weight gives wrong results
-    rather than an error. M must be positive, N a positive multiple of 16 and K a positive
-    multiple of 128. The in-tree kernels serve ``group_size = 128`` only and refuse any other
-    value when one is selected. One instance must not run on two streams at once.
+    ``forward`` needs the weight ``repack`` returns; a row-major packed weight gives wrong
+    results, not an error. M must be positive, N a positive multiple of 16 and K a positive
+    multiple of 128. The in-tree kernels serve ``group_size = 128`` only. One instance must
+    not run on two streams at once.
     """
 
     contraction_dtype_from = "activation"
@@ -504,9 +486,9 @@ class GEMMW4A8FwdOp(Op):
         """Put a row-major packed weight into the order ``forward`` reads.
 
         Args:
-            packed_weight: Row-major packed weights, $[N \\times K/2]$, ``torch.uint8``: two
+            packed_weight: Row-major packed weights, ``[N, K/2]``, ``torch.uint8``: two
                 signed two's-complement INT4 per byte, even $K$ in the low nibble.
-            weight_group_scale: Group scales, $[N \\times K/\\text{group\\_size}]$,
+            weight_group_scale: Group scales, ``[N, K/group_size]``,
                 ``torch.float8_e4m3fn``, or None. When given, the prepacked weight's storage
                 also holds their decode tables, 16 bytes per row and 128-K step: 0.125 bytes
                 per weight, a quarter of the INT4 weight. Prefill tiles then load the tables
@@ -518,7 +500,7 @@ class GEMMW4A8FwdOp(Op):
         Raises:
             ValueError: The input is not a rank-2 uint8 tensor with N a positive multiple of 16 and
                 K a positive multiple of 128, or the group scales are given and are not
-                $[N \\times K/128]$ ``torch.float8_e4m3fn`` with ``group_size`` 128.
+                ``[N, K/128]`` ``torch.float8_e4m3fn`` with ``group_size`` 128.
         """
         _check_packed(packed_weight)
         n, k = packed_weight.shape[0], 2 * packed_weight.shape[1]
@@ -550,19 +532,19 @@ class GEMMW4A8FwdOp(Op):
         """Multiply the FP8 activations by the scaled INT4 weight.
 
         Args:
-            activation: Activations, $[M \\times K]$, ``torch.float8_e4m3fn``.
-            packed_weight: Weights, $[N \\times K/2]$, ``torch.uint8``, in the order
+            activation: Activations, ``[M, K]``, ``torch.float8_e4m3fn``.
+            packed_weight: Weights, ``[N, K/2]``, ``torch.uint8``, in the order
                 ``repack`` returns.
-            weight_group_scale: Group scales, $[N \\times K/\\text{group\\_size}]$,
+            weight_group_scale: Group scales, ``[N, K/group_size]``,
                 ``torch.float8_e4m3fn``. When ``repack`` stored decode tables with the
                 weight, these must be the scales it was given: prefill tiles that load the
                 tables read them in place of these scales, so other scales give undefined
                 results.
-            weight_channel_scale: Channel scales, $[N]$, ``torch.float32``.
-            activation_scale: Token scales, $[M]$, ``torch.float32``.
+            weight_channel_scale: Channel scales, ``[N]``, ``torch.float32``.
+            activation_scale: Token scales, ``[M]``, ``torch.float32``.
 
         Returns:
-            The product, $[M \\times N]$, in ``torch.bfloat16``.
+            The product, ``[M, N]``, in ``torch.bfloat16``.
 
         Example:
             ```python linenums="1"

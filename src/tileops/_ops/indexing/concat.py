@@ -42,7 +42,7 @@ class ConcatFwdOp(Op):
         super().__init__(target=target)
 
     def forward(self, tensors: list[torch.Tensor]) -> torch.Tensor:
-        """Join *tensors* along ``dim``.
+        """Join ``tensors`` along ``dim``.
 
         Args:
             tensors: One or more float16, bfloat16 or float32 tensors of one rank, equal in

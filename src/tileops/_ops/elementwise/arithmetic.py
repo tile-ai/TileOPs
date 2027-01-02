@@ -50,19 +50,19 @@ class _AlphaScaledBinaryOp(BinaryOp):
 
 
 class AddFwdOp(_AlphaScaledBinaryOp):
-    """Element-wise addition with broadcast: y = input + alpha * other, as ``torch.add``."""
+    """Element-wise addition with broadcast: ``y = input + alpha * other``, as ``torch.add``."""
 
 
 class SubFwdOp(_AlphaScaledBinaryOp):
-    """Element-wise subtraction with broadcast: y = input - alpha * other, as ``torch.sub``."""
+    """Element-wise subtraction with broadcast: ``y = input - alpha * other``, as ``torch.sub``."""
 
 
 class MulFwdOp(BinaryOp):
-    """Element-wise multiplication with broadcast: y = input * other."""
+    """Element-wise multiplication with broadcast: ``y = input * other``."""
 
 
 class DivFwdOp(BinaryOp):
-    """Element-wise division with broadcast: y = input / other, as ``torch.div``.
+    """Element-wise division with broadcast: ``y = input / other``, as ``torch.div``.
 
     ``rounding_mode`` is ``None`` (true division), ``"trunc"`` or ``"floor"``.
     """
@@ -87,11 +87,11 @@ class DivFwdOp(BinaryOp):
 
 
 class RemainderFwdOp(BinaryOp):
-    """Element-wise remainder with broadcast: y = a % b."""
+    """Element-wise remainder with broadcast: ``y = a % b``."""
 
 
 class PowFwdOp(BinaryOp):
-    """Element-wise power with broadcast: y = input ** exponent, as ``torch.pow``.
+    """Element-wise power with broadcast: ``y = input ** exponent``, as ``torch.pow``.
 
     Accuracy differs from ``torch.pow``: the power is computed as
     ``exp2(exponent * log2|input|)``, whose error scales with
@@ -121,7 +121,7 @@ class PowFwdOp(BinaryOp):
 
 
 class FloorDivideFwdOp(BinaryOp):
-    """Element-wise floor division with broadcast: y = a // b, as ``torch.floor_divide``."""
+    """Element-wise floor division with broadcast: ``y = a // b``, as ``torch.floor_divide``."""
 
     def _call_spec(self, input: torch.Tensor, other: torch.Tensor) -> DivCall:
         # The floor_divide implementation is shared with DivFwdOp and reads rounding_mode.
@@ -135,18 +135,18 @@ class FloorDivideFwdOp(BinaryOp):
 
 
 class MaximumFwdOp(BinaryOp):
-    """Element-wise maximum with broadcast: y = max(a, b).
+    """Element-wise maximum with broadcast: ``y = max(a, b)``.
 
     A NaN operand gives a NaN result, canonical rather than the operand's own
-    payload and sign bit; `torch.maximum` returns the operand's bit pattern.
+    payload and sign bit; ``torch.maximum`` returns the operand's bit pattern.
     """
 
 
 class MinimumFwdOp(BinaryOp):
-    """Element-wise minimum with broadcast: y = min(a, b).
+    """Element-wise minimum with broadcast: ``y = min(a, b)``.
 
     A NaN operand gives a NaN result, canonical rather than the operand's own
-    payload and sign bit; `torch.minimum` returns the operand's bit pattern.
+    payload and sign bit; ``torch.minimum`` returns the operand's bit pattern.
     """
 
 
@@ -154,7 +154,8 @@ class LerpFwdOp(Op):
     """Linear interpolation ``out = input + weight * (end - input)`` (``torch.lerp``).
 
     ``weight`` is a Number or a Tensor that broadcasts with ``input`` and ``end``; one
-    instance serves both. A Number weight is baked into its kernel.
+    instance serves both. A Number weight is compiled into the kernel, so each new weight
+    builds a new kernel.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {

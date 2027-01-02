@@ -14,19 +14,14 @@ __all__ = ["DeltaNetRecurrentFwdOp"]
 
 
 class DeltaNetRecurrentFwdOp(Op):
-    """DeltaNet decode (single-step recurrence, ungated).
+    """DeltaNet decode: one step of the ungated delta rule.
 
-    Computes one step of the delta rule (no gate):
-        v_new = beta * (v - S @ k)
-        o     = S @ q + (q . k) * v_new
-        S_new = S + outer(k, v_new)
+    Each step computes ``v_new = beta * (v - S @ k)``, ``o = S @ q + (q . k) * v_new`` and
+    ``S_new = S + outer(k, v_new)``.
 
-    Layout: BHD (batch, head, dim).
-    Supports float32, float16, and bfloat16 with fp32 accumulation.
-    The read-only tensor inputs may be non-contiguous.
-
-    For fp32 dtype, dispatches to a dedicated FP32 kernel that uses
-    element-wise matvec instead of T.gemm to avoid TF32 mantissa truncation.
+    Layout: BHD (batch, head, dim). Supports float32, float16 and bfloat16 with fp32
+    accumulation; float32 input is computed without TF32 truncation. The read-only tensor
+    inputs may be non-contiguous.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -44,14 +39,15 @@ class DeltaNetRecurrentFwdOp(Op):
         """Run one decode step.
 
         Args:
-            q: Query [B, H, DK].
-            k: Key [B, H, DK].
-            v: Value [B, H, DV].
-            beta: Delta-rule step size [B, H].
-            state: Recurrent state [B, H, DK, DV].
+            q: Query ``[B, H, DK]``.
+            k: Key ``[B, H, DK]``.
+            v: Value ``[B, H, DV]``.
+            beta: Delta-rule step size ``[B, H]``.
+            state: Recurrent state ``[B, H, DK, DV]``.
 
         Returns:
-            ``o`` [B, H, DV] and ``new_state`` [B, H, DK, DV].
+            o: Output ``[B, H, DV]`` in the input dtype.
+            new_state: Updated state ``[B, H, DK, DV]`` in the input dtype.
         """
         batch, heads, dim_k = q.shape
         kernel = self.kernel_for(

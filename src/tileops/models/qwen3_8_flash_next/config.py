@@ -96,7 +96,17 @@ class Qwen3_8FlashNextConfig:
 
     @classmethod
     def from_hf(cls, config: dict) -> Qwen3_8FlashNextConfig:
-        """Read the text part of an HF ``qwen4_exp`` checkpoint; reject unsupported semantics."""
+        """Read the text part of a Hugging Face ``qwen4_exp`` config.
+
+        Args:
+            config: The Hugging Face ``config.json`` contents.
+
+        Returns:
+            The model config.
+
+        Raises:
+            ValueError: The config has another model type or a setting this model does not compute.
+        """
         c = text_config(config, "qwen4_exp")
         rope = c["rope_parameters"]
         refuse(

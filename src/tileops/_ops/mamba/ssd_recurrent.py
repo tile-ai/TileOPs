@@ -13,15 +13,13 @@ __all__ = ["SSDRecurrentFwdOp"]
 class SSDRecurrentFwdOp(Op):
     """Mamba-2 State-Space Dual (SSD) recurrent decode step; updates ``state`` in place.
 
-    Returns the output y for the current token:
+    With ``g = h // (n_heads // n_groups)``, each step computes:
 
-      g                = h // (n_heads // n_groups)
-      dA[b, h, p, n]   = exp(dt[b, h, p] * A[h, p, n])
-      state[b,h,p,n]  <- dA[b,h,p,n] * state[b,h,p,n]
-                         + dt[b,h,p] * B[b,g,n] * x[b,h,p]
-      y[b, h, p]       = sum_n  state[b, h, p, n] * C[b, g, n]
+        state[b, h, p, n] <- exp(dt[b, h, p] * A[h, p, n]) * state[b, h, p, n]
+                             + dt[b, h, p] * B[b, g, n] * x[b, h, p]
+        y[b, h, p] = sum_n state[b, h, p, n] * C[b, g, n]
 
-    The caller applies the skip connection (D * x) and the output gate (z * silu).
+    The caller applies the skip connection (``D * x``) and the output gate (``z * silu``).
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -40,15 +38,16 @@ class SSDRecurrentFwdOp(Op):
         """Run a single Mamba-2 decode step.
 
         Args:
-            A:     (n_heads, d_head, d_state) float32  -- SSM decay parameter (A <= 0)
-            dt:    (batch, n_heads, d_head) float32  -- discretization step (post-softplus)
-            x:     (batch, n_heads, d_head) dtype  -- input features per head
-            B:     (batch, n_groups, d_state) dtype  -- SSM B matrix (per group)
-            C:     (batch, n_groups, d_state) dtype  -- SSM C matrix (per group)
-            state: (batch, n_heads, d_head, d_state) float32  -- recurrent state (mutated in-place)
+            A: ``float32`` decay ``(n_heads, d_head, d_state)``, ``A <= 0``.
+            dt: ``float32`` discretization step ``(batch, n_heads, d_head)``, post-softplus.
+            x: Input features ``(batch, n_heads, d_head)``.
+            B: Per-group B matrix ``(batch, n_groups, d_state)`` in ``x``'s dtype.
+            C: Per-group C matrix ``(batch, n_groups, d_state)`` in ``x``'s dtype.
+            state: ``float32`` recurrent state ``(batch, n_heads, d_head, d_state)``,
+                updated in place.
 
         Returns:
-            y: (batch, n_heads, d_head) float32
+            ``float32`` output ``y`` ``(batch, n_heads, d_head)``.
         """
         batch, n_heads, d_head = x.shape
         d_state = state.shape[3]

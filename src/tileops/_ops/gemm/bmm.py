@@ -24,12 +24,12 @@ __all__ = ["BMMFP8FwdOp", "BMMFwdOp", "BMMW8A16FwdOp"]
 
 
 class BMMFwdOp(Op):
-    """Batched dense GEMM: $d_i = a_i \\mathbin{@} b_i \\quad \\text{for } i \\in [0, B)$.
+    """Batched dense GEMM, $d_i = a_i \\mathbin{@} b_i$ for $i \\in [0, B)$.
 
-    Shapes are strictly 3D: ``a`` is $[B \\times M \\times K]$, ``b`` is
-    $[B \\times K \\times N]$ as in ``torch.bmm`` (no transpose flag), and ``d`` is
-    $[B \\times M \\times N]$. ``a`` and ``out`` may be strided: a batch-strided view, such
-    as the transpose of an $[M \\times B \\times K]$ tensor, is read or written in place.
+    Shapes are strictly 3D: ``a`` is ``[B, M, K]``, ``b`` is
+    ``[B, K, N]`` as in ``torch.bmm`` (no transpose flag), and ``d`` is
+    ``[B, M, N]``. ``a`` and ``out`` may be strided: a batch-strided view, such
+    as the transpose of an ``[M, B, K]`` tensor, is read or written in place.
     Each new ``(batch, m, n, k, dtype)`` and each new strided layout of ``a`` or ``out``
     compiles a kernel on first use. The in-tree kernels need $K$ to be a multiple of 16.
     """
@@ -44,14 +44,14 @@ class BMMFwdOp(Op):
         """Multiply the two batches, one GEMM per batch item.
 
         Args:
-            a: Left operand, $[B \\times M \\times K]$; any strides.
-            b: Right operand, $[B \\times K \\times N]$.
-            out: $[B \\times M \\times N]$ buffer the product is written to, any strides,
+            a: Left operand, ``[B, M, K]``; any strides.
+            b: Right operand, ``[B, K, N]``.
+            out: ``[B, M, N]`` buffer the product is written to, any strides,
                 or None.
 
         Returns:
-            The product, $[B \\times M \\times N]$, in the dtype of the inputs: ``out``
-            where given.
+            The product, ``[B, M, N]``, in the dtype of the inputs: ``out``
+                where given.
 
         Example:
             ```python linenums="1"
@@ -71,14 +71,14 @@ class BMMFwdOp(Op):
 
 
 class BMMFP8FwdOp(Op):
-    """Batched FP8 GEMM: ``d[i] = (a[i] @ b[i]) * a_scale * b_scale``.
+    """Batched FP8 GEMM, ``d[i] = (a[i] @ b[i]) * a_scale * b_scale``.
 
     ``trans_b`` states which axis order ``b`` arrives in: ``False``, the default, is
-    ``torch.bmm``'s $[B \\times K \\times N]$; ``True`` is $[B \\times N \\times K]$.
+    ``torch.bmm``'s ``[B, K, N]``; ``True`` is ``[B, N, K]``.
 
     A ``b`` that does not lie K-innermost in memory, under either value of ``trans_b``, is
-    first transposed into a new buffer (one extra read and write of ``b``), because FP8
-    WGMMA reads ``b`` only K-innermost. The in-tree kernel needs $K$ to be a multiple of 32.
+    first transposed into a new buffer, one extra read and write of ``b``. The in-tree
+    kernel needs $K$ to be a multiple of 32.
     """
 
     contraction_dtype_from = "T"
@@ -99,8 +99,8 @@ class BMMFP8FwdOp(Op):
 
         Args:
             out_dtype: Output tensor dtype (``torch.float16`` or ``torch.bfloat16``).
-            trans_b: Whether ``b``'s axes are $[B \\times N \\times K]$ rather than
-                $[B \\times K \\times N]$. Default ``False``.
+            trans_b: Whether ``b``'s axes are ``[B, N, K]`` rather than
+                ``[B, K, N]``. Default ``False``.
             target: Which set of kernels serves this op — a target name, ``BUILTIN`` for the
                 in-tree kernels, or ``None`` to decide from the input device.
         """
@@ -120,14 +120,14 @@ class BMMFP8FwdOp(Op):
         """Multiply the two FP8 batches and apply the two scales.
 
         Args:
-            a: Left operand, $[B \\times M \\times K]$, ``torch.float8_e4m3fn``.
-            b: Right operand, same dtype as ``a``: $[B \\times K \\times N]$ under the
-                default ``trans_b``, or $[B \\times N \\times K]$ when ``trans_b`` is true.
+            a: Left operand, ``[B, M, K]``, ``torch.float8_e4m3fn``.
+            b: Right operand, same dtype as ``a``: ``[B, K, N]`` under the
+                default ``trans_b``, or ``[B, N, K]`` when ``trans_b`` is true.
             a_scale: Per-tensor scale for ``a``, a 0-dim ``torch.float32`` tensor.
             b_scale: Per-tensor scale for ``b``, a 0-dim ``torch.float32`` tensor.
 
         Returns:
-            The scaled product, $[B \\times M \\times N]$, in ``out_dtype``.
+            The scaled product, ``[B, M, N]``, in ``out_dtype``.
 
         Example:
             ```python linenums="1"
@@ -157,7 +157,7 @@ class BMMFP8FwdOp(Op):
     def _as_k_innermost(
         self, b: torch.Tensor, dtype: torch.dtype, device: torch.device
     ) -> torch.Tensor:
-        """``b`` as a contiguous $[B \\times N \\times K]$ tensor: itself when it already lies
+        """``b`` as a contiguous ``[B, N, K]`` tensor: itself when it already lies
         K-innermost, else a transposed copy."""
         b_nk = b if self.trans_b else b.transpose(-2, -1)
         if b_nk.numel() == 0:
@@ -191,17 +191,17 @@ class BMMFP8FwdOp(Op):
 
 
 class BMMW8A16FwdOp(Op):
-    """Batched W8A16 NT GEMM: $d_i = a_i \\mathbin{@} \\hat{w}_i^{\\top}$ for $i \\in [0, B)$.
+    """Batched W8A16 NT GEMM, $d_i = a_i \\mathbin{@} \\hat{w}_i^{\\top}$ for $i \\in [0, B)$.
 
-    ``activation`` is $[B \\times M \\times K]$ bfloat16, ``weight`` $[B \\times N \\times K]$
+    ``activation`` is ``[B, M, K]`` bfloat16, ``weight`` ``[B, N, K]``
     e4m3 codes and ``weight_scale`` one float32 per 128x128 block of each weight,
-    $[B \\times \\lceil N/128 \\rceil \\times K/128]$; weight $\\hat{w}$ is each code times its
+    ``[B, ceil(N/128), K/128]``; weight $\\hat{w}$ is each code times its
     block's scale. The product accumulates in float32 and rounds to bfloat16. With
     power-of-two scales, as DeepSeek's FP8 checkpoints hold, every $\\hat{w}$ is the bfloat16
     value dequantizing the checkpoint gives, so the product is the bfloat16 batched matmul on
     the dequantized weight up to the order of its float32 sums. ``activation`` and ``out``
     may be strided: a batch-strided view, such as the transpose of an
-    $[M \\times B \\times K]$ tensor, is read or written where it lies. The in-tree kernel
+    ``[M, B, K]`` tensor, is read or written where it lies. The in-tree kernel
     needs $N$ to be a multiple of 8.
     """
 
@@ -220,14 +220,14 @@ class BMMW8A16FwdOp(Op):
         """Multiply each activation batch item by its dequantized weight.
 
         Args:
-            activation: $[B \\times M \\times K]$, ``torch.bfloat16``; any strides.
-            weight: $[B \\times N \\times K]$, ``torch.float8_e4m3fn``.
-            weight_scale: $[B \\times \\lceil N/128 \\rceil \\times K/128]$, ``torch.float32``.
-            out: $[B \\times M \\times N]$ bfloat16 buffer the product is written to, any
+            activation: ``[B, M, K]``, ``torch.bfloat16``; any strides.
+            weight: ``[B, N, K]``, ``torch.float8_e4m3fn``.
+            weight_scale: ``[B, ceil(N/128), K/128]``, ``torch.float32``.
+            out: ``[B, M, N]`` bfloat16 buffer the product is written to, any
                 strides, or None.
 
         Returns:
-            The product, $[B \\times M \\times N]$, ``torch.bfloat16``: ``out`` where given.
+            The product, ``[B, M, N]``, ``torch.bfloat16``: ``out`` where given.
 
         Example:
             ```python linenums="1"

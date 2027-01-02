@@ -20,25 +20,20 @@ def _as_int64(seed: int) -> int:
 
 
 class DropoutFwdOp(Op):
-    """Dropout, following `torch.nn.functional.dropout`; in place when ``inplace``.
+    """Dropout, following ``torch.nn.functional.dropout``; in place when ``inplace``.
 
-    - Training mode: output = x * mask / (1 - p), mask ~ Bernoulli(1 - p)
-    - Eval mode (training=False): output = x (identity)
-    - p=0: identity
-    - p=1: all zeros
+    In training, ``output = x * mask / (1 - p)`` with ``mask ~ Bernoulli(1 - p)``; with
+    ``training=False`` or ``p = 0`` it is ``x``, and with ``p = 1`` all zeros.
 
     Without ``seed``, each call draws a fresh mask from torch's default CUDA generator of
-    the input's device, as torch's own dropout does: it reads the generator's seed and
-    Philox offset and advances the offset past the draws it uses. ``torch.manual_seed``
-    therefore makes the sequence of masks reproducible. Reading the offset is not allowed
-    while a CUDA graph is captured, so a captured call needs ``seed``.
+    the input's device and advances its offset, so ``torch.manual_seed`` makes the sequence
+    of masks reproducible. A call under CUDA Graph capture needs ``seed``. With ``seed``, every
+    call uses Philox stream ``seed`` at offset 0 and draws the same mask for the same input
+    shape, without touching torch's generator.
 
-    With ``seed``, every call uses Philox stream ``seed`` at offset 0 and draws the same
-    mask for the same input shape, without touching torch's generator.
-
-    Each element is dropped by a Philox4x32-10 draw of its own, independently of every other
-    element, with probability ``p`` rounded up to a multiple of ``2**-32``. The mask is
-    TileOPs' own: it does not reproduce torch's for the same generator state.
+    Each element is dropped by its own Philox4x32-10 draw, independently, with probability
+    ``p`` rounded up to a multiple of ``2**-32``. The mask does not reproduce torch's for
+    the same generator state.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {"dropout": DropoutFwdInterface}
@@ -55,7 +50,7 @@ class DropoutFwdOp(Op):
         """Build the op; shapes and dtypes arrive with each call.
 
         Args:
-            p: Drop probability in [0, 1].
+            p: Drop probability in ``[0, 1]``.
             training: If False, dropout is disabled (identity pass-through).
             inplace: When True, write the result into ``input`` and return ``input``.
             seed: ``None`` draws a fresh mask on each call from torch's default CUDA

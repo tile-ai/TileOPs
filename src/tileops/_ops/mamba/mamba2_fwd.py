@@ -36,11 +36,10 @@ __all__ = ["Mamba2FwdOp"]
 
 
 class Mamba2FwdOp(Op):
-    """Mamba-2 State-Space Dual (SSD) full forward pass operator.
+    """Mamba-2 State-Space Dual (SSD) full chunked forward pass.
 
-    Runs SSDChunkCumsum → SSDChunkCoupling → SSDChunkState → SSDStatePassing → SSDChunkScan
-    as a single callable whose interface matches mamba_chunk_scan_combined from
-    the official mamba_ssm library, except that ``final_states`` is always returned.
+    The interface matches ``mamba_chunk_scan_combined`` from the official ``mamba_ssm``
+    library, except that ``final_states`` is always returned.
     """
 
     contraction_dtype_from = "x"
@@ -61,12 +60,12 @@ class Mamba2FwdOp(Op):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
-            chunk_size:         Tokens per chunk (default 256).
-            dt_softplus:        Apply softplus to (dt + dt_bias) before use.
-            dt_limit:           (min, max) clamp of the transformed dt.
+            chunk_size: Tokens per chunk (default 256).
+            dt_softplus: Apply softplus to ``dt + dt_bias`` before use.
+            dt_limit: ``(min, max)`` clamp of the transformed ``dt``.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
@@ -88,17 +87,17 @@ class Mamba2FwdOp(Op):
         """Run the full Mamba-2 SSD forward pass.
 
         Args:
-            x:               (batch, seqlen, n_heads, d_head)          dtype
-            dt:              (batch, seqlen, n_heads)                   float32
-            A:               (n_heads,)                                 float32  (log-space, ≤ 0)
-            B:               (batch, seqlen, n_groups, d_state)         dtype
-            C:               (batch, seqlen, n_groups, d_state)         dtype
-            dt_bias:         (n_heads,) float32, optional
-            initial_states:  (batch, n_heads, d_head, d_state) float32, optional
+            x: Input ``(batch, seqlen, n_heads, d_head)``.
+            dt: ``float32`` steps ``(batch, seqlen, n_heads)``.
+            A: ``float32`` decay ``(n_heads,)``, log-space, ``<= 0``.
+            B: ``(batch, seqlen, n_groups, d_state)`` in ``x``'s dtype.
+            C: ``(batch, seqlen, n_groups, d_state)`` in ``x``'s dtype.
+            dt_bias: Optional ``float32`` ``(n_heads,)``.
+            initial_states: Optional ``float32`` ``(batch, n_heads, d_head, d_state)``.
 
         Returns:
-            y:            (batch, seqlen, n_heads, d_head)   float32
-            final_states: (batch, n_heads, d_head, d_state)  float32
+            y: ``float32`` output ``(batch, seqlen, n_heads, d_head)``.
+            final_states: ``float32`` state ``(batch, n_heads, d_head, d_state)``.
         """
         batch, seqlen, n_heads, d_head = x.shape
         n_groups, d_state = B.shape[2], B.shape[3]

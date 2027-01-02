@@ -19,31 +19,28 @@ __all__ = ["RMSNormGatedFwdOp"]
 
 
 class RMSNormGatedFwdOp(Op):
-    """RMS normalization over groups of the last axis, gated by ``act(z)``.
+    r"""RMS normalization over groups of the last axis, gated by ``act(z)``.
 
-    Follows ``mamba_ssm.ops.triton.layernorm_gated.rmsnorm_fn``, with fla's sigmoid gate.
-    Over each group of ``group_size`` columns of a row (the whole row when ``None``):
+    Follows ``mamba_ssm.ops.triton.layernorm_gated.rmsnorm_fn``, with fla's sigmoid gate. Over
+    each group of ``group_size`` columns of a row (the whole row when ``None``):
 
     $$
-    y = \\frac{h}{\\sqrt{\\mathrm{mean}(h^2) + \\epsilon}} \\cdot w + b
+    y = \frac{h}{\sqrt{\mathrm{mean}(h^2) + \epsilon}} \cdot w + b
     $$
 
-    With ``norm_before_gate``, ``h = x`` and ``y`` is then multiplied by ``act(z)``;
-    otherwise ``h = x \\cdot act(z)``. ``act`` is silu or sigmoid, by ``activation``.
-    Without ``z`` there is no gate; ``bias`` ``None`` shifts by zero.
+    With ``norm_before_gate``, $h = x$ and ``y`` is then multiplied by ``act(z)``; otherwise
+    $h = x \cdot \mathrm{act}(z)$. ``act`` is silu or sigmoid, by ``activation``. Without ``z``
+    there is no gate; ``bias`` ``None`` shifts by zero.
 
-    The arithmetic is float32 and ``y`` rounds once to the dtype of ``x``, as vLLM's and
-    fla's kernels round it. The reciprocal square root and the gate's reciprocal are the
-    hardware's approximate ones, within two float32 units in the last place. The gate's
-    exponential is ``2^-64 exp2(64 - |z| log2 e)``, which keeps a gate down to the smallest
-    float32 subnormal; the float32 rounding of that exponent makes its relative error larger
-    than the reciprocal's.
+    Arithmetic is float32 and ``y`` rounds once to the dtype of ``x``. The reciprocal square root
+    and the gate's reciprocal are within two float32 ulp. The gate's exponential,
+    $2^{-64} \exp_2(64 - |z| \log_2 e)$, keeps a gate down to the smallest float32 subnormal and
+    is less exact than the reciprocal.
 
-    ``pdl=True`` launches an SM90 call of at most one group an SM as a programmatic
-    dependent launch (PDL): it may start while the kernel before it on the stream still runs,
-    waits for that kernel before reading any input, and lets the next kernel start early. Its
-    results are bitwise those without it; other calls ignore it.
-    The next kernel on the stream must wait for this one, as ``Op`` states.
+    ``pdl=True`` launches an SM90 call of at most one group per SM as a programmatic dependent
+    launch (PDL): it may start while the previous kernel on the stream runs, with bitwise-equal
+    results; other calls ignore it. The next kernel on the stream must wait for this one, as
+    ``Op`` states.
     """
 
     launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
@@ -61,7 +58,7 @@ class RMSNormGatedFwdOp(Op):
         target: Target = None,
         pdl: bool = False,
     ) -> None:
-        """Build the op. Shapes and dtypes are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             eps: Added to the mean square before the root.

@@ -16,9 +16,9 @@ __all__ = ["GatedStreamMeanFwdOp"]
 
 
 class GatedStreamMeanFwdOp(Op):
-    """Mean of sigmoid(logits) * values across streams, rounding each stage to BF16.
+    """Mean of ``sigmoid(logits) * values`` across streams, rounding each stage to BF16.
 
-    The kernel supports four streams with D divisible by four.
+    Supports four streams with ``D`` a multiple of four.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -29,11 +29,11 @@ class GatedStreamMeanFwdOp(Op):
         """Apply per-element sigmoid gates, multiply and average in FP32.
 
         Args:
-            logits: Contiguous BF16 gate logits [T,S,D].
-            values: Contiguous BF16 stream values [T,S,D].
+            logits: Contiguous BF16 gate logits ``[T, S, D]``.
+            values: Contiguous BF16 stream values ``[T, S, D]``.
 
         Returns:
-            BF16 stream means [T,D].
+            BF16 stream means ``[T, D]``.
         """
         return self.kernel_for(
             "gated_mean",

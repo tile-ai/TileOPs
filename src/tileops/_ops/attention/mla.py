@@ -52,7 +52,7 @@ class MLADenseDecodeFwdOp(Op):
             k_pe: ``(B, N_kv, H_kv, PE)`` rope keys in the query dtype.
 
         Returns:
-            ``o`` ``(B, H, D)`` in the query dtype.
+            Attention output ``(B, H, D)`` in the query dtype.
         """
         batch, heads, dim = q.shape
         _, seqlen_kv, heads_kv, _ = k.shape
@@ -133,8 +133,8 @@ class MLAPagedFwdOp(Op):
                 the cache is float8_e4m3fn.
 
         Returns:
-            ``o`` ``(B, S_q, H, kv_lora_rank)`` in the query dtype and ``lse``
-            ``(B, H, S_q)`` float32.
+            o: Attention output ``(B, S_q, H, kv_lora_rank)`` in the query dtype.
+            lse: ``float32`` log-sum-exp ``(B, H, S_q)``.
         """
         q = q.contiguous()
         block_table = block_table.contiguous()
@@ -158,14 +158,13 @@ class MLAPagedFwdOp(Op):
 
 
 class MLAVarlenFwdOp(Op):
-    """Multi-Head Latent Attention (MLA) prefill over packed requests, after the latent is
-    decompressed. Layout: THD.
+    """Multi-Head Latent Attention (MLA) prefill over packed decompressed requests, layout THD.
 
     The key of head ``h`` is ``k_nope[:, h]`` followed by ``k_pe``, which holds one row per
     token and is shared by every head. Queries and keys are the same tokens, so one
     ``cu_seqlens`` describes both and the causal mask sits on the diagonal. ``lse`` is
     the float32 natural-log log-sum-exp of each row's scaled scores, ``(H, T_q)``
-    head-major as flash-attn returns it and as :class:`MLAVarlenBwdOp` takes it.
+    head-major as flash-attn returns it and as ``MLAVarlenBwdOp`` takes it.
 
     The caller guarantees well-formed ``cu_seqlens``, or passes ``validate_inputs=True``,
     which checks them on the CPU on every call.
@@ -222,8 +221,8 @@ class MLAVarlenFwdOp(Op):
                 from 0 to ``T_q``, nondecreasing.
 
         Returns:
-            ``o`` ``(T_q, H, DV)`` and ``lse`` ``(H, T_q)`` float32, ``-inf`` for a row
-            that sees no key.
+            o: Attention output ``(T_q, H, DV)`` in the query dtype.
+            lse: ``float32`` log-sum-exp ``(H, T_q)``, ``-inf`` for a row that sees no key.
         """
         inputs = tuple(tensor.contiguous() for tensor in (q, k_nope, k_pe, v, cu_seqlens))
         return self.kernel_for(
@@ -243,8 +242,7 @@ class MLAVarlenFwdOp(Op):
 
 
 class MLADenseBwdOp(Op):
-    """Multi-Head Latent Attention (MLA) prefill backward over fixed-length requests, after the
-    latent is decompressed. Layout: BSHD.
+    """Multi-Head Latent Attention (MLA) prefill backward over dense decompressed BSHD tensors.
 
     Every head has its own ``D_qk``-wide query and key and its own ``D_v``-wide value: the
     caller has expanded the shared rope part of the key to every head. ``o`` and ``lse`` are
@@ -252,7 +250,7 @@ class MLADenseBwdOp(Op):
     ``i`` sits at key position ``i + S_kv - S_q``; a query that sees no key has ``lse``
     ``-inf`` and a zero gradient.
 
-    When ``S_q == S_kv``, :class:`MLAVarlenFwdOp` over ``B`` requests of length ``S`` feeds it:
+    When ``S_q == S_kv``, ``MLAVarlenFwdOp`` over ``B`` requests of length ``S`` feeds it:
     ``o.view(B, S, H, D_v)`` and ``lse.view(H, B, S).transpose(0, 1)``; a call with
     ``S_q != S_kv`` supplies its own ``o`` and ``lse``. The key is the joined
     ``k = cat(k_nope, k_pe broadcast over heads)``; the gradient of ``k_pe`` is
@@ -307,8 +305,9 @@ class MLADenseBwdOp(Op):
             lse: ``float32`` ``(B, H, S_q)`` natural-log log-sum-exp of the forward.
 
         Returns:
-            ``dq`` ``(B, S_q, H, D_qk)``, ``dk`` ``(B, S_kv, H, D_qk)`` and ``dv``
-            ``(B, S_kv, H, D_v)``, in the query dtype.
+            dq: Gradient of ``q``, ``(B, S_q, H, D_qk)``, in the query dtype.
+            dk: Gradient of ``k``, ``(B, S_kv, H, D_qk)``, in the query dtype.
+            dv: Gradient of ``v``, ``(B, S_kv, H, D_v)``, in the query dtype.
         """
         inputs = tuple(tensor.contiguous() for tensor in (q, k, v, o, do, lse))
         batch, seqlen_q, heads, dim_qk = q.shape
@@ -330,20 +329,17 @@ class MLADenseBwdOp(Op):
 
 
 class MLAVarlenBwdOp(Op):
-    """Multi-Head Latent Attention (MLA) prefill backward over packed requests, after the
-    latent is decompressed. Layout: THD.
+    """Multi-Head Latent Attention (MLA) prefill backward over packed decompressed THD tensors.
 
     Every head has its own ``D_qk``-wide query and key and its own ``D_v``-wide value: the
     caller has expanded the shared rope part of the key to every head. Each request attends
-    only to its own keys. ``o`` and ``lse`` are the forward's, ``lse`` the natural-log
-    log-sum-exp of each query row's scaled scores, head-major. Query ``i`` of a request sits
-    at key position ``i + kv_len - q_len``; a query that sees no key has ``lse`` ``-inf`` and
-    a zero gradient.
+    only to its own keys. Query ``i`` of a request sits at key position
+    ``i + kv_len - q_len``; a query that sees no key has ``lse`` ``-inf`` and a zero gradient.
 
-    When every request's query and key lengths match, :class:`MLAVarlenFwdOp` feeds it: its
-    ``o`` and ``lse`` pass through unchanged; otherwise the caller supplies ``o`` and ``lse``.
-    The key is the joined ``k = cat(k_nope, k_pe broadcast over heads)``; the gradient of
-    ``k_nope`` is ``dk[..., :DN]`` and that of ``k_pe`` is ``dk[..., DN:]`` summed over heads.
+    When every request's query and key lengths match, ``MLAVarlenFwdOp``'s ``o`` and ``lse``
+    pass through unchanged; otherwise the caller supplies them. The key is the joined
+    ``k = cat(k_nope, k_pe broadcast over heads)``; the gradient of ``k_nope`` is
+    ``dk[..., :DN]`` and that of ``k_pe`` is ``dk[..., DN:]`` summed over heads.
 
     The caller guarantees well-formed offsets, or passes ``validate_inputs=True``, which
     checks them on the CPU on every call.
@@ -407,8 +403,9 @@ class MLAVarlenBwdOp(Op):
                 from 0 to ``T_kv``, nondecreasing.
 
         Returns:
-            ``dq`` ``(T_q, H, D_qk)``, ``dk`` ``(T_kv, H, D_qk)`` and ``dv``
-            ``(T_kv, H, D_v)``, in the query dtype.
+            dq: Gradient of ``q``, ``(T_q, H, D_qk)``, in the query dtype.
+            dk: Gradient of ``k``, ``(T_kv, H, D_qk)``, in the query dtype.
+            dv: Gradient of ``v``, ``(T_kv, H, D_v)``, in the query dtype.
         """
         inputs = tuple(
             tensor.contiguous() for tensor in (q, k, v, o, do, lse, cu_seqlens_q, cu_seqlens_kv)

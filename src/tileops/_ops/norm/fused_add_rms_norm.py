@@ -12,34 +12,21 @@ __all__ = ["FusedAddRMSNormFwdOp"]
 
 
 class FusedAddRMSNormFwdOp(Op):
-    """Fused residual addition and RMS Normalization operator.
-
-    Computes the residual sum followed by RMS normalization in a single
-    fused kernel:
+    r"""Residual addition followed by RMS Normalization.
 
     $$
-    \\begin{aligned}
-    r &= x + \\mathrm{residual} \\\\
-    y &= \\frac{r}{\\sqrt{\\mathrm{mean}(r^2) + \\epsilon}} \\cdot w
-    \\end{aligned}
+    \begin{aligned}
+    r &= x + \mathrm{residual} \\
+    y &= \frac{r}{\sqrt{\mathrm{mean}(r^2) + \epsilon}} \cdot w
+    \end{aligned}
     $$
 
-    Returns dual outputs ``(y, residual_out)`` so downstream residual connections can
-    reuse the pre-norm sum without recomputation.
+    Returns ``(y, residual_out)``, where ``residual_out`` is ``r`` in the input dtype. By default
+    the normalization uses ``r`` rounded to the input dtype; ``round_before_norm=False`` uses the
+    float32 sum. ``zero_centered`` scales by ``1 + w`` in float32.
 
-    By default, normalization uses the sum rounded to the input dtype. Set
-    ``round_before_norm=False`` to use the float32 sum for both the numerator and
-    the mean square. Both modes return ``residual_out`` in the input dtype.
-
-    Independently, ``zero_centered`` scales by ``1 + w`` in float32.
-
-    Supported dtypes:
-        ``torch.float16``, ``torch.bfloat16``.
-
-    Note:
-        Supports arbitrary leading dimensions (3-D+) via flatten/unflatten.
-        Handles non-contiguous inputs and masks the tail of unaligned rows.
-
+    Supports ``float16`` and ``bfloat16``, any number of leading dimensions, non-contiguous
+    inputs and any hidden size.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -77,15 +64,15 @@ class FusedAddRMSNormFwdOp(Op):
 
         Args:
             input: Input tensor of shape ``(*leading, N)``.
-            residual: Residual tensor of the same shape as *input*.
-            weight: Affine scale of shape $[N]$.
+            residual: Residual tensor of the same shape as ``input``.
+            weight: Affine scale of shape ``[N]``.
 
         Returns:
-            ``(y, residual_out)``, where *residual_out* is ``input + residual``, both of the
-            same shape as *input*.
+            y: The normalized sum, shaped like ``input``.
+            residual_out: ``input + residual``, shaped like ``input``.
 
         Raises:
-            ValueError: Dtypes or shapes disagree. Raised by the generated signature checks.
+            ValueError: The dtypes or shapes disagree.
         """
         n = input.shape[-1]
         # Handed over as the manifest declares it; the layout a kernel wants is its own business.

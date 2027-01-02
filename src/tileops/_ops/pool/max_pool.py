@@ -67,14 +67,14 @@ class _MaxPoolFwdOpBase(_WindowPoolFwdOpBase):
         super().__init__(target=target)
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        """Pool ``input``.
+        r"""Pool ``input``.
 
         Args:
-            input: Input, $[N \\times C]$ followed by ``ndim`` spatial axes.
+            input: Input, ``[N, C]`` followed by ``ndim`` spatial axes.
 
         Returns:
-            A new tensor of the pooled maximums, $[N \\times C]$ followed by the ``ndim``
-            pooled extents, in the dtype of ``input``.
+            A new tensor of the pooled maximums, ``[N, C]`` followed by the ``ndim``
+                pooled extents, in the dtype of ``input``.
         """
         return self._pool(input)
 
@@ -86,16 +86,17 @@ class _MaxPoolIndicesFwdOpBase(_MaxPoolFwdOpBase):
     """Max pooling that also returns where each maximum came from."""
 
     def forward(self, input: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Pool ``input`` and return where each maximum came from.
+        r"""Pool ``input`` and return where each maximum came from.
 
         Args:
-            input: Input, $[N \\times C]$ followed by ``ndim`` spatial axes, float16,
+            input: Input, ``[N, C]`` followed by ``ndim`` spatial axes, float16,
                 bfloat16 or float32.
 
         Returns:
-            ``output``, $[N \\times C]$ followed by the ``ndim`` pooled extents, in the
-            input dtype, and ``indices``, int64 of the same shape: the flat position of each
-            maximum within its ``(n, c)`` plane.
+            output: ``[N, C]`` followed by the ``ndim`` pooled extents, in the input
+                dtype.
+            indices: int64, shaped like ``output``: the flat position of each maximum within
+                its ``(n, c)`` plane.
         """
         return super().forward(input)
 

@@ -15,39 +15,26 @@ __all__ = ["MoEGroupedGEMMMXFP4FwdOp"]
 
 
 class MoEGroupedGEMMMXFP4FwdOp(_ScaledGroupedGEMMOp):
-    """MXFP4 GEMM per expert over its rows: ``out[rows of g] = a[rows of g] @ b[g]^T``.
+    r"""MXFP4 GEMM per expert over its rows: ``out[rows of g] = a[rows of g] @ b[g]^T``.
 
-    ``a`` holds the expert rows in ``float8_e4m3fn`` with one scale per row and 128 columns
-    (``a_scale``, ``a``'s shape with ``K / 128`` columns). ``b`` is ``[E, N, K / 2]`` ``uint8``,
-    two e2m1 (FP4) codes per byte along K, the even k in the low nibble, with one scale per 32
-    of K (``b_scale``, ``[E, N, K / 32]``). Both scales are ``float8_e8m0fnu`` (Microscaling,
-    MX, power-of-two scales) or both ``float32``; ``K`` is a multiple of 128. The layout places
-    the rows and fixes ``layout_metadata`` as ``MoEGroupedGEMMFwdOp``'s does; ``out`` is
-    ``a``'s shape with ``N`` columns.
+    ``a`` holds the expert rows in ``float8_e4m3fn`` with one scale per row and 128 columns.
+    ``b`` is ``[E, N, K / 2]`` ``uint8``, two e2m1 (FP4) codes per byte along K, the even k in
+    the low nibble, with one scale per 32 of K. Both scales are ``float8_e8m0fnu``
+    (Microscaling, MX) or both ``float32``. ``K`` is a multiple of 128. The layout places the
+    rows and fixes ``layout_metadata`` as in ``MoEGroupedGEMMFwdOp``. Output is ``bfloat16``.
 
-    Rows an aligned layout pads with, and a masked slab's rows past its valid count, hold
-    unspecified values in ``out``. The metadata is not checked, since checking would
-    synchronise: a masked count past ``max_m`` is read as ``max_m`` and a negative one as 0,
-    and nothing outside ``out`` is written.
+    Padding rows, and a masked slab's rows past its valid count, are undefined in ``out``. The
+    metadata is not checked: a masked count past ``max_m`` is read as ``max_m``, a negative one
+    as 0, and nothing outside ``out`` is written.
 
-    Each 128-wide K block is contracted on the tensor core, the weights decoded to e4m3 (which
-    holds every e2m1 value), and added into a float32 accumulator under its scales; under
-    float32 scales each 32-wide sub-block is added under its own two scales. No scale product
-    overflows or flushes before it is added. An ``a_scale`` of e8m0 code 0 (``2 ** -127``) may
-    be flushed to zero, and a row under it then loses results below ``K * 2 ** -52``; the
-    accumulator may flush terms and sums below ``2 ** -126`` to zero. The result is written in
-    bfloat16.
-
-    Accuracy: on the valid rows the output matches an fp32 reference that dequantizes both
-    operands under their scales to ``atol = 2e-2 * sqrt(max(1, K / 1024))`` and
-    ``rtol = 2e-2``, the FP8 GEMM bound, where the products do not cancel far below their
-    magnitude. The scales apply to each block's contraction, not to the operands, so the
-    products round apart from the reference's: where large products cancel, the error is
-    relative to their magnitude and may pass that bound, as in ``MoEGroupedGEMMFP8FwdOp``. Where
-    a dequantized value itself passes float32's range (an e8m0 scale of 2 ** 127 on a value of
-    2 or more), the reference is not finite (infinite, or NaN where that value meets a zero)
-    and the output is the sum of the scaled block products, each of which may overflow,
-    rounded to bfloat16.
+    Accuracy: valid rows match a float32 dequantized reference to
+    ``atol = 2e-2 * sqrt(max(1, K / 1024))``, ``rtol = 2e-2``, unless large products cancel; the
+    error is then relative to their magnitude. No scale product overflows or flushes before it
+    is added. An ``a_scale`` of $2^{-127}$ may flush to zero,
+    and a row under it then loses results below $K \cdot 2^{-52}$; float32 terms and sums
+    below $2^{-126}$ may flush to zero. Where a dequantized value passes float32's range, the
+    reference is not finite and the output is the sum of the scaled block products, each of
+    which may overflow, rounded to bfloat16.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -72,14 +59,15 @@ class MoEGroupedGEMMMXFP4FwdOp(_ScaledGroupedGEMMOp):
                 ``K / 128`` columns.
             b: ``uint8`` per-expert weights, ``[E, N, K / 2]``, two e2m1 codes per byte.
             b_scale: Scales of ``b`` in ``a_scale``'s dtype, ``[E, N, K / 32]``.
-            layout_metadata: ``int32`` metadata of the layout (see the class docstring).
+            layout_metadata: ``int32`` metadata of the layout, as ``MoEGroupedGEMMFwdOp``
+                reads it.
             out: Optional preallocated contiguous ``bfloat16`` output, ``a``'s shape with
                 ``N`` columns, written in place and returned; ``None`` allocates one. Must not
                 overlap any input, or a ``ValueError`` is raised before writing.
 
         Returns:
             ``a``'s shape with ``N`` columns in ``bfloat16``; the rows no expert owns are
-            undefined.
+                undefined.
         """
         return self._run(a, a_scale, b, b_scale, layout_metadata, out=out)
 

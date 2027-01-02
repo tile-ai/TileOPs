@@ -16,18 +16,17 @@ __all__ = ["FusedMoESharedExpertFwdOp"]
 
 
 class FusedMoESharedExpertFwdOp(FusedMoE):
-    """Routed MoE FFN plus an optional shared expert, with tensor parallelism (TP) for the
+    r"""Routed MoE FFN plus an optional shared expert, with tensor parallelism (TP) for the
     shared expert.
 
-    The routed half routes and computes as ``FusedMoEFwdOp`` does;
-    ``routed_scaling_factor`` scales the routed output only, once. Passing the shared
-    expert's weights enables the shared expert, a ``silu_and_mul`` MLP.
+    The routed half computes as ``FusedMoEFwdOp`` does; ``routed_scaling_factor`` scales the
+    routed output only, once. Passing the shared expert's weights enables the shared expert, a
+    ``silu_and_mul`` MLP.
 
     When ``tp_size > 1`` the op takes the full shared weights and uses this rank's shard:
-    ``shared_w_gate_up`` $[2F_s \\times H]$ split along dim 0 (column parallel, gate and
-    up halves sharded alike) and ``shared_w_down`` $[H \\times F_s]$ split along dim 1
-    (row parallel). The shared output is then a partial sum that the caller all-reduces
-    across TP ranks. The routed experts are not sharded.
+    ``shared_w_gate_up`` ``[2F_s, H]`` split along dim 0 (gate and up halves sharded alike)
+    and ``shared_w_down`` ``[H, F_s]`` split along dim 1. The shared output is then a
+    partial sum that the caller all-reduces across TP ranks. The routed experts are not sharded.
     """
 
     delegate_types: ClassVar[Mapping[str, type[Op]]] = {
@@ -50,7 +49,7 @@ class FusedMoESharedExpertFwdOp(FusedMoE):
         target: Target = None,
         experts: FusedMoEExpertsFwdOp | None = None,
     ):
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             top_k: K -- experts selected per token.
@@ -95,23 +94,23 @@ class FusedMoESharedExpertFwdOp(FusedMoE):
         shared_w_gate_up: torch.Tensor | None = None,
         shared_w_down: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor | None, torch.Tensor]:
-        """Run shared + routed MoE FFN.
+        """Run the shared and routed MoE FFN.
 
         Args:
-            hidden_states: [T, H] input hidden states.
-            gating_output: [T, E] gating logits.
-            w_gate_up: [E, 2F, H] routed expert gate+up weights.
-            w_down: [E, H, F] routed expert down weights.
-            correction_bias: Optional [E] bias for Kimi K2 / DeepSeek-V3 routing.
-            shared_w_gate_up: [2*F_s, H] shared expert gate+up weights (full, unsharded);
-                passing it enables the shared expert.
-            shared_w_down: [H, F_s] shared expert down weight (full, unsharded), passed
+            hidden_states: ``[T, H]`` input hidden states.
+            gating_output: ``[T, E]`` gating logits.
+            w_gate_up: ``[E, 2F, H]`` routed expert gate and up weights.
+            w_down: ``[E, H, F]`` routed expert down weights.
+            correction_bias: Optional ``[E]`` bias for Kimi K2 / DeepSeek-V3 routing.
+            shared_w_gate_up: ``[2 * F_s, H]`` shared expert gate and up weights (full,
+                unsharded); passing it enables the shared expert.
+            shared_w_down: ``[H, F_s]`` shared expert down weight (full, unsharded), passed
                 with ``shared_w_gate_up``.
 
         Returns:
-            (shared_output, routed_output): tuple of [T, H] tensors.
-                shared_output is None when the shared weights are not passed, and a
-                partial sum when tp_size > 1; the caller all-reduces across TP ranks.
+            shared_output: ``[T, H]``; ``None`` when the shared weights are not passed, and a
+                partial sum to all-reduce across TP ranks when ``tp_size > 1``.
+            routed_output: ``[T, H]``.
         """
         shared_out = None
         if shared_w_gate_up is not None:

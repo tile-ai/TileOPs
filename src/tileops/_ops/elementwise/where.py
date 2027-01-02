@@ -12,11 +12,10 @@ from tileops.contracts.elementwise import ElementwiseCall, WhereFwdInterface
 
 
 class WhereFwdOp(Op):
-    """Where: out = condition ? input : other (with full PyTorch broadcasting).
+    """Select ``input`` where ``condition`` holds and ``other`` elsewhere, with broadcasting.
 
-    Conforms to ``torch.where(condition, input, other)``: ``condition`` is a
-    bool tensor and ``input`` / ``other`` may broadcast with each other and
-    with ``condition`` to produce the output.
+    Conforms to ``torch.where(condition, input, other)``: ``condition`` is a bool tensor,
+    and ``condition``, ``input`` and ``other`` broadcast to the output shape.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {ELEMENTWISE: WhereFwdInterface}

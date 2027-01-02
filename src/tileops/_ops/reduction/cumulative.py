@@ -52,14 +52,12 @@ class CumulativeOp(Op):
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         """Run the scan.
 
-        One call to the operator this op registers: this is as far as dynamo traces.
-
         Args:
             input: Tensor to scan along ``dim``.
 
         Returns:
             A new tensor of the shape of ``input``, in ``dtype`` when given, else in the
-            dtype of ``input``.
+                dtype of ``input``.
         """
         # torch casts the input before it scans. A float32 ``dtype`` is not cast first:
         # widening is exact and the kernel scans in float32 from the input as stored.
@@ -103,15 +101,12 @@ class CumprodFwdOp(CumulativeOp):
     """Cumulative product operator: ``output = cumprod(input, dim)``.
 
     Output has the shape of ``input``, and its dtype or ``dtype`` when one is passed.
-    Alignment padding is handled inside the kernel via masked loads. Rows are dispatched
-    as in :class:`CumsumFwdOp`.
 
-    The products are accumulated in float32 and associated in parallel pieces of the row,
-    as torch's CUDA scan also does. Zeros, NaN, inf and signs in the input reach the
-    output as a serial scan carries them. An over- or underflow does too while every factor
-    of the row is on one side of 1; where a partial product over- or underflows that the
-    serial running product does not, or the reverse, the output may hold an inf, a zero
-    or a NaN where a serial scan does not.
+    Products accumulate in float32 and associate in parallel pieces of the row, as torch's CUDA
+    scan does. Zeros, NaN, inf and signs reach the output as a serial scan carries them, and so
+    does an over- or underflow while every factor of the row is on one side of 1. Otherwise,
+    where a partial product over- or underflows and the serial running product does not, or the
+    reverse, the output may hold an inf, a zero or a NaN where a serial scan does not.
 
     Example:
         ```python linenums="1"

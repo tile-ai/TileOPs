@@ -23,11 +23,10 @@ __all__ = ["IndexedExpertMLPFwdOp"]
 
 
 class IndexedExpertMLPFwdOp(Op):
-    """Route-major expert MLP: what ``FusedMoEExpertsFwdOp`` computes for ``silu_and_mul``
-    without biases, with each of the ``T * K`` routes a row of its expert's GEMM.
+    """Route-major expert MLP for calls with few routes per expert.
 
-    Routes that share an expert read its weights once, so the roofline prices one weight
-    read per distinct expert. Suited to calls with few routes per expert.
+    Computes what ``FusedMoEExpertsFwdOp`` computes for ``silu_and_mul`` without biases. Each of
+    the ``T * K`` routes is a row of its expert's GEMM.
     """
 
     contraction_dtype_from = "D"
@@ -71,21 +70,21 @@ class IndexedExpertMLPFwdOp(Op):
         *,
         out: Tensor | None = None,
     ) -> Tensor:
-        """Run the routed expert MLP and reduce each token's routes.
+        r"""Run the routed expert MLP and reduce each token's routes.
 
         Args:
-            hidden_states: $[T \\times H]$ tokens.
-            w_gate_up: $[E \\times 2F \\times H]$ stacked gate and up weights.
-            w_down: $[E \\times H \\times F]$ down weights.
-            topk_weights: $[T \\times K]$ float32 routing weights.
-            topk_ids: $[T \\times K]$ int32 expert of each route.
-            out: Optional $[T \\times H]$ buffer the result is written into. It must not
+            hidden_states: ``[T, H]`` tokens.
+            w_gate_up: ``[E, 2F, H]`` stacked gate and up weights.
+            w_down: ``[E, H, F]`` down weights.
+            topk_weights: ``[T, K]`` float32 routing weights.
+            topk_ids: ``[T, K]`` int32 expert of each route.
+            out: Optional ``[T, H]`` buffer the result is written into. It must not
                 overlap ``topk_weights``, which the reduction reads while it writes ``out``,
                 or a ``ValueError`` is raised before anything runs.
 
         Returns:
-            The $[T \\times H]$ weighted and reduced result: ``out`` when given, else a new
-            tensor.
+            The ``[T, H]`` weighted and reduced result: ``out`` when given, else a new
+                tensor.
         """
         tokens, top_k = topk_ids.shape
         experts, ffn2, hidden = w_gate_up.shape

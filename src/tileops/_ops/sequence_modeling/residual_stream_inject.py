@@ -18,7 +18,7 @@ __all__ = ["ResidualStreamInjectFwdOp"]
 class ResidualStreamInjectFwdOp(Op):
     """Add the weighted branch to each residual stream, rounding the product to BF16 first.
 
-    The kernel supports four streams with D divisible by four.
+    Supports four streams with ``D`` a multiple of four.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -31,12 +31,12 @@ class ResidualStreamInjectFwdOp(Op):
         """Broadcast a branch over the residual streams.
 
         Args:
-            residual: Contiguous BF16 residual [T,S,D].
-            branch: Contiguous BF16 branch output [T,D].
-            injection: Contiguous BF16 weights [T,S,1].
+            residual: Contiguous BF16 residual ``[T, S, D]``.
+            branch: Contiguous BF16 branch output ``[T, D]``.
+            injection: Contiguous BF16 weights ``[T, S, 1]``.
 
         Returns:
-            Updated BF16 residual [T,S,D].
+            Updated BF16 residual ``[T, S, D]``.
         """
         return self.kernel_for(
             "inject",

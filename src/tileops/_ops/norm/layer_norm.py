@@ -15,20 +15,16 @@ __all__ = ["LayerNormFwdOp"]
 
 
 class LayerNormFwdOp(_LayerNormFamilyOp):
-    """Layer Normalization operator.
-
-    Computes layer normalization over the trailing ``normalized_shape`` axes:
+    r"""Layer Normalization over the trailing ``normalized_shape`` axes.
 
     $$
-    y = \\frac{x - \\mathrm{E}[x]}{\\sqrt{\\mathrm{Var}[x] + \\epsilon}}
-    \\cdot w + b
+    y = \frac{x - \mathrm{E}[x]}{\sqrt{\mathrm{Var}[x] + \epsilon}} \cdot w + b
     $$
 
-    Follows `torch.nn.functional.layer_norm`: an absent ``weight`` scales by one and an
-    absent ``bias`` shifts by zero.
+    Follows ``torch.nn.functional.layer_norm``: an absent ``weight`` scales by one and an absent
+    ``bias`` shifts by zero.
 
-    Supported dtypes:
-        ``torch.float32``, ``torch.float16``, ``torch.bfloat16``.
+    Supports ``float32``, ``float16`` and ``bfloat16``.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -68,6 +64,6 @@ class LayerNormFwdOp(_LayerNormFamilyOp):
             bias: Affine shift of shape ``normalized_shape``, or ``None``.
 
         Returns:
-            Normalized tensor of the same shape as *input*.
+            Normalized tensor of the same shape as ``input``.
         """
         return self._launch(math.prod(self.normalized_shape), input, weight, bias)

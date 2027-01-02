@@ -4,27 +4,27 @@ from tileops._ops.elementwise._base import _BinaryPredicateOp, _UnaryPredicateOp
 
 
 class EqFwdOp(_BinaryPredicateOp):
-    """Element-wise equality with broadcast: y = (a == b)."""
+    """Element-wise equality with broadcast: ``y = (a == b)``."""
 
 
 class NeFwdOp(_BinaryPredicateOp):
-    """Element-wise not-equal with broadcast: y = (a != b)."""
+    """Element-wise not-equal with broadcast: ``y = (a != b)``."""
 
 
 class GtFwdOp(_BinaryPredicateOp):
-    """Element-wise greater-than with broadcast: y = (a > b)."""
+    """Element-wise greater-than with broadcast: ``y = (a > b)``."""
 
 
 class LtFwdOp(_BinaryPredicateOp):
-    """Element-wise less-than with broadcast: y = (a < b)."""
+    """Element-wise less-than with broadcast: ``y = (a < b)``."""
 
 
 class GeFwdOp(_BinaryPredicateOp):
-    """Element-wise greater-equal with broadcast: y = (a >= b)."""
+    """Element-wise greater-equal with broadcast: ``y = (a >= b)``."""
 
 
 class LeFwdOp(_BinaryPredicateOp):
-    """Element-wise less-equal with broadcast: y = (a <= b)."""
+    """Element-wise less-equal with broadcast: ``y = (a <= b)``."""
 
 
 class IsnanFwdOp(_UnaryPredicateOp):

@@ -14,34 +14,25 @@ __all__ = ["FusedTopKFwdOp"]
 
 
 class FusedTopKFwdOp(Op):
-    """Mixture-of-Experts (MoE) top-k routing operator: each token's expert weights and ids.
+    """Mixture-of-Experts (MoE) top-k routing: each token's expert weights and ids.
 
-    Applies scoring (softmax, sigmoid or ``sqrt(softplus(x))``) to router logits and selects
-    the top-k experts per token, or takes each token's experts from ``expert_ids``. Scoring
-    and selection run in float32 whatever the logits dtype, with fast-math transcendentals,
-    so a score can differ from torch's float32 score by a few ulp: an expert, or a group,
-    whose selection score is within 1e-5 relative plus 1e-6 absolute of the last one kept
-    may be kept in its place; a selection that is not that close matches the float32
-    reference, ties to the lower index. A NaN score ranks above every number, as in
-    ``torch.topk``, and every row returns ``top_k`` distinct experts. The weights are
-    within 1e-4 (relative) of the float32 scores of the experts returned.
+    Scores router logits (softmax, sigmoid or ``sqrt(softplus(x))``) and selects the top-k
+    experts per token, or takes them from ``expert_ids``. Scoring runs in float32. An expert or
+    group within 1e-5 relative plus 1e-6 absolute of the last one kept may replace it; otherwise
+    selection matches the float32 reference, ties to the lower index. NaN ranks above every
+    number. Every row returns ``top_k`` distinct experts. Weights are within 1e-4 relative of
+    the float32 scores.
 
-    With ``num_expert_group > 1`` it is DeepSeek grouped routing: the E experts split into
-    ``num_expert_group`` groups of ``E / num_expert_group`` consecutive experts, each group is
-    scored by the sum of its two best biased scores when ``correction_bias`` is passed and by
-    its best score otherwise, the ``topk_group`` best groups are kept (ties to the lower group
-    index), and the top-k experts are selected inside them; an expert of a dropped group scores
-    -inf there, so it ties with a kept expert scoring -inf. The returned weights are the
-    unbiased scores of the selected experts, renormalized when ``renormalize``, times
-    ``routed_scaling_factor``. ``num_expert_group=1`` selects over all experts.
+    With ``num_expert_group > 1`` (DeepSeek grouped routing) each group of consecutive experts is
+    scored by the sum of its two best biased scores with ``correction_bias``, else by its best
+    score; top-k is selected inside the ``topk_group`` best groups, ties to the lower group
+    index. An expert of a dropped group scores -inf, so it ties with a kept expert scoring
+    -inf. Weights are the unbiased scores, renormalized when ``renormalize``, times
+    ``routed_scaling_factor``.
 
-    ``scoring_func="sqrtsoftplus"`` and ``expert_ids`` follow DeepSeek-V4-Flash's gate. With
-    ``expert_ids`` nothing is selected, the correction bias is not read, and the weights are the
-    scores of the given experts. Under sigmoid scoring a logit below about -87, whose float32
-    score is subnormal, scores 0, and a renormalized row of only such logits returns NaN
-    weights. The in-tree kernel adds a correction bias to sigmoid and sqrt-softplus scores only:
-    a softmax call that selects with a bias raises ``OpNotAvailableError`` when a kernel is
-    selected.
+    ``scoring_func="sqrtsoftplus"`` and ``expert_ids`` follow DeepSeek-V4-Flash's gate. Under
+    sigmoid, a logit below about -87 scores 0; a renormalized row of only such logits
+    returns NaN. Softmax selection with a ``correction_bias`` raises ``OpNotAvailableError``.
 
     Example:
         ```python linenums="1"
@@ -67,7 +58,7 @@ class FusedTopKFwdOp(Op):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             top_k: Number of experts to select per token K.
@@ -103,13 +94,15 @@ class FusedTopKFwdOp(Op):
         """Run top-k routing.
 
         Args:
-            gating_output: [T, E] router logits (bf16, fp16, or float32).
-            correction_bias: [E] float32 per-expert bias, or None.
-            expert_ids: [T, K] int32 experts chosen by the caller, or None to select them.
+            gating_output: ``[T, E]`` router logits, ``bfloat16``, ``float16`` or ``float32``.
+            correction_bias: ``[E]`` ``float32`` per-expert bias added for selection only, or
+                ``None``. Not read with ``expert_ids``.
+            expert_ids: ``[T, K]`` ``int32`` experts chosen by the caller, or ``None`` to select
+                them. With it, the weights are the scores of the given experts.
 
         Returns:
-            topk_weights: [T, K] float32, times ``routed_scaling_factor``.
-            topk_ids:     [T, K] int32.
+            topk_weights: ``[T, K]`` ``float32``, times ``routed_scaling_factor``.
+            topk_ids: ``[T, K]`` ``int32``.
         """
         num_tokens, num_experts = gating_output.shape
         kernel = self.kernel_for(

@@ -38,25 +38,25 @@ __all__ = [
 
 
 class HyperConnectionPreFwdOp(Op):
-    """The pre step of a manifold hyper-connection, as DeepSeek-V4-Flash ``Block.hc_pre`` runs it.
+    r"""The pre step of a manifold hyper-connection, as DeepSeek-V4-Flash ``Block.hc_pre`` runs it.
 
-    Per token, ``x`` is the ``n`` streams of ``residual`` flattened to ``n * C`` values in
-    float32, and
+    Per token, ``x`` is the ``n`` streams of ``residual`` flattened to ``n * C`` float32 values,
+    and
 
     $$
-    m = (x\\, fn^T) \\cdot \\mathrm{rsqrt}(\\mathrm{mean}(x^2) + \\epsilon_{rms})
+    m = (x\, fn^T) \cdot \mathrm{rsqrt}(\mathrm{mean}(x^2) + \epsilon_{rms})
     $$
 
     splits into ``n`` pre, ``n`` post and ``n * n`` comb logits, each times its ``hc_scale``
-    entry plus ``hc_base``. ``pre = sigmoid + hc_pre_eps`` and ``post_mix = sigmoid *
-    hc_post_mult_value``. ``comb_mix`` is a row softmax plus ``hc_sinkhorn_eps``, then a
-    column normalization and ``sinkhorn_repeat - 1`` row-then-column normalizations, each
-    dividing by the sum plus ``hc_sinkhorn_eps``. ``layer_input = sum_i pre_i * residual_i``,
-    rounded once to bfloat16.
+    entry plus ``hc_base``. ``pre = sigmoid + hc_pre_eps`` and
+    ``post_mix = sigmoid * hc_post_mult_value``. ``comb_mix`` is a row softmax plus
+    ``hc_sinkhorn_eps``, then a column normalization and ``sinkhorn_repeat - 1``
+    row-then-column normalizations, each dividing by the sum plus ``hc_sinkhorn_eps``.
+    ``layer_input = sum_i pre_i * residual_i``, rounded once to bfloat16.
 
     The projection is as accurate as a float32 matrix product: ``fn`` takes part as three
-    bfloat16 terms whose sum is its float32 value. A residual whose stream axis has stride 0,
-    one stream broadcast to all ``n`` as the first block's is, is read as that one stream.
+    bfloat16 terms whose sum is its float32 value. A residual whose stream axis has
+    stride 0 (one stream broadcast to all ``n``) is read as that one stream.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -73,7 +73,7 @@ class HyperConnectionPreFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes are taken from each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             rms_eps: Added to the mean square before the root.
@@ -107,8 +107,9 @@ class HyperConnectionPreFwdOp(Op):
             hc_base: ``(n * n + 2 * n,)`` float32 biases of the logits.
 
         Returns:
-            ``post_mix`` ``(*S, n, 1)`` float32, ``comb_mix`` ``(*S, n, n)`` float32 and
-            ``layer_input`` ``(*S, C)`` bfloat16.
+            post_mix: ``(*S, n, 1)`` float32.
+            comb_mix: ``(*S, n, n)`` float32.
+            layer_input: ``(*S, C)`` bfloat16.
         """
         fn = fn.contiguous()
         hc_scale = hc_scale.contiguous()
@@ -131,19 +132,17 @@ class HyperConnectionPreFwdOp(Op):
 
 
 class HyperConnectionPostFwdOp(Op):
-    """Mix a block's output back into the ``n`` residual streams of a manifold hyper-connection.
+    r"""Mix a block's output back into the ``n`` residual streams of a manifold hyper-connection.
 
     Per token, output stream ``j`` is
-    $post\\_layer\\_mix_j \\cdot x + \\sum_i comb\\_res\\_mix_{i, j} \\cdot residual_i$, summed in
-    float32 and rounded once to ``bfloat16``. This is DeepSeek-V4-Flash ``inference/model.py``
-    ``Block.hc_post`` after each attention and MoE block, with ``post_layer_mix`` and
-    ``comb_res_mix`` the ``post`` and ``comb`` the pre step produced; ``comb_res_mix`` is read
-    by column, ``comb_res_mix[i, j]`` weighting input stream ``i`` in output stream ``j``.
+    $post\_layer\_mix_j \cdot x + \sum_i comb\_res\_mix_{i, j} \cdot residual_i$, summed in
+    float32 and rounded once to ``bfloat16``. This is DeepSeek-V4-Flash ``Block.hc_post``, with
+    ``post_layer_mix`` and ``comb_res_mix`` the ``post`` and ``comb`` the pre step produced.
+    ``comb_res_mix[i, j]`` weights input stream ``i`` in output stream ``j``.
 
-    The mixes are ``float32`` or ``bfloat16``; GLM-5.3-Flash rounds them to ``bfloat16``
-    before mixing, and passing them so gives its mix computed in float32. Elements are
-    summed in another order than a reference summing the streams first, so an output can
-    differ from it by one ``bfloat16`` rounding.
+    The mixes are ``float32`` or ``bfloat16``. GLM-5.3-Flash passes them rounded to ``bfloat16``.
+    An output can differ by one ``bfloat16`` rounding from a reference that sums the streams
+    first.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -160,16 +159,16 @@ class HyperConnectionPostFwdOp(Op):
         """Mix ``x`` into the residual streams.
 
         Args:
-            x: The block output, $[*S \\times C]$ ``bfloat16``.
-            residual: The ``n`` streams the block read, $[*S \\times n \\times C]$
+            x: The block output, ``[*S, C]`` ``bfloat16``.
+            residual: The ``n`` streams the block read, ``[*S, n, C]``
                 ``bfloat16``.
-            post_layer_mix: Each output stream's weight of ``x``, $[*S \\times n \\times 1]$,
+            post_layer_mix: Each output stream's weight of ``x``, ``[*S, n, 1]``,
                 ``float32`` or ``bfloat16``.
             comb_res_mix: Input stream ``i``'s weight in output stream ``j`` at ``[i, j]``,
-                $[*S \\times n \\times n]$, in ``post_layer_mix``'s dtype.
+                ``[*S, n, n]``, in ``post_layer_mix``'s dtype.
 
         Returns:
-            The ``n`` new streams, $[*S \\times n \\times C]$ ``bfloat16``.
+            The ``n`` new streams, ``[*S, n, C]`` ``bfloat16``.
 
         Example:
             ```python linenums="1"
@@ -200,28 +199,25 @@ class HyperConnectionPostFwdOp(Op):
 
 
 class HyperConnectionPostPreFwdOp(Op):
-    """The seam between two blocks of a manifold hyper-connection: block ``i``'s post mix,
-    block ``i + 1``'s pre step on the streams it made, then that block's input RMSNorm.
+    """Block ``i``'s hyper-connection post mix, block ``i + 1``'s pre step on the streams it made,
+    and that block's input RMSNorm.
 
-    Per token, ``residual_out`` is ``HyperConnectionPostFwdOp`` of ``x``, ``residual`` and the
-    two input mixes; ``post_mix``, ``comb_mix`` and the stream sum are
-    ``HyperConnectionPreFwdOp`` of ``residual_out``; and ``layer_input`` is the stream sum
-    RMS-normalized and scaled by ``norm_weight``, as ``RMSNormFwdOp`` computes it. The mixes
-    are read and written in one dtype, ``float32`` (DeepSeek-V4-Flash) or ``bfloat16``
-    (GLM-5.3-Flash, which rounds them before the post mix); ``bfloat16`` output mixes are the
-    ``float32`` ones rounded once.
+    Per token, ``residual_out`` is ``HyperConnectionPostFwdOp`` of ``x``, ``residual`` and the two
+    input mixes; ``post_mix``, ``comb_mix`` and the stream sum are ``HyperConnectionPreFwdOp`` of
+    ``residual_out``; ``layer_input`` is the stream sum normalized by ``RMSNormFwdOp`` with
+    ``norm_weight``. The mixes are read and written in one dtype, ``float32`` (DeepSeek-V4-Flash)
+    or ``bfloat16`` (GLM-5.3-Flash); ``bfloat16`` output mixes are the ``float32`` ones rounded
+    once.
 
-    A call of one or two tokens equals the three ops in turn bitwise. A longer call equals
-    them bitwise but for ``layer_input``, whose squares are summed in another order than
-    ``RMSNormFwdOp``'s, so an element can differ from it by one ``bfloat16`` rounding.
+    Calls of one or two tokens equal the three ops bitwise. Longer calls do too, except that a
+    ``layer_input`` element can differ by one ``bfloat16`` rounding.
 
-    ``pdl=True`` launches a call of one or two tokens as a programmatic dependent launch
-    (PDL): it may start while earlier kernels on the stream still run, reads ``fn`` at once,
-    waits for the kernel before it before reading any other input, and lets the next kernel
-    start early. ``fn`` must therefore hold its value before the call is queued, as a weight
-    does: no kernel queued before the call may still be writing it. Its results are bitwise
-    those without it; longer calls ignore it.
-    The next kernel on the stream must wait for this one, as ``Op`` states.
+    ``pdl=True`` launches a call of one or two tokens as a programmatic dependent launch (PDL): it
+    may start while earlier kernels on the stream run, with bitwise-equal results. Such a call reads
+    ``fn`` at once and waits for the kernel before it before reading any other input, so ``fn`` must
+    hold its value before the call is queued: no kernel queued before the call may still be writing
+    it. Longer calls ignore it. The next kernel on the stream must wait for this one, as ``Op``
+    states.
     """
 
     launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
@@ -241,7 +237,7 @@ class HyperConnectionPostPreFwdOp(Op):
         target: Target = None,
         pdl: bool = False,
     ) -> None:
-        """Build the op. Shapes are taken from each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             rms_eps: Added to the streams' mean square before the root in the pre step.
@@ -275,8 +271,8 @@ class HyperConnectionPostPreFwdOp(Op):
         hc_base: torch.Tensor,
         norm_weight: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Mix block ``i``'s output into the streams and the new streams down to block
-        ``i + 1``'s normalized input.
+        """Mix block ``i``'s output into the streams, and the new streams down to block ``i + 1``'s
+        normalized input.
 
         Args:
             x: Block ``i``'s output, ``(*S, C)`` bfloat16.
@@ -290,9 +286,10 @@ class HyperConnectionPostPreFwdOp(Op):
             norm_weight: Block ``i + 1``'s ``(C,)`` bfloat16 input-norm weight.
 
         Returns:
-            ``residual_out`` ``(*S, n, C)`` bfloat16, block ``i + 1``'s ``post_mix``
-            ``(*S, n, 1)`` and ``comb_mix`` ``(*S, n, n)`` in the input mixes' dtype, and its
-            ``layer_input`` ``(*S, C)`` bfloat16.
+            residual_out: ``(*S, n, C)`` bfloat16.
+            post_mix: Block ``i + 1``'s ``(*S, n, 1)``, in the input mixes' dtype.
+            comb_mix: Block ``i + 1``'s ``(*S, n, n)``, in the input mixes' dtype.
+            layer_input: Block ``i + 1``'s normalized input, ``(*S, C)`` bfloat16.
 
         Example:
             ```python linenums="1"
@@ -338,16 +335,15 @@ class HyperConnectionPostPreFwdOp(Op):
 
 
 class HyperConnectionHeadFwdOp(Op):
-    """Collapse the ``n`` residual streams of a manifold hyper-connection into one, before the
+    r"""Collapse the ``n`` residual streams of a manifold hyper-connection into one, before the
     LM head.
 
     Per token, with ``x`` the ``n`` streams flattened to ``n * C`` float32 values,
-    $pre = \\sigma((x \\cdot hc\\_fn^T) / \\sqrt{mean(x^2) + rms\\_norm\\_eps} \\cdot hc\\_scale +
-    hc\\_base) + hc\\_eps$ and the output is $\\sum_i pre_i \\cdot hidden\\_states_i$, summed in
-    float32 and rounded once to ``bfloat16``. This is DeepSeek-V4-Flash ``inference/model.py``
-    ``ParallelHead.hc_head``; GLM-5.3-Flash differs in its ``rms_norm_eps``. The dots and
-    square sum are reduced in another order than the reference's matrix product, so an
-    output can differ from it by one ``bfloat16`` rounding.
+    $pre = \sigma((x \cdot hc\_fn^T) / \sqrt{mean(x^2) + rms\_norm\_eps} \cdot hc\_scale +
+    hc\_base) + hc\_eps$ and the output is $\sum_i pre_i \cdot hidden\_states_i$, summed in
+    float32 and rounded once to ``bfloat16``. This is DeepSeek-V4-Flash ``ParallelHead.hc_head``;
+    GLM-5.3-Flash differs in its ``rms_norm_eps``. An output can differ from the reference by
+    one ``bfloat16`` rounding.
     """
 
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
@@ -355,7 +351,7 @@ class HyperConnectionHeadFwdOp(Op):
     }
 
     def __init__(self, rms_norm_eps: float, hc_eps: float, *, target: Target = None):
-        """Build the op. Shapes are taken from each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             rms_norm_eps: Added to the mean square of a token's streams before the root.
@@ -377,14 +373,14 @@ class HyperConnectionHeadFwdOp(Op):
         """Collapse each token's streams.
 
         Args:
-            hidden_states: The ``n`` streams, $[*S \\times n \\times C]$ ``bfloat16``.
+            hidden_states: The ``n`` streams, ``[*S, n, C]`` ``bfloat16``.
             hc_fn: The projection giving each stream's weight logit,
-                $[n \\times n C]$ ``float32``.
-            hc_scale: The logits' scale, $[1]$ ``float32``.
-            hc_base: Each stream's logit bias, $[n]$ ``float32``.
+                ``[n, n C]`` ``float32``.
+            hc_scale: The logits' scale, ``[1]`` ``float32``.
+            hc_base: Each stream's logit bias, ``[n]`` ``float32``.
 
         Returns:
-            The collapsed stream, $[*S \\times C]$ ``bfloat16``.
+            The collapsed stream, ``[*S, C]`` ``bfloat16``.
 
         Example:
             ```python linenums="1"
