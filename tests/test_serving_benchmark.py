@@ -25,6 +25,7 @@ from scripts.serving.sglang_engine import SGLangEngine
 from scripts.serving.snapshot import SNAPSHOT_FILE, collect, past_nights
 from scripts.serving.summary import MAX_GAP, history_entry, judge, score_facts, summarize
 from scripts.serving.targets import TARGETS
+from scripts.serving.vllm_engine import VLLMEngine
 from scripts.serving.workloads import CASES, SCENARIOS, Prompt, Tokenizer
 
 pytestmark = pytest.mark.smoke
@@ -344,14 +345,15 @@ def test_a_killed_run_still_has_a_headline():
 def test_a_target_without_a_readable_result_is_missing(tmp_path, content):
     if content is not None:
         (tmp_path / "result.json").write_text(content)
-    assert [m["target"] for m in collect(tmp_path)["missing"]] == [_TARGET]
+    assert [m["target"] for m in collect(tmp_path)["missing"]] == list(TARGETS)
 
 
 def test_the_snapshot_holds_every_readable_target(tmp_path):
     for name, content in (("good", json.dumps(_result())), ("bad", '{"schema_version": 9}')):
         (tmp_path / name).mkdir()
         (tmp_path / name / "result.json").write_text(content)
-    night = collect(tmp_path)
+    assert [m["target"] for m in collect(tmp_path)["missing"]] == ["vllm-qwen3.8-27b"]
+    night = collect(tmp_path, [_TARGET])
     assert (len(night["results"]), night["missing"]) == (1, [])
 
 
@@ -415,21 +417,26 @@ def test_the_needle_and_the_page_prompts_have_their_lengths():
     assert len(needle.ids) == 8192
     assert needle.text.count(CASES["needle-8k"].expect) == 1
     assert needle.text.endswith("Answer with the code only.<assistant>")
-    pages = [CASES[f"page-{n}"].build(_CharTokenizer()) for n in (63, 64, 65)]
-    assert [len(p.ids) for p in pages] == [63, 64, 65]
+    for engine, size in (("sglang", 64), ("vllm", 832)):
+        cases = TARGETS[f"{engine}-qwen3.8-27b"].cases
+        pages = [CASES[c].build(_CharTokenizer()) for c in cases if c.startswith("page-")]
+        assert [len(p.ids) for p in pages] == [size - 1, size, size + 1]
 
 
 class _Reply(BaseHTTPRequestHandler):
-    """A stand-in SGLang: streams the server's ``events``, or answers its ``scores``."""
+    """A stand-in engine: streams the server's ``events``, or answers its ``scores``."""
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.request_body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.send_response(200)
         self.end_headers()
         for event in self.server.events:
             self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
         if self.server.scores:
-            self.wfile.write(json.dumps({"meta_info": self.server.scores}).encode())
+            body = self.server.scores
+            if self.path == "/generate":
+                body = {"meta_info": body}
+            self.wfile.write(json.dumps(body).encode())
 
     def log_message(self, *args):
         pass
@@ -514,6 +521,74 @@ def test_startup_and_graph_use_are_read_from_the_log():
     assert engine.decode_used_graph(log) is None
 
 
+def test_vllm_selects_only_the_plugin_architecture(tmp_path):
+    engine = VLLMEngine()
+    target = TARGETS["vllm-qwen3.8-27b"]
+    for impl in ("native", "tileops"):
+        args = engine.command(tmp_path, 30000, target.server_args, impl=impl)
+        overrides = json.loads(args[args.index("--hf-overrides") + 1])
+        assert overrides.pop("head_dtype") == "float32"
+        assert overrides == (
+            {"architectures": ["TileOpsQwen3_8ForCausalLM"]} if impl == "tileops" else {}
+        )
+        assert bool(engine.environment(impl)["VLLM_PLUGINS"]) == (impl == "tileops")
+
+
+def test_vllm_stream_counts_token_ids_and_checks_final_usage(replies):
+    replies.events = [
+        {"choices": [{"text": "a", "token_ids": [5]}]},
+        {"choices": [{"text": "bc", "token_ids": [6, 7], "finish_reason": "length"}]},
+        {
+            "choices": [],
+            "usage": {
+                "completion_tokens": 3,
+                "prompt_tokens": 2,
+                "prompt_tokens_details": {"cached_tokens": 0},
+            },
+        },
+    ]
+
+    def generate():
+        return VLLMEngine().generate(replies.server_port, [1, 2], 3, ignore_eos=True, timeout_s=10)
+
+    reply = generate()
+    assert reply.output_ids == [5, 6, 7] and reply.output_text == "abc"
+    assert [n for _, n in reply.arrivals] == [1, 3]
+    assert (reply.prompt_tokens, reply.cached_tokens) == (2, 0)
+    replies.events.pop()
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        generate()
+
+
+def test_vllm_scores_first_and_last_generated_tokens(replies):
+    choice = {
+        "prompt_token_ids": [1, 2, 3, 4],
+        "prompt_logprobs": [
+            None,
+            {"2": {"logprob": -0.8}},
+            {"3": {"logprob": -1.2}, "5": {"logprob": -0.7}},
+            {"4": {"logprob": -0.3}},
+        ],
+    }
+    replies.scores = {"choices": [choice]}
+    engine = VLLMEngine()
+    scores = engine.score(replies.server_port, [1, 2], [3, 4], 10)
+    assert scores == TokenScores([-1.2, -0.3], [5, 4], [-0.7, -0.3])
+    assert replies.request_body["prompt"] == [1, 2, 3, 4]
+    choice["prompt_token_ids"][-1] = 7
+    with pytest.raises(RuntimeError, match="different prompt"):
+        engine.score(replies.server_port, [1, 2], [3, 4], 10)
+
+
+def test_vllm_uses_decode_runtime_stats_only():
+    engine = VLLMEngine()
+    log = "Capture sizes: [1]\n| 831 | 831 | 0 | NONE | 1 |\n"
+    assert engine.decode_used_graph(log) is None
+    log += "| 1 | 1 | 0 | FULL | 12 |\n"
+    assert engine.decode_used_graph(log) is True
+    assert engine.decode_used_graph(log + "| 1 | 1 | 0 | NONE | 2 |") is False
+
+
 class _FakeEngine(SGLangEngine):
     """An engine whose server only writes a log, and whose answers need no server."""
 
@@ -528,7 +603,7 @@ class _FakeEngine(SGLangEngine):
     def version(self):
         return "0"
 
-    def command(self, model_path, port, args):
+    def command(self, model_path, port, args, *, impl):
         script = (
             "import os, time\n"
             f"if {self.native_compiles} or os.environ['SGLANG_PLUGINS'] == 'tileops':\n"
@@ -617,7 +692,7 @@ def test_a_run_times_both_models_and_scores_every_answer(fake_run):
 
 def test_a_server_that_exits_before_it_is_ready_ends_the_run(fake_run):
     engine = _FakeEngine()
-    engine.command = lambda *args: [sys.executable, "-c", "raise SystemExit(3)"]
+    engine.command = lambda *args, **kwargs: [sys.executable, "-c", "raise SystemExit(3)"]
     result = fake_run(engine)
     assert "exited with code 3" in result["run"]["error"]
 

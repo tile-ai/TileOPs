@@ -254,8 +254,7 @@ _CASES = (
         build=_needle,
         expect="7391-KESTREL",
     ),
-    # One token short of a 64-token KV page, a full page and one past it. 130 output tokens cross
-    # two more page ends in decode.
+    # Prompts around the first page boundary in SGLang (64) and vLLM (832).
     *(
         Case(
             id=f"page-{n}",
@@ -265,7 +264,7 @@ _CASES = (
             build=_first_tokens(n),
             ignore_eos=True,
         )
-        for n in (63, 64, 65)
+        for n in (63, 64, 65, 831, 832, 833)
     ),
 )
 

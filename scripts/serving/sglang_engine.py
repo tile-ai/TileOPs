@@ -9,10 +9,9 @@ import re
 import time
 import urllib.request
 from collections.abc import Iterator, Sequence
-from datetime import datetime
 from pathlib import Path
 
-from scripts.serving.engine import Compile, Generation, Startup, TokenScores
+from scripts.serving.engine import Generation, Startup, TokenScores, tilelang_compiles
 
 
 class SGLangEngine:
@@ -21,7 +20,7 @@ class SGLangEngine:
     def version(self) -> str:
         return importlib.metadata.version("sglang")
 
-    def command(self, model_path: Path, port: int, args: Sequence[str]) -> list[str]:
+    def command(self, model_path: Path, port: int, args: Sequence[str], *, impl: str) -> list[str]:
         # The shortest answer must log at least one decode line, which names the CUDA graph.
         where = ["--model-path", str(model_path), "--port", str(port), "--decode-log-interval", "8"]
         return ["sglang", "serve", *where, *args]
@@ -41,19 +40,7 @@ class SGLangEngine:
             kv_cache_gib=float(pool[1]) + float(pool[2]) if pool else None,
         )
 
-    def compiles(self, log: str) -> list[Compile]:
-        line = (
-            r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) "
-            r".*TileLang (begins|completes) to compile kernel `([^`]+)`"
-        )
-        found, begun = [], {}
-        for time_, event, kernel in re.findall(line, log):
-            at = datetime.fromisoformat(time_)
-            if event == "begins":
-                begun[kernel] = at
-            else:
-                found.append(Compile(kernel, (at - begun.pop(kernel, at)).total_seconds()))
-        return found
+    compiles = staticmethod(tilelang_compiles)
 
     def decode_used_graph(self, log: str) -> bool | None:
         used = re.findall(r"Decode batch.*cuda graph: (True|False)", log)

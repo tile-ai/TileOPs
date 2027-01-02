@@ -3,6 +3,11 @@ name: Serving
 # Serves real checkpoints through the engine plugins: right answers and request times.
 on:
   workflow_dispatch:
+    inputs:
+      include_vllm:
+        description: Also serve Qwen3.8-27B on the vLLM GPU runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,17 +19,15 @@ concurrency:
 
 jobs:
   serve:
-    name: serve (${{ matrix.target }})
+    name: serve (${{ matrix.engine }}-qwen3.8-27b)
     if: ${{ github.repository == 'tile-ai/TileOPs' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: sglang-qwen3.8-27b
-            engine: sglang
+        engine: ${{ fromJSON(inputs.include_vllm && '["sglang", "vllm"]' || '["sglang"]') }}
     timeout-minutes: 95
     # The pool's host mounts the checkpoints and sets TILEOPS_MODEL_ROOT.
-    runs-on: [self-hosted, tile-ops, serving]
+    runs-on: [self-hosted, tile-ops, "${{ matrix.engine == 'vllm' && 'serving-vllm' || 'serving' }}"]
     steps:
       - name: Checkout code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -44,7 +47,7 @@ jobs:
 
       - name: Serve and measure
         env:
-          TARGET: ${{ matrix.target }}
+          TARGET: ${{ matrix.engine }}-qwen3.8-27b
         run: |
           timeout --kill-after=5m 80m python3 scripts/serving_benchmark.py \
             --target "$TARGET" --model-root "$TILEOPS_MODEL_ROOT" \
@@ -58,7 +61,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: serving_${{ matrix.target }}
+          name: serving_${{ matrix.engine }}-qwen3.8-27b
           overwrite: true
           path: serving_out/
           if-no-files-found: warn
@@ -86,7 +89,7 @@ jobs:
       - name: Merge every target's result into one file
         run: |
           mkdir -p _publish
-          python3 -m scripts.serving.snapshot \
+          python3 -m scripts.serving.snapshot ${{ !inputs.include_vllm && '--target sglang-qwen3.8-27b' || '' }} \
             --results-dir _serving --out _publish/serving_results.json
 
       - name: Check whether a newer run has published
