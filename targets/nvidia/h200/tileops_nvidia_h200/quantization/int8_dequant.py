@@ -8,11 +8,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import (
-    QUANT_SCALE_BLOCK,
-    SM_RESIDENT_BLOCKS,
-    VECTOR_ACCESS_BYTES,
-)
+from tileops._kernels.constants import QUANT_SCALE_BLOCK, VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.quantization import (
     DequantizeCall,
@@ -21,6 +17,7 @@ from tileops.contracts.quantization import (
     INT8DequantPerTensorFwdInterface,
 )
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import SM_RESIDENT_BLOCKS
 from tileops_nvidia_h200.tiling import int32_index_refusal
 
 __all__ = [

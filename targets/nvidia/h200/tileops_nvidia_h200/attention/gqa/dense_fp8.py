@@ -5,15 +5,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
-    FP8_PROBABILITY_SCALE,
-    LOG2E,
-    TMA_DTYPE_UINT8,
-    TMA_INTERLEAVE_NONE,
-    TMA_L2_PROMOTION_128B,
-    TMA_OOB_FILL_NONE,
-    TMA_SWIZZLE_128B,
-)
+from tileops._kernels.constants import FP8_PROBABILITY_SCALE, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops.contracts.attention import AttentionCall, GQADenseFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
@@ -36,6 +28,13 @@ from tileops_nvidia_h200.attention.fp8_fa3_layouts import (
 )
 from tileops_nvidia_h200.attention.gqa.dense_rope import dense_qk_rope_builder
 from tileops_nvidia_h200.attention.online_softmax import make_dense_sink_scale, make_rescale
+from tileops_nvidia_h200.constants import (
+    TMA_DTYPE_UINT8,
+    TMA_INTERLEAVE_NONE,
+    TMA_L2_PROMOTION_128B,
+    TMA_OOB_FILL_NONE,
+    TMA_SWIZZLE_128B,
+)
 
 __all__ = ["GQADenseFP8Kernel"]
 

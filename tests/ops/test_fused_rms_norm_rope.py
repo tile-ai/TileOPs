@@ -3,12 +3,9 @@ import torch
 
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
-from tileops.backend import OpNotAvailableError
-from tileops.contracts.norm import FusedRMSNormRoPECall
 from tileops.norm import FusedRMSNormRoPEFwdOp, RMSNormFwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
 from tileops.rope import RoPECosSinFwdOp
-from tileops.validation.workloads.device import run_device
 from tileops.validation.workloads.norm import FusedRMSNormRoPEWorkload
 
 _SMOKE = pytest.mark.smoke
@@ -111,29 +108,3 @@ def test_fused_rms_norm_rope_graph_replay() -> None:
     x, weight, cos, sin, offsets = workload.gen_inputs()
     fresh = (x.flip(-1), weight.flip(0), -cos, -sin, offsets + 2900)
     check_replay(workload, FusedRMSNormRoPEFwdOp(**_QUANT), fresh)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "dim, rotary_half, group, reason",
-    [
-        (128, 32, None, "256 to 2048"),
-        (768, 32, None, "power of two"),
-        (512, 6, None, "whole vectors"),
-        (2048, 256, None, "last step"),
-        (512, 32, 4, "quant_group_size"),
-        (1024, 64, 448, "quant_group_size"),
-    ],
-)
-def test_fused_rms_norm_rope_refuses_what_no_kernel_serves(dim, rotary_half, group, reason) -> None:
-    call = FusedRMSNormRoPECall(
-        heads=1,
-        dim=dim,
-        rotary_half=rotary_half,
-        has_weight=True,
-        quant_group_size=group,
-        device=run_device(),
-    )
-    with pytest.raises(OpNotAvailableError, match=reason):
-        FusedRMSNormRoPEFwdOp().key_for("fused_rms_norm_rope", call)

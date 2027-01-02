@@ -53,7 +53,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import csrc_names_lint
-from common import REPO_ROOT, allowed_lines, is_kernel_class, lint_files
+from common import KERNEL_TESTS, REPO_ROOT, allowed_lines, is_kernel_class, lint_files
 from csrc_names_lint import code_text
 
 SCANNED = ("src/tileops", "targets", "tests", "benchmarks")
@@ -72,7 +72,7 @@ _NO_ENV_READ_TREES = (
     ("benchmarks",),
     ("tests", "models", "references"),
 )
-_NO_SETENV_TREES = (("tests",), ("benchmarks",))
+_NO_SETENV_TREES = (("tests",), ("benchmarks",), *(tuple(Path(t).parts) for t in KERNEL_TESTS))
 _ENV_READ = (
     "reads the environment — code here is configured by its arguments; "
     "the environment is invisible to cache keys and callers"

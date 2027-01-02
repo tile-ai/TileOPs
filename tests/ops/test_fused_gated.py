@@ -223,7 +223,6 @@ def test_fused_gated_rejects_integer_dtype() -> None:
         op(x)
 
 
-@pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 def test_fused_gated_serves_two_dtypes_from_one_instance() -> None:
     """The element type comes from the tensor, so both are valid on one op."""

@@ -17,9 +17,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
-    LOG2E,
-)
+from tileops._kernels.constants import LOG2E
 from tileops_nvidia_h200.attention._common import check_head_groups
 from tileops_nvidia_h200.attention.online_softmax import (
     make_apply_softcap,

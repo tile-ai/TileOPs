@@ -610,6 +610,28 @@ class TestCheckOp:
         assert any("top-level mapping" in e for e in errors), errors
 
 
+# The test modules that register an op with `register_compile_contract`.
+_EVIDENCE_MODULES = (
+    "tests.ops.test_compile_boundary",
+    "tests.ops.test_concat",
+    "tests.ops.test_convolution",
+    "tests.ops.test_elementwise_compile",
+    "tests.ops.test_fused_qk_norm_rope",
+    "tests.ops.test_gated_decode",
+    "tests.ops.test_gated_stream_mean",
+    "tests.ops.test_moe_compile",
+    "tests.ops.test_merge_attention_states",
+    "tests.ops.test_mla_paged",
+    "tests.ops.test_ngram_hash",
+    "tests.ops.test_mla_kv_cache_write",
+    "tests.ops.test_paged_kv_cache_write",
+    "tests.ops.test_pool",
+    "tests.ops.test_paged_cache_gather",
+    "tests.ops.test_residual_stream_inject",
+    "tests.ops.test_rms_norm",
+)
+
+
 class TestCompileContractRegistry:
     """Enforcement point for the compile contract.
 
@@ -629,7 +651,7 @@ class TestCompileContractRegistry:
             for name, entry in load_manifest().items()
             if entry.get("status") == "implemented" and not entry.get("composition")
         }
-        registered = compile_contract_ops()
+        registered = compile_contract_ops(_EVIDENCE_MODULES)
         assert required == registered, (
             f"evidence for an op without a compile boundary: {sorted(registered - required)}; "
             f"compile boundary without evidence: {sorted(required - registered)}"

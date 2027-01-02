@@ -8,7 +8,7 @@ import torch
 
 from tileops._kernels.kernel_base import KernelInterface
 from tileops._ops.moe._scaled_grouped_gemm import _ScaledGroupedGEMMOp
-from tileops.contracts.moe import FP8_DECODE_ROWS, MGroupedGEMMFP8FwdInterface
+from tileops.contracts.moe import MGroupedGEMMFP8FwdInterface
 
 __all__ = ["MoEGroupedGEMMFP8FwdOp"]
 
@@ -34,9 +34,6 @@ class MoEGroupedGEMMFP8FwdOp(_ScaledGroupedGEMMOp):
     ``rtol = 2e-2``.
     """
 
-    # The row limit of the in-tree SM90 decode kernel: tight ``physical_psum`` calls of at
-    # most this many rows in all run on it.
-    decode_rows: ClassVar[int] = FP8_DECODE_ROWS
     interfaces: ClassVar[Mapping[str, type[KernelInterface]]] = {
         "grouped_gemm_fp8": MGroupedGEMMFP8FwdInterface
     }

@@ -9,10 +9,11 @@ import torch
 from tvm import DataType
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import MAX_GRID_YZ_BLOCKS, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.indexing import ConcatCall, ConcatFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import MAX_GRID_YZ_BLOCKS
 from tileops_nvidia_h200.streaming_load import load16_evict_last, load16_evict_last_if
 
 __all__ = ["ConcatKernel"]

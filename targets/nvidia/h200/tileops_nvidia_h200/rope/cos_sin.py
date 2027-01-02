@@ -7,13 +7,10 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import (
-    MAX_GRID_YZ_BLOCKS,
-    VECTOR_ACCESS_BYTES,
-    WARP_LANES,
-)
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
 from tileops.contracts.rope import RoPECosSinCall, RoPECosSinFwdInterface
+from tileops_nvidia_h200.constants import MAX_GRID_YZ_BLOCKS, WARP_LANES
 from tileops_nvidia_h200.rope.positions import _rotate_pair
 
 __all__ = [

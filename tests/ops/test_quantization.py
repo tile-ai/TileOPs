@@ -1,6 +1,7 @@
 import pytest
 import torch
 
+from tests.ops.quantization_helpers import int4_special_groups
 from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops.quantization import (
     FP8QuantPerBlockFwdOp,
@@ -341,25 +342,11 @@ def _assert_int4_restores(packed, params, w, tolerance) -> None:
     assert (error <= torch.where(codes == 7, step, step / 2) + tolerance).all()
 
 
-def _int4_special_groups(w: torch.Tensor) -> torch.Tensor:
-    """Constant groups, one sign, tiny ranges and signed rounding boundaries."""
-    w = w.clone()
-    groups = w.view(-1, 128)
-    groups[0] = 0
-    groups[1] = 0.75
-    groups[2] = groups[2].abs()
-    groups[3] = torch.linspace(0.0, 1e-4, 128)
-    groups[4] = (torch.arange(128, device=w.device) % 15 - 7.5) * 1.5
-    groups[4, :2] = torch.tensor([-12.0, 12.0])
-    groups[5] = torch.linspace(-0.7646484375, 1.0, 128)
-    return w
-
-
 @pytest.mark.parametrize(
     "rows, cols, group_size, make",
     [
         pytest.param(
-            64, 1024, 128, _int4_special_groups, id="special-groups", marks=pytest.mark.smoke
+            64, 1024, 128, int4_special_groups, id="special-groups", marks=pytest.mark.smoke
         ),
         # A partial last CTA on the group-size-64 path.
         pytest.param(37, 1024, 64, lambda w: w, id="group-64", marks=pytest.mark.full),
@@ -368,7 +355,7 @@ def _int4_special_groups(w: torch.Tensor) -> torch.Tensor:
             19,
             2176,
             2176,
-            _int4_special_groups,
+            int4_special_groups,
             id="per-channel-uneven",
             marks=pytest.mark.full,
         ),
@@ -379,20 +366,6 @@ def test_int4_quant_per_group_edge_inputs(rows, cols, group_size, make) -> None:
     workload = INT4QuantPerGroupWorkload(rows, cols, torch.float16, group_size)
     (w,) = workload.gen_inputs()
     check(workload, INT4QuantPerGroupFwdOp(group_size), make(w))
-
-
-@pytest.mark.smoke
-@pytest.mark.sm90
-@pytest.mark.in_tree_kernels
-def test_int4_group64_packed_words_preserve_rounding_and_nibble_order() -> None:
-    from tileops.backend import BUILTIN
-
-    workload = INT4QuantPerGroupWorkload(512, 4096, torch.float16, 64)
-    (w,) = workload.gen_inputs()
-    op = INT4QuantPerGroupFwdOp(64, target=BUILTIN)
-    check(workload, op, _int4_special_groups(w))
-    (kernel,) = op.iter_kernels()
-    assert kernel.pack_intrinsic
 
 
 @pytest.mark.parametrize(

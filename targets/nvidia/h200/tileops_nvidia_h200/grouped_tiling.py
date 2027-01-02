@@ -7,7 +7,7 @@ belongs to one group. The macros take the caller's buffers.
 import tilelang.language as T
 from tilelang.language.kernel import KernelLaunchFrame
 
-from tileops._kernels.constants import WARP_LANES, WARP_SHUFFLE_STAGES
+from tileops_nvidia_h200.constants import WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["GroupTiling"]
 

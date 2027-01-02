@@ -13,15 +13,12 @@ import torch
 from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
-    LOG2E,
-    VECTOR_ACCESS_BYTES,
-    WARP_LANES,
-)
+from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.attention import AttentionCall, MHAPagedDecodeFwdInterface
 from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
 from tileops_nvidia_h200.attention.mha.decode_paged import paged_decode_supply_prog
+from tileops_nvidia_h200.constants import WARP_LANES
 from tileops_nvidia_h200.stream_counter import stream_counter
 from tileops_nvidia_h200.warp_reduce import warp_reduce
 

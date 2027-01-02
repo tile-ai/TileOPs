@@ -13,13 +13,14 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import MAX_BLOCK_THREADS, VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops.contracts.reduction import (
     CountNonzeroFwdInterface,
     LogicalReduceCall,
     LogicalReduceFwdInterface,
 )
+from tileops_nvidia_h200.constants import MAX_BLOCK_THREADS, WARP_LANES
 from tileops_nvidia_h200.reduction._primitives import (
     FP32_EXACT_INT_LIMIT,
     down_rows_launcher,

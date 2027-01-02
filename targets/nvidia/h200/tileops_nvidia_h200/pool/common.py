@@ -8,9 +8,10 @@ from typing import Any, ClassVar, NamedTuple
 import tilelang.language as T
 import torch
 
-from tileops._kernels.constants import STATIC_SHARED_BYTES, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
 from tileops.contracts.pool import AvgPoolCall, MaxPoolCall
+from tileops_nvidia_h200.constants import STATIC_SHARED_BYTES
 from tileops_nvidia_h200.tiling import align_up
 
 # Every pool kernel reduces its windows in fp32 and casts back at the store: a narrow

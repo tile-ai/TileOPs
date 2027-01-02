@@ -182,7 +182,7 @@ ban-relative-imports = "all"
 "tilelang.language.Buffer".msg = "deprecated; use T.Tensor(shape, dtype)"
 
 [tool.ruff.lint.per-file-ignores]
-"!tests/**" = ["TID253"]
+"!{tests,targets/*/*/tests}/**" = ["TID253"]
 # Docstring rules hold for the public packages only.
 "!src/tileops/{backend,authoring,contracts,manifest}/**" = ["D"]
 "src/tileops/contracts/**" = ["D205"]
@@ -191,7 +191,7 @@ ban-relative-imports = "all"
 [tool.pytest.ini_options]
 # A misspelled marker is an error, not a silent no-op that drops the arch guard.
 addopts = "--strict-markers"
-testpaths = ["tests", "benchmarks/tests"]
+testpaths = ["tests", "targets/nvidia/h200/tests", "benchmarks/tests"]
 python_files = ["test_*.py", "bench_*.py"]
 markers = [
     "smoke: fast PR critical-path tests",
@@ -203,7 +203,7 @@ markers = [
     "sm89: needs compute capability 8.9; skipped elsewhere, never skipped on an SM89 device",
     "sm86: needs compute capability 8.6; skipped elsewhere, never skipped on an SM86 device",
     "sm80: needs compute capability 8.0; skipped elsewhere, never skipped on an SM80 device",
-    "cuda_only(reason): needs a CUDA device whatever the target, for a reason tests/conftest.py names; deselected when --tileops-device is not cuda",
+    "cuda_only(reason): needs a CUDA device whatever the target, for a reason tests/plugin.py names; deselected when --tileops-device is not cuda",
     "in_tree_kernels: needs the in-tree implementations; deselected when --tileops-target is not builtin",
     "large_memory: takes about 20 GiB of device memory or more; an xdist run takes these cases one at a time",
     "structural: a device-independent check of the manifest, the public API or the CI configuration; preflight runs these, and the nightly off-CUDA suite deselects them",

@@ -5,10 +5,10 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import WARP_LANES
 from tileops._kernels.kernel_base import Kernel
 from tileops._perf import tensor_core_roof
 from tileops.contracts.convolution import Conv2dCall, Conv2dFwdInterface
+from tileops_nvidia_h200.constants import WARP_LANES
 from tileops_nvidia_h200.convolution._common import (
     NO_WARP_SPECIALIZATION,
     SWIZZLE_PANEL,

@@ -131,9 +131,10 @@ class ModelOps:
         self.permute = MoEPrePermuteWithScalesFwdOp(layout, cfg.n_routed_experts)
         self.expert_gemm = MoEGroupedGEMMFP8FwdOp(layout)
         # The routed gate/up projection, swiglu and act_quant in one kernel, for calls past
-        # staged_gate_up_rows routed rows; up to it expert_gemm has a faster decode kernel.
+        # staged_gate_up_rows routed rows. Up to it the separate ops are faster on H200: 64 is
+        # the row limit of the decode kernel that serves expert_gemm there.
         self.expert_gate_up = MoEGroupedGateUpFP8FwdOp(layout, cfg.swiglu_limit, quant_eps)
-        self.staged_gate_up_rows = MoEGroupedGEMMFP8FwdOp.decode_rows
+        self.staged_gate_up_rows = 64
         self.unpermute = MoEPostPermuteFwdOp(layout)
         # One token's experts, read by id: expert_gemm, swiglu and act_quant in one kernel, then
         # the down projection and the weighted sum.

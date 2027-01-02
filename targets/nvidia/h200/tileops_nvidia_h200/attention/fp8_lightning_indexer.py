@@ -6,13 +6,13 @@ from tilelang import language as T
 from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import SETMAXNREG_GRANULARITY, SM90_REGISTERS
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops.contracts.attention import (
     FP8LightningIndexerCall,
     FP8LightningIndexerFwdInterface,
 )
 from tileops_nvidia_h200.attention.ws_roles import mark_role_branches
+from tileops_nvidia_h200.constants import SETMAXNREG_GRANULARITY, SM90_REGISTERS
 
 __all__ = [
     "FP8LightningIndexerKernel",

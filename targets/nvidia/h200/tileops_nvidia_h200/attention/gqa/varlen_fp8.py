@@ -15,20 +15,7 @@ import torch
 from tilelang import tvm
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
-    FP8_PROBABILITY_SCALE,
-    LOG2E,
-    TMA_DTYPE_BFLOAT16,
-    TMA_DTYPE_FLOAT16,
-    TMA_DTYPE_UINT8,
-    TMA_INTERLEAVE_NONE,
-    TMA_L2_PROMOTION_128B,
-    TMA_OOB_FILL_NONE,
-    TMA_SWIZZLE_128B,
-    VECTOR_ACCESS_BYTES,
-    WARPGROUP_THREADS,
-    WGMMA_ROWS,
-)
+from tileops._kernels.constants import FP8_PROBABILITY_SCALE, LOG2E, VECTOR_ACCESS_BYTES
 from tileops.contracts.attention import AttentionCall
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES, check_head_groups
@@ -58,6 +45,17 @@ from tileops_nvidia_h200.attention.varlen import (
     varlen_visible,
 )
 from tileops_nvidia_h200.attention.varlen_rope import make_varlen_query_rope
+from tileops_nvidia_h200.constants import (
+    TMA_DTYPE_BFLOAT16,
+    TMA_DTYPE_FLOAT16,
+    TMA_DTYPE_UINT8,
+    TMA_INTERLEAVE_NONE,
+    TMA_L2_PROMOTION_128B,
+    TMA_OOB_FILL_NONE,
+    TMA_SWIZZLE_128B,
+    WARPGROUP_THREADS,
+    WGMMA_ROWS,
+)
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
 from tileops_nvidia_h200.stream_counter import stream_counter
 

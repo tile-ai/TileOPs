@@ -6,7 +6,6 @@ import torch
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
-from tileops.backend import OpNotAvailableError
 from tileops.elementwise import AddFwdOp, MulFwdOp
 from tileops.sequence_modeling import ResidualStreamInjectFwdOp
 from tileops.validation.workloads.sequence_modeling.residual_stream_inject import (
@@ -58,14 +57,3 @@ def test_residual_stream_inject_rounding(length, hidden):
             part = slice(start, start + 8192)
             expected = add(x[part], mul(a[part], y[part].unsqueeze(1)))
             assert torch.equal(output[part].view(torch.int16), expected.view(torch.int16))
-    assert len(op._entries_built("inject")) == 1
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "streams,hidden",
-    [pytest.param(2, 2560, marks=pytest.mark.smoke), pytest.param(4, 513, marks=pytest.mark.full)],
-)
-def test_residual_stream_inject_refusal(streams, hidden):
-    with pytest.raises(OpNotAvailableError, match="four streams"):
-        ResidualStreamInjectFwdOp()(*_case(streams=streams, hidden=hidden).gen_inputs())

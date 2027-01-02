@@ -8,9 +8,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops.contracts.sampling import TopKTopPMaskFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops_nvidia_h200.sampling.radix_select import ClusterSelectMaskKernel, key_select
 from tileops_nvidia_h200.warp_reduce import warp_reduce
 

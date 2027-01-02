@@ -10,7 +10,8 @@ import functools
 import math
 from dataclasses import asdict, dataclass
 
-from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, QUANT_SCALE_BLOCK, WGMMA_ROWS
+from tileops._kernels.constants import QUANT_SCALE_BLOCK
+from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN, WGMMA_ROWS
 from tileops_nvidia_h200.gemm.common import narrow_grid
 from tileops_nvidia_h200.tiling import align_up
 

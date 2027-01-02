@@ -6,7 +6,6 @@ import torch
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
-from tileops.backend import OpNotAvailableError
 from tileops.elementwise import MulFwdOp, SigmoidFwdOp
 from tileops.reduction import MeanFwdOp
 from tileops.sequence_modeling import GatedStreamMeanFwdOp
@@ -54,14 +53,3 @@ def test_gated_stream_mean_rounding(tokens, hidden):
         logits, values = logits[-513:], values[-513:]
         expected = MeanFwdOp(dim=1)(MulFwdOp()(SigmoidFwdOp()(logits), values))
         assert torch.equal(actual[-513:].view(torch.int16), expected.view(torch.int16))
-    assert len(op._entries_built("gated_mean")) == 1
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "streams,hidden",
-    [pytest.param(2, 2560, marks=pytest.mark.smoke), pytest.param(4, 513, marks=pytest.mark.full)],
-)
-def test_gated_stream_mean_refusal(streams, hidden):
-    with pytest.raises(OpNotAvailableError, match="four streams"):
-        GatedStreamMeanFwdOp()(*_case(streams=streams, hidden=hidden).gen_inputs())

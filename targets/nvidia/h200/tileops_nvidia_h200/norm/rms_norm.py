@@ -18,15 +18,11 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import (
-    SM_RESIDENT_BLOCKS,
-    STATIC_SHARED_BYTES,
-    VECTOR_ACCESS_BYTES,
-    WARP_LANES,
-)
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel, dynamic_extent_supply
 from tileops.contracts.norm import LayerNormCall, RMSNormCall, RMSNormFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import SM_RESIDENT_BLOCKS, STATIC_SHARED_BYTES, WARP_LANES
 from tileops_nvidia_h200.norm._config import rms_scale, select_row_config, select_row_configs
 from tileops_nvidia_h200.streaming_load import load16, load16_evict_first, load16_evict_last
 from tileops_nvidia_h200.tiling import ALIGNMENT, align_up, row_blocks, row_index

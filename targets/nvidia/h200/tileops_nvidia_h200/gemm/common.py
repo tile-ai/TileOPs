@@ -13,7 +13,7 @@ from tilelang.cuda.intrinsics.macro.wgmma_macro_generator import (
 )
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
+from tileops_nvidia_h200.constants import (
     TMA_INTERLEAVE_NONE,
     TMA_L2_PROMOTION_128B,
     TMA_OOB_FILL_NONE,

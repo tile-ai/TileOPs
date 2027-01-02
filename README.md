@@ -161,7 +161,7 @@ cd TileOPs
 pip install -e . -e ./targets/nvidia/h200 --group dev -c constraints.txt   # constraints.txt pins what CI validates
 pre-commit install
 
-python -m pytest -q tests -m smoke           # verify; requires a CUDA GPU
+python -m pytest -q -m smoke                 # verify; requires a CUDA GPU
 ```
 
 A prebuilt Docker image includes the full stack and provides the CI environment. See

@@ -16,15 +16,14 @@ import torch
 
 from tileops._kernels.autotune import candidate_busy_ms
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import (
-    LOG2E,
-    MAX_PORTABLE_CLUSTER_BLOCKS,
-    STATIC_SHARED_BYTES,
-    VECTOR_ACCESS_BYTES,
-    WARP_LANES,
-)
+from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import CompiledProgram
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import (
+    MAX_PORTABLE_CLUSTER_BLOCKS,
+    STATIC_SHARED_BYTES,
+    WARP_LANES,
+)
 from tileops_nvidia_h200.streaming_load import load16
 from tileops_nvidia_h200.tiling import ALIGNMENT, align_up, ceil_div
 from tileops_nvidia_h200.warp_reduce import warp_reduce

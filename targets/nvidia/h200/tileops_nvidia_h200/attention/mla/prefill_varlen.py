@@ -12,9 +12,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
-    LOG2E,
-)
+from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.attention import MLAVarlenCall, MLAVarlenFwdInterface
 from tileops_nvidia_h200.attention.online_softmax import (

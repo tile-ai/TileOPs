@@ -7,9 +7,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import MAX_BLOCK_THREADS, WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops.contracts.moe import PermuteAlignCall, PermuteAlignFwdInterface
+from tileops_nvidia_h200.constants import MAX_BLOCK_THREADS, WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops_nvidia_h200.moe.layout import count_routes, zero_counts
 
 __all__ = ["MoEPermuteAlignKernel"]

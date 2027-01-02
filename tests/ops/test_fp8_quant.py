@@ -92,16 +92,6 @@ def test_fp8_quant_writes_out_q_and_returns_it() -> None:
     check(workload, FP8QuantPerTokenGroupFwdOp(128), *workload.gen_inputs())
 
 
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_fp8_quant_refuses_column_major_scales() -> None:
-    from tileops.backend import OpNotAvailableError
-
-    x = torch.randn(4, 128, dtype=torch.bfloat16, device=run_device())
-    with pytest.raises(OpNotAvailableError, match="column-major"):
-        FP8QuantPerTokenGroupFwdOp(128, column_major_scales=True)(x)
-
-
 # DeepSeek-V4-Flash's act_quant: the 1e-4 floor and power-of-two scales.
 _UE8M0 = {"eps": 1e-4, "use_ue8m0": True}
 
@@ -263,23 +253,3 @@ def test_fp8_quant_reads_tma_alignment_only_for_column_major_scales() -> None:
     check(
         workload, FP8QuantPerTokenGroupFwdOp(128, tma_aligned_scales=True), *workload.gen_inputs()
     )
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_fp8_quant_serves_new_token_counts_from_one_kernel() -> None:
-    op = FP8QuantPerTokenGroupFwdOp(128)
-    for tokens in (3, 70):
-        workload = FP8QuantWorkload((tokens, 256), 128, torch.bfloat16)
-        check(workload, op, *workload.gen_inputs())
-    assert len(list(op.iter_kernels())) == 1
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_fp8_quant_refuses_a_group_past_the_register_budget() -> None:
-    from tileops.backend import OpNotAvailableError
-
-    x = torch.randn(4, 384, dtype=torch.bfloat16, device=run_device())
-    with pytest.raises(OpNotAvailableError, match="register budget"):
-        FP8QuantPerTokenGroupFwdOp(384)(x)

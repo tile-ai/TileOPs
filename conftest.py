@@ -1,6 +1,4 @@
-"""The target and device every pytest run under this repository uses: tests and benchmarks.
+"""The plugins of every pytest run under this repository, loaded once, here: the target and device
+of a run, and the rules of its test suites."""
 
-The options are the validation plugin's; both suites load it once, here.
-"""
-
-pytest_plugins = ["tileops.validation.plugin"]
+pytest_plugins = ["tileops.validation.plugin", "tests.plugin"]

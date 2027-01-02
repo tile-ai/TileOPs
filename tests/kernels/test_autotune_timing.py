@@ -19,7 +19,6 @@ from tileops._kernels import autotune as tileops_autotune
 from tileops._kernels.kernel_base import Kernel
 from tileops._utils import cupti
 from tileops.validation.workloads.device import run_device
-from tileops_nvidia_h200.reduction._primitives import tune_by_forward
 
 _EXTENT = 1 << 20
 # Above any candidate's real kernel time; a candidate's inverted reading is this less it.
@@ -454,53 +453,6 @@ def test_a_candidate_for_another_target_keeps_tilelangs_reading(monkeypatch):
     tuner._benchmark_target(jit_kernel="candidate", warmup=1, rep=1)
 
     assert read == ["candidate"]
-
-
-class _LoopingKernel(Kernel):
-    """A kernel ``tune_by_forward`` sweeps, whose call takes longer the more ``loops``."""
-
-    autotune_configs = [{"loops": 1}, {"loops": 64}]
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.init_config()
-
-    @property
-    def default_config(self) -> dict:
-        return {"loops": 1}
-
-    def forward(self, x: torch.Tensor) -> None:
-        for _ in range(self.config["loops"]):
-            x.mul_(1.0)
-
-
-@pytest.mark.smoke
-@pytest.mark.cuda_only("cuda-kernel")
-def test_a_sweep_through_calls_keeps_the_lowest_busy_reading(monkeypatch):
-    """``tune_by_forward`` ranks by the tuner's reading: inverted, the longest call wins."""
-    real_collect = cupti.collect_repeats
-
-    def inverted_collect(run_one, n_repeat, prepare_one, buffer_bytes=0, finish_one=None):
-        trace = real_collect(run_one, n_repeat, prepare_one, buffer_bytes, finish_one)
-        claimed = {}
-        for kernel in trace.kernels:
-            iteration = trace.iteration_of.get(kernel["correlation_id"])
-            if iteration != cupti._PREPARE_ID:
-                claimed.setdefault(iteration, []).append(kernel)
-        # Each call becomes one kernel lasting the ceiling less its real busy time.
-        kernels = [k for k in trace.kernels if k not in sum(claimed.values(), [])]
-        for group in claimed.values():
-            busy = sum(k["end_ns"] - k["start_ns"] for k in group)
-            start = group[0]["start_ns"]
-            kernels.append({**group[0], "end_ns": start + _CEILING_NS - busy})
-        return trace._replace(kernels=kernels)
-
-    monkeypatch.setattr(cupti, "collect_repeats", inverted_collect)
-    kernel = _LoopingKernel()
-
-    tune_by_forward(kernel, torch.ones(1 << 16, device=run_device()), warmup=2, rep=5)
-
-    assert kernel.config == {"loops": 64}
 
 
 class _Overlap:

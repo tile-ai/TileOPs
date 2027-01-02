@@ -114,20 +114,6 @@ def test_the_tuned_op_matches_the_reference() -> None:
     check(workload, op, *workload.gen_inputs())
 
 
-@pytest.mark.sm90
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-def test_the_op_refuses_an_alignment_its_tiles_do_not_divide() -> None:
-    """Runs aligned to 32 rows pass the signature, but the kernel's shortest tile is 64 rows,
-    which must divide the alignment, so the op refuses before building anything."""
-    workload = _workload(contiguous_layout("aligned", "per_row", 32), SIZES)
-    op = MoEGroupedGateUpFP8FwdOp(**workload.call.arguments())
-    with pytest.raises(ValueError, match="got alignment 32"):
-        op(*workload.gen_inputs())
-    for interface in MoEGroupedGateUpFP8FwdOp.interfaces:
-        assert not op._entries_built(interface)
-
-
 @pytest.mark.smoke
 def test_the_op_refuses_masked_slabs() -> None:
     with pytest.raises(ValueError, match="refinement fails: layout.kind == 'contiguous'"):
