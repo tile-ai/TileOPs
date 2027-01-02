@@ -81,7 +81,11 @@ def _manager(architecture):
 
 @pytest.mark.parametrize(
     "request_, named",
-    [({"input_embeds": [[0.0]]}, "input embeddings"), ({"bidir_prefix_len": 4}, "causal")],
+    [
+        ({"input_embeds": [[0.0]]}, "input embeddings"),
+        ({"positional_embed_overrides": object()}, "input embeddings"),
+        ({"bidir_prefix_len": 4}, "causal"),
+    ],
 )
 def test_a_request_the_model_would_compute_wrongly_is_refused(request_, named):
     plain = {"input_embeds": None, "bidir_prefix_len": None}
@@ -102,3 +106,13 @@ def test_deepseek_refuses_logprobs_from_a_position_on(start):
     _refuse_request(_manager("Qwen3_5ForConditionalGeneration"), request, [1, 2])
     with pytest.raises(ValueError, match="prompt tokens"):
         _refuse_request(served, request, [1, 2])
+
+
+@pytest.mark.parametrize("readout", ["token_indices_to_pool", "multi_item_delimiter_indices"])
+def test_deepseek_refuses_logits_at_prompt_positions(readout):
+    served = _manager("DeepseekV4ForCausalLM")
+    asked = SimpleNamespace(**{readout: [0]})
+    _refuse_request(served, SimpleNamespace(**{readout: None}), [1, 2])
+    _refuse_request(_manager("Qwen3_5ForConditionalGeneration"), asked, [1, 2])
+    with pytest.raises(ValueError, match="positions"):
+        _refuse_request(served, asked, [1, 2])

@@ -103,9 +103,10 @@ cache and a context length that is not a multiple of 128. Other settings that as
 model, such as parallelism, speculative decoding, LoRA or model overrides other than
 `num_hidden_layers`, are neither supported nor refused.
 
-It refuses requests with input embeddings or a bidirectional prompt prefix and, with
-DeepSeek-V4-Flash, requests for logprobs with a `logprob_start_len`, whose positions may lie in the
-prompt.
+It refuses requests with input embeddings, of the whole prompt or of single tokens, or a
+bidirectional prompt prefix. With DeepSeek-V4-Flash it also refuses requests for logprobs with a
+`logprob_start_len`, whose positions may lie in the prompt, or for logits at chosen prompt
+positions, and updates of the weights while it runs.
 
 ## Test
 

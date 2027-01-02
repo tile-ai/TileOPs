@@ -7,6 +7,9 @@ import pytest
 import torch
 from sglang.srt.model_executor.cuda_graph_config import Backend, CudaGraphConfig, PhaseConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
+from sglang.srt.model_executor.model_runner_components.weight_updater import (
+    _unsupported_derived_weight_cache_error,
+)
 
 from tests.models.references.deepseek_v4_flash import DEEPSEEK_V4_FLASH_CONFIG
 from tileops.models.deepseek_v4_flash import DeepseekV4FlashForCausalLM
@@ -151,6 +154,10 @@ def test_sglang_plans_no_attention_of_its_own(build):
     assert batch.needs_forward_metadata_init()
     build().prepare_for_forward(batch)
     assert not batch.needs_forward_metadata_init()
+
+
+def test_sglang_refuses_to_update_the_weights(build):
+    assert "does not update" in _unsupported_derived_weight_cache_error(build())
 
 
 def test_the_model_is_the_checkpoints_first_layers(build):
