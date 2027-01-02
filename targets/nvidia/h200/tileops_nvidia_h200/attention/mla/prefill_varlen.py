@@ -170,10 +170,9 @@ def _mla_varlen_fwd_kernel(
                                 else:
                                     v_shared[j, d] = T.cast(0, dtype)
 
-                        # A block whose last key is at or before this tile's
-                        # first query row is visible to every row of the tile,
-                        # and the diagonal is one block wide, so most of the
-                        # scan needs no mask and no per-element bounds test.
+                        # A block whose last key is at or before this tile's first query row is
+                        # visible to every row of the tile, so it needs no mask and no per-element
+                        # bounds test.
                         if tile_end <= T.min(q_row[0] + 1, seq_len):
                             T.clear(acc_s)
                         else:

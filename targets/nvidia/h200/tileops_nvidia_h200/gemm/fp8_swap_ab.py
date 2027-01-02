@@ -119,14 +119,13 @@ def _gemm_fp8_stream_kernel(
 
     The work is ``ceil(n / 64) * split_k`` units, one 64-row block of ``b`` over one K
     slice each; CTA ``p`` runs units ``p``, ``p + ctas``, ... through one ring. With
-    ``split_k`` = 2 each CTA runs one unit, and CTAs ``2j`` and ``2j + 1``, one cluster, run
-    block ``j``'s two slices: the second stores its float32 partial into the first's shared
-    memory, which adds it to its own and writes the block's output.
+    ``split_k`` = 2, CTAs ``2j`` and ``2j + 1``, one cluster, run block ``j``'s two slices: the
+    second stores its float32 partial into the first's shared memory, which adds the two and
+    writes the block's output.
 
     Args:
         mpad: The tile's width, 8 or 16; the program serves every M whose :func:`stream_width`
-            it is. The tile's rows past M hold zeros under the last row's scales and are not
-            stored.
+            it is. The tile's rows past M hold zeros and are not stored.
         n: Rows of ``b``, columns of the output.
         k: Contraction dim, a multiple of 16 (TMA's 16-byte unit in fp8).
         out_dtype: ``"bfloat16"`` or ``"float16"``; with ``split_k > 2`` the program writes
@@ -134,10 +133,9 @@ def _gemm_fp8_stream_kernel(
         block_scaled: ``scale_a`` per 1x128 block, ``[m, ceil(k / 128)]``, and ``scale_b``
             per 128x128 block, ``[ceil(n / 128), ceil(k / 128)]``; else both ``[1, 1]``.
         split_k: K slices, dividing ``ceil(k / 128)``.
-        pdl: Whether every thread first lets the next kernel launch. Every thread then waits
-            for the previous one under *pdl*, and in a K-split pair without it, since its
-            cluster launches as a dependent launch either way; ``b`` is read after the wait
-            too, since prefetching it before slowed decode seams.
+        pdl: Whether every thread first lets the next kernel launch, then waits for the previous
+            one. A K-split pair waits without it too, since its cluster launches as a dependent
+            launch either way. ``b`` is read after the wait: prefetching it before slowed decode.
 
     Returns:
         A ``@tilelang.jit`` factory taking ``(num_stages, ctas)``.

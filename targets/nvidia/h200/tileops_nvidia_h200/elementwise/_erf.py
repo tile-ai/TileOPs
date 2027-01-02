@@ -30,15 +30,12 @@ _POLY_COEFFS = (
 def erf(x, out_dtype):
     """Element-wise erf(x), evaluated and returned in float32.
 
-    ``erff`` is correct to 2 ulp of float32 and costs roughly twice the
-    polynomial's instruction count, which only a float32 result can hold.
+    ``erff`` is correct to 2 ulp of float32, which only a float32 result can hold, at roughly
+    twice the polynomial's instructions. *out_dtype*, the dtype the caller stores the result in,
+    selects between them.
 
-    A NaN argument gives NaN, as in ``torch.erf``. The clamps lower to
-    ``fminf``/``fmaxf``, which return their non-NaN operand, so one select on the
-    argument restores it.
-
-    *out_dtype* is the dtype the caller stores the result in; it selects the evaluation,
-    not the return dtype.
+    A NaN argument gives NaN, as in ``torch.erf``: the clamps lower to ``fminf``/``fmaxf``,
+    which return their non-NaN operand, so a select on the argument restores it.
     """
 
     def _clamped_polynomial(wide):

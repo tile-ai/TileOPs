@@ -57,11 +57,9 @@ def _select(a, b, plain, intrin):
         # Integer and bool have no NaN.
         return plain(a, b)
     if dtype in ("float16", "bfloat16"):
-        # ``tl.max_nan`` / ``tl.min_nan`` lower to ``__hmax_nan`` / ``__hmin_nan``: one
-        # instruction where the guarded form is a compare, an or and a select. TileLang
-        # registers both without a Python wrapper, so they are named through
-        # ``tirx.op.Op.get``, as its own ``math_intrinsics`` names ``tl.max2``. For float32
-        # both lower to ``fmaxf``/``fminf``, which drop NaN.
+        # ``tl.max_nan`` / ``tl.min_nan`` are one instruction each. TileLang registers them without
+        # a Python wrapper, so they are named through ``tirx.op.Op.get``. For float32 both lower to
+        # ``fmaxf``/``fminf``, which drop NaN.
         return tirx.call_intrin(a.dtype, tirx.op.Op.get(intrin), a, b)
     return _propagate_nan(a, b, plain)
 

@@ -268,9 +268,8 @@ def _instance_norm_train_kernel(
             )
         splits = -(-N // block_m)
         guarded = D_padded != D or N % block_m != 0
-        # Row i of the (block_m, D_padded) fragment lives on its own group of
-        # row_threads threads, each holding runs of one vector width, so the row
-        # reduction stays inside the group; layout inference can otherwise pick a far
+        # Row i of the (block_m, D_padded) fragment lives on its own group of row_threads threads,
+        # so the row reduction stays inside the group; layout inference can otherwise pick a far
         # slower replicated layout.
         row_threads = threads // block_m
         vector = math.gcd(

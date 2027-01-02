@@ -461,11 +461,10 @@ def _rms_norm_kernel(
                 whole,
             )
 
-        # A partial per thread trades the fp32 fragment's N/threads registers,
-        # which cap the resident warps, for a serial walk of shared memory. Only
-        # blocks that oversubscribe the device pay back the walk, and only once a
-        # thread owns 32 elements.
-        # A block of several rows may run past the last.
+        # A partial per thread frees the fp32 fragment's N/threads registers, which cap the resident
+        # warps, at the cost of a serial walk of shared memory. Worth it only for blocks that
+        # oversubscribe the device, once a thread owns 32 elements. A block of several rows may run
+        # past the last.
         row_guard = block_m > 1
         M = T.dynamic("m", index)
         per_thread_partial = block_m <= block_m_cap and partial_fits(

@@ -781,10 +781,9 @@ def _down_rows_kernel(
     rows_exact = rows_per_split * splits == A
     init_acc, combine, finish = _down_rows_ops(op_kind, divisor, out_dtype, epilogue)
     extrema = op_kind in ("amax", "amin")
-    # The extrema's combine is an inline-asm call. TileLang vectorizes no loop holding it,
-    # so its rows are read in loops of their own, and nvcc unrolls a walk holding it to half
-    # the depth it gives a plain max, too few rows' loads in flight; the walk is unrolled
-    # explicitly to a plain max's depth: 64 rows of 4-byte elements, 32 of narrower ones.
+    # The extrema's combine is an inline-asm call. TileLang vectorizes no loop holding it, so its
+    # rows are read in loops of their own, and nvcc halves such a walk's unroll depth, so it is
+    # unrolled explicitly to a plain max's: 64 rows of 4-byte elements, 32 of narrower ones.
     walk = (
         functools.partial(
             T.unroll, unroll_factor=64 if getattr(torch, in_dtype).itemsize == 4 else 32

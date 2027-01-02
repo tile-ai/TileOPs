@@ -104,13 +104,11 @@ def _selective_scan_chunk_kernel(
             """Every state of one run: each lane scans its segment from zero, a shuffle scan joins
             the segments, and each lane rescans from its left neighbour's end.
 
-            *masked* restarts the state at the steps whose bit of *cuts* is set. A restart, and
-            every combination across it, selects the state after it instead of scaling the one
-            before it by a zero decay: that state may have overflowed, and zero times infinity
-            is NaN. *serial* walks the lanes in order instead, each rescanning from the state
-            the lane before it ends on: where ``dt * A > 0`` the decay product overflows float32
-            before the state it scales does, so only the step-by-step recurrence keeps the
-            state's float32 range.
+            *masked* restarts the state at the steps whose bit of *cuts* is set. A restart selects
+            the state after it: scaling the one before it by a zero decay gives NaN where that state
+            overflowed. *serial* walks the lanes in order instead: where ``dt * A > 0`` the decay
+            product overflows float32 before the state it scales does, so only the step-by-step
+            recurrence keeps the state's float32 range.
             """
             hl = T.alloc_var("float32")
             pl = T.alloc_var("float32")

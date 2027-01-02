@@ -174,20 +174,17 @@ def test_a_wrong_repeat_fails_the_scenario():
     assert "a wrong answer" in full_report(result | {"summary": summary})
 
 
-@pytest.mark.parametrize(
-    ("change", "reason"),
-    [
+def test_a_repeat_enters_the_statistics_only_when_nothing_disturbed_it():
+    for change, reason in (
         ({"gpu_shared": True}, "gpu_shared"),
         ({"gpu_shared": None}, "telemetry_unknown"),
         ({"cached_tokens": 64}, "cache_hit"),
         ({"compiled_kernels": 1}, "compiled"),
         ({"completion_tokens": 2}, "wrong_length"),
         ({}, None),
-    ],
-)
-def test_a_repeat_enters_the_statistics_only_when_nothing_disturbed_it(change, reason):
-    request = _request("tileops", 1, **change)
-    assert (request["valid"], request["invalid_reason"]) == (reason is None, reason)
+    ):
+        request = _request("tileops", 1, **change)
+        assert (request["valid"], request["invalid_reason"]) == (reason is None, reason)
 
 
 def test_statistics_leave_out_the_first_request_and_need_enough_repeats():
@@ -336,11 +333,11 @@ def test_a_killed_run_still_has_a_headline():
     assert "did not finish" in full_report(result)
 
 
-@pytest.mark.parametrize("content", [None, '{"run": {"target"', '{"run": {}}'])
-def test_a_target_without_a_readable_result_is_missing(tmp_path, content):
-    if content is not None:
-        (tmp_path / "result.json").write_text(content)
-    assert [m["target"] for m in collect(tmp_path)["missing"]] == [_TARGET]
+def test_a_target_without_a_readable_result_is_missing(tmp_path):
+    for content in (None, '{"run": {"target"', '{"run": {}}'):
+        if content is not None:
+            (tmp_path / "result.json").write_text(content)
+        assert [m["target"] for m in collect(tmp_path)["missing"]] == [_TARGET], content
 
 
 def test_the_snapshot_holds_every_readable_target(tmp_path):
@@ -457,13 +454,16 @@ def test_a_streamed_reply_is_read_to_its_end(replies):
     assert [n for _, n in generation.arrivals] == [1, 3]
 
 
-@pytest.mark.parametrize(
-    "events", [[], [_event(1), _event(2)], [_event(2, "abort")], [{"error": "out of memory"}]]
-)
-def test_a_reply_that_breaks_off_is_an_error(replies, events):
-    replies.events = events
-    with pytest.raises(RuntimeError):
-        _generate(replies)
+def test_a_reply_that_breaks_off_is_an_error(replies):
+    for events, reason in (
+        ([], "streamed no output"),
+        ([_event(1), _event(2)], "finish reason None"),
+        ([_event(2, "abort")], "finish reason abort"),
+        ([{"error": "out of memory"}], "out of memory"),
+    ):
+        replies.events = events
+        with pytest.raises(RuntimeError, match=reason):
+            _generate(replies)
 
 
 def _scores_of(tokens):

@@ -102,9 +102,9 @@ def _gqa_prefill_varlen_ws_kernel(
     half = 64  # rows per consumer warpgroup: one m64 WGMMA
     wgs = block_m // half
     # Three consumer warpgroups hold 160 registers a thread, too few for a 64 x 128 tile of
-    # probabilities beside the scores and the output: P goes through shared memory, read by an
-    # SS P V. The row sums stay per-thread partials, so a key step reduces only the row max
-    # across threads.
+    # probabilities beside the scores and the output, so P goes through shared memory, read by an
+    # SS P V. The row sums stay per-thread partials, so a key step reduces only the row max across
+    # threads.
     shared_p = wgs == 3
     sink_scale = make_sink_scale(scale, accum, half)
     # TMA loads a head's row in 64-channel boxes under a 128-byte swizzle and the channels past
@@ -577,10 +577,9 @@ def _gqa_prefill_varlen_ws_kernel(
                     acc_s[i, j] = T.if_then_else(
                         key_tile * block_n + j < kv_len, acc_s[i, j], -T.infinity(accum)
                     )
-        # A call of long requests waits on the 128-channel PV and releases its V stage before
-        # the softmax, since ptxas moves a release placed after it to the end of the step,
-        # unless an anchor holds the release there. Short requests keep the PV beside the
-        # softmax of their single warpgroup.
+        # A call of long requests releases the 128-channel PV's V stage before the softmax: without
+        # an anchor ptxas moves a later release to the end of the step. Short requests keep the PV
+        # beside the softmax of their single warpgroup.
         held = step_wgmma and anchor is not None
         early_v = step_wgmma and wide and not held
         if early_v:
@@ -2581,10 +2580,9 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
         tail_p: int = 1,
         anchored: bool = False,
     ):
-        # Three 64-row consumer warpgroups for a wide call of such a head: a score's exponential
-        # takes 64 / W of its two products' tensor time at W channels, so at up to 80 channels
-        # one warpgroup's softmax takes as long as the products of one other; the products of a
-        # third cover it. A call of short requests keeps two, whose tiles pad it less.
+        # Three 64-row consumer warpgroups for a wide call of such a head: at up to 80 channels one
+        # warpgroup's softmax takes as long as another's products, and the third covers it. A call
+        # of short requests keeps two, whose tiles pad it less.
         width, edge = _head_parts(self.dim)
         three = wide and not self._PACK and width == _BOX and edge <= 16
         return _gqa_prefill_varlen_ws_kernel(

@@ -323,10 +323,9 @@ def _conv2d_group_kernel(
                 out_local = T.alloc_fragment((block_m, block_n), accum_dtype)
                 out_shared = T.alloc_shared((block_m, block_n), dtype)
 
-                # k runs over (c_in_g, kernel_h, kernel_w) in that order, which is how the
-                # weight is already laid out, so staging it is a tile copy rather than a
-                # gather. The rows past this group's c_out_g read the next group's weights;
-                # the epilogue masks the accumulator rows they feed.
+                # k runs over (c_in_g, kernel_h, kernel_w), the weight's own layout, so staging it
+                # is a tile copy. Rows past this group's c_out_g read the next group's weights; the
+                # epilogue masks the accumulator rows they feed.
                 weight_flat = T.Tensor((c_out, k_total), dtype, weight.data)
                 out_flat = T.Tensor((n, c_out, out_hw), dtype, out.data)
 
@@ -537,10 +536,8 @@ def _conv2d_symmetric_kernel(
         enable_rasterization: bool,
         split_k: int,
     ):
-        # One kernel stages both operands: each is the same transpose over a plane of
-        # (channel, spatial), and the block index selects which one a block serves.
-        # Both walk c_in in the same channel block, so one block count over the
-        # channel axis serves both.
+        # One kernel stages both operands: each is the same transpose over a (channel, spatial)
+        # plane in the same channel blocks, and the block index selects which one a block serves.
         staging_threads = 256
         channel_block = 32
         x_lanes, x_spatial_block = 8, 32

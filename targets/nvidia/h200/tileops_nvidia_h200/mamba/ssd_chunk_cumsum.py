@@ -39,13 +39,11 @@ def _ssd_chunk_cumsum_fwd_kernel(
     """Build the chunk-local dA cumsum kernel: one CTA per (batch, chunk, head tile).
 
     ``dt`` is contiguous in H while both outputs are contiguous in chunk_len, so the
-    tile is loaded with H on the fastest thread axis, transposed through one shared
-    tile, and written back with chunk_len on it.
+    tile is transposed through shared memory.
 
-    The row scan is two-level: each thread group stores its run of processed dt to
-    ``dt_out``, scales it by A and scans it in registers, ``T.cumsum`` scans the run
-    totals, and the write-out adds the run before it. ``T.cumsum`` over the whole row
-    would chain its 32-position segments serially while the block's other warps idle.
+    The row scan is two-level: each thread group scans its run in registers, ``T.cumsum`` scans
+    the run totals, and the write-out adds the run before it. ``T.cumsum`` over the whole row
+    would chain its 32-position segments serially.
 
     Rows past ``n_heads`` read a clamped head and are never stored.
     """

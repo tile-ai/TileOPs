@@ -109,10 +109,9 @@ def _hyper_connection_post_kernel(n: int, c: int, mix_dtype: str, vector: int):
     return _hyper_connection_post_fwd_func
 
 
-# The threads of a CTA, and the runs each holds in the narrow and wide regimes. A run is one
-# 16-byte vector of a column range, across every stream. One run a thread spreads a small call
-# over the most CTAs; four give a thread 320 bytes in flight and a CTA a whole 4096-column
-# token.
+# The threads of a CTA, and the runs each holds in the narrow and wide regimes. A run is one 16-byte
+# vector of a column range, across every stream. One run a thread spreads a small call over the most
+# CTAs; four give a CTA a whole 4096-column token.
 POST_CONFIG = {"lanes": 128, "narrow_runs": 1, "wide_runs": 4}
 
 

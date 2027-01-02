@@ -75,22 +75,18 @@ def test_dsa_decode_row_normalization(kernel, row) -> None:
 @pytest.mark.sm90
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    ("dim", "topk", "reason"),
-    [
-        pytest.param(256, 128, "requires dim 512", id="dim-256"),
-        pytest.param(512, 1 << 30, "requires fewer than 1073741824 indices", id="2^30-indices"),
-    ],
-)
-def test_dsa_decode_refuses_index_only_selection(dim, topk, reason) -> None:
-    """Only the SM90 kernel for value dim 512 and fewer than 2^30 indices serves is_causal
-    false; the others need the causal mask, so the op refuses any other call before anything is
-    built."""
+def test_dsa_decode_refuses_index_only_selection() -> None:
+    """Index-only selection runs on one SM90 kernel, so a call past its value dim or its int32
+    index range is refused before anything is built."""
     op = DSADenseFwdOp(64, 1, 0, is_causal=False)
-    q = torch.zeros(1, 1, 64, dim + 64, dtype=torch.bfloat16, device=run_device())
     indices = torch.zeros(1, 1, 1, 1, dtype=torch.int32, device=run_device())
-    with pytest.raises(OpNotAvailableError, match=f"{reason}.*requires the causal mask"):
-        op(q, q[:, :, :1], indices.expand(1, 1, 1, topk))
+    for dim, topk, reason in (
+        (256, 128, "requires dim 512"),
+        (512, 1 << 30, "requires fewer than 1073741824 indices"),
+    ):
+        q = torch.zeros(1, 1, 64, dim + 64, dtype=torch.bfloat16, device=run_device())
+        with pytest.raises(OpNotAvailableError, match=f"{reason}.*requires the causal mask"):
+            op(q, q[:, :, :1], indices.expand(1, 1, 1, topk))
     for interface in DSADenseFwdOp.interfaces:
         assert not op._entries_built(interface)
 
@@ -107,11 +103,8 @@ def test_dsa_decode_refuses_index_only_selection(dim, topk, reason) -> None:
 def test_dsa_decode_builds_a_program_per_configuration(
     monkeypatch: pytest.MonkeyPatch, heads, heads_kv, dim_tail, topk, is_causal, spreads, programs
 ) -> None:
-    """At a batch of 1, calls of any row and key count build one program per way their rows
-    spread over the SMs; a larger batch also builds one per row and key count. Each call's result
-    is its own. Six blocks a row go to six CTAs a row, then three, a pair and one, then a CTA an
-    SM; a key tail keeps a CTA a row. The row counts cover one row, both sides of every change of
-    spread, one past the SM count, and two batches of several rows."""
+    """At a batch of 1, calls build one program per way their rows spread over the SMs, on both
+    sides of every change of spread; a larger batch also builds one per row and key count."""
     sms = device_facts().sm_count
     items = heads // 64
 

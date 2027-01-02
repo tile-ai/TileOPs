@@ -64,17 +64,16 @@ def _dsa_decode_ws_kernel(
     item's batch. A call has fewer than ``MAX_INDICES`` indices, so int32 addresses them.
 
     A slot is live when its index is in ``[0, seq_len_kv)`` and, if *is_causal*, within
-    the query's causal limit; slots past ``topk`` are dead. With *skip*, the producer finds
-    the row's last live slot and every role skips the blocks past it. With *has_sink* the
-    program takes per-head ``Sinks`` logits that join each row's denominator.
+    the query's causal limit; slots past ``topk`` are dead. With *skip* every role skips the
+    blocks past the row's last live slot. With *has_sink* the program takes per-head ``Sinks``
+    logits that join each row's denominator.
 
     When *persistent*, *sms* CTAs each run every *sms*-th item in turn. Otherwise a CTA runs one
     item, and at most *sms* CTAs run unless there is a key tail and no split. With *split* above 1,
-    *split* CTAs run each item, each taking the next ceil(blocks / split) of the row's 64-slot
-    blocks, the last CTA what remains. Two run as a cluster that merges the halves; ``Sinks`` join
-    the merged denominator. More each store their rows' float32 output, normalized by their own
-    sums, in ``Part``, and the rows' base-2 maxes and their sums in ``Stats``, which take the
-    places of ``O`` and ``Sinks``, for a combine to merge.
+    *split* CTAs each take the next ceil(blocks / split) of an item's 64-slot blocks, the last
+    one what remains. Two run as a cluster that merges the halves. More each store their rows'
+    float32 output, normalized by their own sums, in ``Part`` and the rows' base-2 maxes and
+    sums in ``Stats``, in place of ``O`` and ``Sinks``, for a combine to merge.
     """
     # The tiles below are fixed; DSADecodeWSKernel.refusal states the shapes they cover.
     block_h = 64  # query heads per CTA: one m64 WGMMA row block
@@ -92,10 +91,9 @@ def _dsa_decode_ws_kernel(
     consumer_regs = 232
     producer_regs = 40
 
-    # A pair's shared-memory parts, each with its own ready and free barrier: K0L / K0R hold
-    # value dims [0, 256) / [256, 512) (and the key tail) of the even block, K1L / K1R of the
-    # odd block. Each consumer scores both parts of its own block; consumer 0 sums over the
-    # L parts, consumer 1 over the R parts.
+    # A pair's shared-memory parts, each with its own ready and free barrier: K0L / K0R hold value
+    # dims [0, 256) / [256, 512) (and the key tail) of the even block, K1L / K1R of the odd block.
+    # Each consumer scores its own block; consumer 0 sums over the L parts, consumer 1 over the R.
     part_0l, part_0r, part_1l, part_1r = 0, 1, 2, 3
     # Named barriers the consumer warpgroups sync on; id 0 is __syncthreads.
     even_max_ready = 1  # consumer 0 published the even block's max in sM
@@ -1405,11 +1403,10 @@ class DSADecodeWSKernel(DSADecodeKernelBase):
 
         From five blocks a row, CTAs take one block each when the items' blocks number at most
         half the SMs, else two each when they number at most twice that, and store float32
-        partials that a second launch merges. With fewer blocks the second launch costs more
-        than the split saves; with more CTAs the partials they store and the combine reads
-        cost more than it saves. Otherwise a pair of CTAs streams half the row's blocks each,
-        then trades its float32 output through distributed shared memory; it starts at six
-        blocks. The trade's smem does not fit beside a key tail's tiles.
+        partials that a second launch merges. That launch costs more than the split saves with
+        fewer blocks, and the partials do with more CTAs. Otherwise, from six blocks, a pair of
+        CTAs streams half the row's blocks each, then trades its float32 output through
+        distributed shared memory, which does not fit beside a key tail's tiles.
         """
         blocks = -(-topk // 64)
         half = sms // 2

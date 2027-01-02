@@ -295,9 +295,8 @@ def key_select(vocab: int, dtype: str, threads: int, cluster: int, slots: int) -
         settled the threshold, 5 the digit being settled, 6 and 7 the lowest and highest
         digit value the pass counts, 8 whether the pass found the rank. Every CTA of a
         cluster reduces the same counts, so all of them finish on the same pass.
-        ``digit_shift``, ``settled`` and ``counted`` are thread-local copies of the pass's
-        shift, settled bits and counted digit values: every mention of a shared element is a
-        load of it, and the loop over the held keys mentions each of them per key.
+        ``digit_shift``, ``settled`` and ``counted`` are thread-local copies, since every
+        mention of a shared element in the loop over the held keys is a load.
         """
         tx = T.get_thread_binding()
         # The digit values that can hold the k-th key, from one sample per thread.

@@ -988,10 +988,9 @@ class MoEGroupedGEMMFP8Kernel(GroupedGEMMConfigMixin, Kernel, MGroupedGEMMFP8Fwd
     def default_config(self) -> dict:
         if self._calibrated is not None:
             return dict(self._calibrated)
-        # A slab of up to 128 rows fits one M tile, so each weight tile is read once. A wider
-        # slab takes several M tiles at either height; with the valid counts unknown, 64-row
-        # tiles waste less on a sparse slab. Contiguous rows take the taller tile where the
-        # alignment allows it.
+        # A slab of up to 128 rows fits one M tile, so each weight tile is read once. In a wider
+        # slab, with the valid counts unknown, 64-row tiles waste less. Contiguous rows take the
+        # taller tile where the alignment allows it.
         if self.call.kind == "contiguous":
             block_m = 64 if self.alignment % 128 else 128
         else:

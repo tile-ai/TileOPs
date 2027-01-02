@@ -30,10 +30,20 @@ Removed ops:
 
 Changed signatures:
 
-- `RoPEFwdOp`, `RoPELlama31FwdOp`, `YaRNFwdOp` and `LongRoPEFwdOp` are constructed from `head_size`, `rotary_dim` and `max_position_embeddings`, and `forward` takes the positions first. They rotated positions 0 to S-1 only.
-- `FP8QuantPerTokenGroupFwdOp` requires `group_size`.
+- `RoPEFwdOp`, `RoPELlama31FwdOp`, `YaRNFwdOp` and `LongRoPEFwdOp` take positions: `forward(positions, query, key=None)` returns the rotated query and key, with the heads of each token flattened into the last axis. The old ops rotated one tensor at positions 0 to S-1. The constructors take `head_size`, `rotary_dim`, `max_position_embeddings` and the parameters of the scaling in place of `input_layout` and `rope_layout`; their docstrings list them.
+- `FP8QuantPerTokenGroupFwdOp` requires `group_size`, and its scales have one entry per group on the last axis. `eps` defaults to 1e-10; pass 1e-4 for the old floor. `forward` returns a third value, `None` unless `inplace` is set.
 - `BatchNormFwdOp.forward` requires `running_mean` and `running_var`, and `CausalConv1dFwdOp.forward` requires `bias`; each may be `None`.
 - `RoutingEpilogueSpec` has no `accumulation_dtype`, and `tileops.manifest.Call.arguments` takes no `tensors`.
+- The torch operators of the removed ops are gone, and so is `tileops::quantization_fp8_quant_per_token_group_fwd`.
+
+Changed spec format, for specs written outside TileOPs:
+
+- An input that may be absent declares `type: "Tensor | None"` and a `default` in place of `optional`, and every tensor is an input, never a parameter.
+- `tileops.manifest.primitives` has no `mhc.expansion`, `random_ids` or `indices_within`. `random_ints` replaces `random_ids`.
+
+Reserved name:
+
+- `nvidia-h200` names the default kernel package, so a backend can no longer register a target under it.
 
 ### Added
 

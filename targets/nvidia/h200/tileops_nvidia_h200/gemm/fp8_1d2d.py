@@ -376,10 +376,9 @@ def _gemm_fp8_1d2d_kernel(
                                     scale_row = T.min(n_start // 128, (n + 127) // 128 - 1)
                                     one_scale_b[0, i] = scale_b[scale_row, i]
                                 T.sync_threads(barrier_id=10, arrive_count=threads)
-                            # One lane issues each TMA; on a single wave the other
-                            # producer threads only poll ``empty`` and take issue slots
-                            # from the consumers, so one warp (the election is a warp
-                            # collective) drives the pipeline there.
+                            # One lane issues each TMA. On a single wave one warp drives the
+                            # pipeline (the election is a warp collective): the other producer
+                            # threads would only poll ``empty``.
                             if tx < producer_threads:
                                 for group in T.unroll(num_groups, unroll_factor=group_unroll):
                                     for col in T.unroll(scale_a_group):
@@ -501,20 +500,18 @@ def _gemm_fp8_block128_wave_kernel(
     """Persistent block-scaled FP8 GEMM whose output tile is ``waves`` x 128 rows by ``block_n``.
 
     Each K block's product of a 128-row wave is folded into that wave's accumulator under
-    the row scale ``scale_a[row, k_block] * scale_b[n_block, k_block]``. With ``scale_b_per_row``,
-    ``scale_b`` is per 1x128 block, ``[n, ceil(k / 128)]``, and each column takes its own
-    entry. With ``k_split`` = 2 a tile runs on a two-CTA cluster, each CTA over half of the
-    K blocks, and the halves are summed over distributed shared memory.
+    the row scale ``scale_a[row, k_block] * scale_b[n_block, k_block]``. With ``k_split`` = 2 a
+    tile runs on a two-CTA cluster, each CTA over half of the K blocks, and the halves are
+    summed over distributed shared memory.
 
     K-loop helpers take the shared operands they only read as read-only ``T.access_ptr``
     ranges: TileLang's thread storage sync treats ``T.address_of`` as a write and would put
     barriers in the K loop.
 
-    An ``m=None`` program takes any M and launches the fewest CTAs that take as many rounds
-    of tiles as ``sm_count`` do. Without ``row_tiles`` its tiles run in groups of four row
-    tiles, and its consumers derive their ring position from the round rather than carry it
-    over the tiles: nvcc can keep a count carried over a run-time grid out of the uniform
-    registers, and the K loop then finishes its indexing before it issues the WGMMA.
+    An ``m=None`` program launches the fewest CTAs that take as many rounds of tiles as
+    ``sm_count`` do. Without ``row_tiles`` its tiles run in groups of four row tiles, and its
+    consumers derive their ring position from the round: nvcc can keep a count carried over a
+    run-time grid out of the uniform registers, which delays the WGMMA.
 
     Args:
         m: Rows of ``a`` and of the output, or ``None`` for any M, without ``scale_span``,
@@ -522,7 +519,8 @@ def _gemm_fp8_block128_wave_kernel(
         n: Rows of ``b``, columns of the output.
         k: Contraction dim; ``ceil(k / 128)`` is a multiple of 4.
         sm_count: Persistent grid width; the widest one under ``m=None``.
-        scale_b_per_row: Whether ``scale_b`` is per 1x128 block rather than per 128x128.
+        scale_b_per_row: Whether ``scale_b`` is per 1x128 block, ``[n, ceil(k / 128)]``, rather
+            than per 128x128.
 
     Returns:
         A ``@tilelang.jit`` factory; calling it with ``(block_n, num_stages,
@@ -627,12 +625,10 @@ def _gemm_fp8_block128_wave_kernel(
             raise ValueError(f"group_size_m must be positive, got {group_size_m}")
         if num_stages < 1:
             raise ValueError(f"num_stages must be positive, got {num_stages}")
-        # The widths the wave kernel takes. A 64- or 128-wide tile reads one B-scale block; a
-        # 192-wide tile starts at a multiple of 64 and spans two: columns below ``former`` take
-        # the first, the rest the second. A 112-wide tile starts at a multiple of 16 in a
-        # B-scale block and spans two when it crosses a block boundary, with the same
-        # ``former`` split. A 176-wide tile starts at a multiple of 16 and spans up to three:
-        # below ``former``, the next 128 columns, then the rest.
+        # The widths the wave kernel takes. A tile spans one B-scale block, or two split at column
+        # ``former``: always at 192, which starts at a multiple of 64, and at 112, which starts at a
+        # multiple of 16, when it crosses a block boundary. A 176-wide tile, also at a multiple of
+        # 16, spans up to three: below ``former``, the next 128 columns, then the rest.
         if block_n not in (64, 112, 128, 176, 192):
             raise ValueError(f"block_n must be one of 64/112/128/176/192, got {block_n}")
         if block_n in (112, 176) and scale_b_per_row:
@@ -1106,15 +1102,13 @@ def _gemm_fp8_block128_wave_kernel(
                                         )
                                         if col == 0:
                                             buf = T.cast(scale_producer % scale_buffers, "int32")
-                                            # The group's scales ride the full barrier of
-                                            # its first K step. Group g + 2 reuses this
-                                            # buffer once stage (k_block - num_stages) is
-                                            # released, at or after group g's last K step
-                                            # since num_stages <= scale_group + 1. Rows
-                                            # past m and columns past ceil(k/128) are
-                                            # zero-filled.
-                                            # Under scale_span the tile's span is
-                                            # staged after the K step's A and B.
+                                            # The group's scales ride the full barrier of its first
+                                            # K step. Group g + 2 reuses this buffer once stage
+                                            # (k_block - num_stages) is released, which is not
+                                            # before group g's last K step since num_stages <=
+                                            # scale_group + 1. Rows past m and columns past
+                                            # ceil(k/128) are zero-filled. Under scale_span the
+                                            # tile's span is staged after the K step's A and B.
                                             if scale_a_rows and not scale_span:
                                                 flat_row = m_start * k_blocks // scale_a_span
                                                 T.tma_copy(
@@ -1256,10 +1250,9 @@ def _gemm_fp8_block128_wave_kernel(
                                 tile_mainloop_from(16, ops)
                             else:
                                 tile_mainloop(ops, 0)
-                            # The previous tile's TMA stores may still read the staging
-                            # tiles; waiting here lets them overlap this tile's mainloop.
-                            # The thread that issued them waits; the others meet it at the
-                            # epilogue barrier before the first staging write.
+                            # The previous tile's TMA stores may still read the staging tiles. The
+                            # thread that issued them waits here, after the mainloop they overlap;
+                            # the epilogue barrier holds the others.
                             if k_split == 2:
                                 pair_epilogue(final0, landing, received, consumer_wg, rank, tx)
                             T.tma_store_wait(0)
@@ -1723,11 +1716,10 @@ class GEMMFP8Block128WaveFwdKernel(_Block128Kernel):
                 f"m={m}, n={n}: one round of {block_m_1d2d}x{block_n_1d2d} 1D2D tiles, which "
                 "load fewer rows per K step, serves it"
             )
-        # The most K steps in flight the shared-memory budget holds, at most one past a scale
-        # group as the program requires. Beside the ring of fp8 ``A`` waves and ``B`` tiles live
-        # the ``scale_a`` buffers of ``scale_group`` K blocks, the ``scale_b`` buffers of one
-        # staging row each and one bf16 output staging tile per wave, each aligned to
-        # ``SHARED_BUFFER_ALIGN_BYTES``, after the mbarriers' one aligned unit.
+        # The most K steps in flight shared memory holds, at most one past a scale group as the
+        # program requires. Beside the ``A`` and ``B`` ring live the ``scale_a`` and ``scale_b``
+        # buffers and one bf16 staging tile per wave, each aligned to ``SHARED_BUFFER_ALIGN_BYTES``,
+        # and the mbarriers' one aligned unit.
         align = SHARED_BUFFER_ALIGN_BYTES
         block_m = _WAVE_M * waves
         fixed = align

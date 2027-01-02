@@ -121,9 +121,8 @@ def _bmm_w8a16_kernel(
     units ``p``, ``p + ctas``, ... through one ring. ``wgs * ksplit`` consumer warpgroups run
     a unit: warpgroup ``w`` takes weight rows ``64 * (w % wgs)`` on and the unit's K steps
     ``w // wgs``, ``w // wgs + ksplit``, ...; the K parts' sums meet in shared memory. The
-    producer warpgroup, which only issues TMA, drops to 24 registers, the fewest
-    ``setmaxnreg`` sets, and the consumers share the rest of the block's register file, at
-    most 240 each, the count the FP8 stream kernel's consumer takes.
+    producer warpgroup drops to 24 registers, the fewest ``setmaxnreg`` sets, and the consumers
+    share the rest of the block's register file, at most 240 each.
 
     Args:
         n: Weight rows per item, the output's columns; a multiple of 8.

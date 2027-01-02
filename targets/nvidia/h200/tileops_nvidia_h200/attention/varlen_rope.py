@@ -114,10 +114,9 @@ def make_varlen_query_rope(
     if padded == chunks or not split_reads or threads % padded == 0:
         return rotate_query_tile
 
-    # Otherwise a thread's chunk changes between iterations, and a barrier TileLang places
-    # inside the padding guard is skipped by the threads on a padding chunk. Every pair is
-    # read in one loop and written in the next, so a barrier between the reads and the
-    # writes falls between the loops.
+    # Otherwise a thread's chunk changes between iterations, and the threads on a padding chunk
+    # would skip a barrier TileLang places inside the padding guard. Reading every pair in one loop
+    # and writing in the next puts that barrier between the loops.
     padded_half = half
     while rows * padded_half % threads:
         padded_half += 1

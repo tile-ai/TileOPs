@@ -790,11 +790,9 @@ def _tensors(state) -> list[torch.Tensor]:
     ],
 )
 def test_a_request_in_a_dirty_slot_matches_a_fresh_model(checkpoint, prompt_len, calls):
-    """A request run in the middle slot of a three-slot cache whose every byte is 0x7F, FP8 NaN
-    codes and floats near the largest finite, returns, call by call, the logits and drafts a
-    fresh model returns for it, bitwise, and leaves the other slots' state unchanged. The short
-    request starts before any window has closed; the long one closes a window of 128 tokens and
-    turns the window ring."""
+    """A request in the middle slot of a cache whose every byte is 0x7F returns a fresh model's
+    logits and drafts bitwise, and leaves the other slots' state unchanged. The long request
+    closes a window of 128 tokens and turns the window ring."""
     path, _ = checkpoint
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
     mine, fresh = (
@@ -895,14 +893,10 @@ def _prefilled(
 @pytest.mark.timeout(1800, method="thread")
 @pytest.mark.sm90
 def test_batched_steps_match_the_official_model_run_a_request_at_a_time(checkpoint):
-    """Each request's logits of its prompt, run in chunks cut inside windows of 4 and at the end of
-    one of 128, the last starting after the window ring has wrapped and longer than the sliding
-    window, and of its tokens in ``_batches`` match the official model's, which runs it alone, the
-    prompt whole and then one token a step, to within twice the reference's own rounding, and so do
-    the compressed entries of the request that fills its slot: a rotation wrong in some entries
-    hardly moves the logits. These are not ``forward``'s bit for bit, as ops round a row by the
-    batch it is in. The official model keeps compressor state from one request to the next, so each
-    starts from a new model's buffers."""
+    """The logits of each request's chunked prompt and of its tokens in ``_batches`` match the
+    official model's, which runs it alone, to within twice the reference's own rounding. So do the
+    compressed entries of the last request: a rotation wrong in some hardly moves the logits. The
+    official model keeps compressor state between requests, so each starts from new buffers."""
     path, tensors = checkpoint
     mine = DeepseekV4FlashForCausalLM.from_pretrained(
         path, device=run_device(), max_seq_len=_BATCH_LEN, cuda_graph=False
@@ -937,10 +931,8 @@ def test_batched_steps_match_the_official_model_run_a_request_at_a_time(checkpoi
 
 @pytest.mark.sm90
 def test_a_batch_of_one_gives_the_one_request_step_bitwise(checkpoint, monkeypatch):
-    """A prompt in one chunk, of one token, short of the sliding window or past it, and steps of
-    one request after it, the first run again after it raised past the last layer and the later
-    ones replayed from a CUDA graph, return the logits ``forward`` returns in the model's own cache
-    bitwise, before the first window of 4 closes and over the closing of one of 128, and leave
+    """One request's prompt in one chunk and its steps, the first run again after it raised and the
+    later ones replayed from a CUDA graph, return ``forward``'s logits bitwise and leave
     ``forward``'s request where it was. An indexer top-k of 8 lets its scores reach the logits."""
     path, _ = checkpoint
     config = DeepseekV4FlashConfig.from_hf({**_SMALL, "index_topk": 8})
@@ -1008,10 +1000,8 @@ def test_a_block_of_the_batched_indexer_scores_one_request(checkpoint, monkeypat
 
 
 def test_batched_calls_refuse_what_a_cache_cannot_run():
-    """No request, a slot given twice or holding no request, a position its request is not at or
-    past the cache, lists of different lengths, and a cache longer than the model, with part of a
-    window or of another config are refused, as is an empty chunk. A chunk that raises while it
-    runs leaves its request at position 0."""
+    """A refused call moves no request; a chunk that raises while it runs leaves its request at
+    position 0."""
     config = DeepseekV4FlashConfig.from_hf(_SMALL)
     model = DeepseekV4FlashForCausalLM(config, device=run_device(), max_seq_len=256)
     cache, part, long = (RequestCache(config, 4, n, model.device) for n in (256, 192, 384))

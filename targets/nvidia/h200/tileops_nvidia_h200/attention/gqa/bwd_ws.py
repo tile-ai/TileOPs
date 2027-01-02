@@ -505,10 +505,10 @@ def _gqa_bwd_ws_kernel(
                 if tx < 128:
                     T.dec_max_nreg(24)
                     if tx < 32:
-                        # One CTA per SM walks the tile list in launch order: query-head
-                        # chunks in groups whose key blocks fill one wave, longest block
-                        # first, so the tiles resident together share query tiles in L2.
-                        # Published to the other roles with the first tile.
+                        # One CTA per SM walks the tile list in launch order: groups of query-head
+                        # chunks whose key blocks fill one wave, longest first, so tiles resident
+                        # together share query tiles in L2. The first tile also publishes the
+                        # dQ accumulator this launch writes, sched[2], to the other roles.
                         if tx == 0:
                             tile_s[2] = sched[2]
                         tcur = T.alloc_var("int32", init=bid)

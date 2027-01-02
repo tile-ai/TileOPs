@@ -1266,10 +1266,9 @@ class GQAPagedFP8WSKernel(Kernel, GQAPagedFwdInterface):
         # _SPLIT_MIN_TILES tiles builds without the split.
         table_rows = max_pages_per_req * page_size
         self.split_small = table_rows >= self._SPLIT_MIN_TILES * self.block_n
-        # Runs a split request's key tiles divide into. An FP8 query takes two, letting the
-        # consumer warpgroups overlap long requests, when the table holds two runs of
-        # _SPLIT_MIN_TILES tiles and every request and KV head's partials fit _SPLIT_WORKSPACE
-        # bytes; a 16-bit query keeps one.
+        # Runs a split request's key tiles divide into. An FP8 query takes two, so its consumer
+        # warpgroups overlap, when the table holds two runs of _SPLIT_MIN_TILES tiles and the
+        # partials fit _SPLIT_WORKSPACE bytes; a 16-bit query keeps one.
         runs, partial = 2, self._TILE_ROWS // 2 * (dim * 2 + 8)
         long_table = table_rows >= runs * self._SPLIT_MIN_TILES * self.block_n
         fits = batch * heads_kv * runs * partial <= self._SPLIT_WORKSPACE

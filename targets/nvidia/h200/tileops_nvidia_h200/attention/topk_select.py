@@ -292,10 +292,9 @@ def _topk_select_kernel(
                     BLOCK_SIZE,
                 )
 
-                # A window of at most topk keys selects all of them, in order, and fills the
-                # slots past them with FILL, which the consumer of this list treats as
-                # selecting nothing; an aligned tail takes their place from tail_start. A
-                # longer window fills every slot with a selected key.
+                # A window of at most topk keys selects all of them, in order, and fills the slots
+                # past them with FILL, which selects nothing; an aligned tail takes their place from
+                # tail_start.
                 if l_end_idx - l_start_idx <= topk:
                     for j in T.serial(T.ceildiv(topk, BLOCK_SIZE)):
                         slot = j * BLOCK_SIZE + tx
@@ -939,11 +938,10 @@ def _topk_select_regs_kernel(
                     l_above = s_match[1]
                     l_eq = s_match[2]
 
-                    # Each thread's slots: a scan of its counts of keys above the threshold bin
-                    # and in it, packed in one word, across the block. The keys above take slots
-                    # 0 .. l_above - 1, the threshold bin's the slots after, or the tie buffer
-                    # when not all fit. The slots stage in shared memory: the index stores
-                    # leave the block coalesced.
+                    # Each thread's slots: a block-wide scan of its counts of keys above the
+                    # threshold bin and in it, packed in one word. The keys above take slots 0 ..
+                    # l_above - 1, the threshold bin's the slots after, or the tie buffer when not
+                    # all fit.
                     l_cnt = 0
                     for i in T.unroll(ITEMS):
                         l_cnt = (
@@ -1146,10 +1144,9 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
         self.out_dtype = call.out_dtype
         self.out_dtype_str = self.dtype_to_str(self.out_dtype)
 
-        # A call of too few rows to fill every SM twice takes one row's time, so a row that
-        # fits a 1024-thread block's registers is selected from them after one read. A call with
-        # an aligned tail takes the radix kernel instead, since the register kernel stores
-        # every tail appended.
+        # A call of too few rows to fill every SM twice selects a row that fits a 1024-thread
+        # block's registers from them, after one read. An aligned tail takes the radix kernel, since
+        # the register kernel stores every tail appended.
         self.few_rows = self.batch * self.seq_len * self.kv_group < 2 * self.build_target.sm_count
         self.regs = (
             self.few_rows
@@ -1171,11 +1168,9 @@ class TopKSelectKernel(Kernel, TopKSelectFwdInterface):
                 pool_size=self.pool_size,
             )
         else:
-            # The bins of 65536 keys bring a block to about 97 KB of shared memory. An SM80 SM
-            # holds two 1024-thread blocks in 164 KB only with half of them; SM86/89 hold one
-            # such block whatever its cache, and SM90 two at 97 KB each. A row of fewer keys
-            # needs only their bins and stages at most all of them, so a smaller block fits
-            # more of them an SM.
+            # The bins of 65536 keys bring a block to about 97 KB of shared memory: SM90 holds two
+            # such 1024-thread blocks, SM80 (164 KB) two only with half the bins, SM86/89 one either
+            # way. A row of fewer keys needs fewer bins and stages.
             width = max(1024, 1 << max(0, self.seq_len_kv - 1).bit_length())
             self.kernel = _topk_select_kernel(
                 self.batch,

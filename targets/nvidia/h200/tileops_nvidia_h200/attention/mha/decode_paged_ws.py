@@ -107,10 +107,8 @@ def _mha_decode_paged_ws_kernel(
                     }
                 )
 
-                # A ready barrier is completed by whoever announces the tile, an
-                # empty barrier by every consumer thread that finished reading
-                # it. The counts are the two group sizes; getting them wrong
-                # hangs the block and takes the context with it.
+                # A ready barrier is completed by whoever announces the tile, an empty barrier by
+                # every consumer thread that read it. A wrong count hangs the block.
                 k_ready = T.alloc_barrier([prod] * stages)
                 k_free = T.alloc_barrier([cons] * stages)
                 v_ready = T.alloc_barrier([prod] * stages)

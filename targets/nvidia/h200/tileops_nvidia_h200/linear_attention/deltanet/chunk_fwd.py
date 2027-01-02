@@ -131,7 +131,7 @@ def _h_recurrence_tl(
                         disable_tma=True,
                     )
 
-                    # h_tile_next = h_tile + k^T @ v_new_tile (fp32 accumulation)
+                    # h_fp32 += k^T @ v_new_c
                     T.gemm(k_c, v_new_c, h_fp32, transpose_A=True)
                     for i, j in T.Parallel(dim_k, BV):
                         S[bid, hid, t + 1, i, v_offset + j] = h_fp32[i, j]

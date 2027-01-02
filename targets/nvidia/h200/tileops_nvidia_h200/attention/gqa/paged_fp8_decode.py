@@ -437,10 +437,9 @@ def _gqa_paged_fp8_decode_kernel(
                                     policy=policy,
                                     clear_accum=True,
                                 )
-                                # Tile 0's values widen into stage 0 once no warp's value
-                                # product reads it. A warp's WGMMA wait retires only its own
-                                # share of a value product: every warp passes its wait for the
-                                # one that read the stage before any warp writes it.
+                                # Tile 0's values widen into stage 0 once no warp's value product
+                                # reads it. A warp's WGMMA wait retires only its own share, so every
+                                # warp passes its wait before any warp writes.
                                 T.mbarrier_wait_parity(vr_ready[0], 0)
                                 T.sync_threads(1, consumers)
                                 widen_fp8_tile(v_r, 0, v_c, 0, tx, valid[0], consumers, dim == 128)

@@ -1,13 +1,11 @@
 """The TileLang programs the chunked GDN, DeltaNet and KDA prefill runs.
 
-``chunk_prepare_program`` is chunk-local: nothing in it carries state from one chunk to
-the next, so one CTA takes one (chunk, value head) and the launch covers the
-machine. It produces the WY vectors ``w`` and ``u``, the gated ``q`` and ``k``
-the scan multiplies the state by, the intra-chunk attention matrix, and the
-chunk's decay. ``chunk_scan_program`` is what is left: one CTA per (sequence, value
-head) walking that sequence's chunks in order. ``chunk_state_program`` and
-``chunk_output_program`` split that scan: the first walks the chunks carrying only the
-state, the second forms every chunk's output in parallel from the states the first stored.
+``chunk_prepare_program`` is chunk-local, one CTA per (chunk, value head). It produces the WY
+vectors ``w`` and ``u``, the gated ``q`` and ``k`` the scan multiplies the state by, the
+intra-chunk attention matrix, and the chunk's decay. ``chunk_scan_program`` walks each
+sequence's chunks in order, one CTA per (sequence, value head). ``chunk_state_program`` and
+``chunk_output_program`` split that scan: the second forms every chunk's output in parallel
+from the states the first stored.
 
 The WY inverse uses stable 16-row diagonal solves and block matrix products.
 Given channel gates use reference-centred tiles where `centred_bounds` holds and per-pair
@@ -343,12 +341,11 @@ def chunk_prepare_program(
             and the ``2^centre`` a ``"chunk"`` leaves to the tail.
             """
             if kind == "chunk":
-                # One reference for the whole chunk: each channel's midpoint between its first
-                # and last prefix rows, so both factors stay within half the chunk's decay. The
-                # rows arrive unnormalized and each pass writes tiles it does not read, so no
-                # barrier separates its iterations. The keys scaled up carry the step size,
-                # which makes ``akk`` the inverse's operand and ``b_s`` the key operand of
-                # ``w`` up to each channel's ``2^centre``.
+                # One reference for the whole chunk: each channel's midpoint between its first and
+                # last prefix rows, so both factors stay within half the chunk's decay. No barrier
+                # separates a pass's iterations, which write tiles they do not read. The keys scaled
+                # up carry the step size, so ``akk`` is the inverse's operand and ``b_s`` the key
+                # operand of ``w`` up to each channel's ``2^centre``.
                 for i, j in T.Parallel(BT, K):
                     key = T.cast(ka_s[i, j], accum) * (inverse_norms[BT + i] if l2norm else 1.0)
                     up = T.exp2(gc_s[i, j] - centre_s[0, j])
@@ -372,10 +369,9 @@ def chunk_prepare_program(
                 T.gemm(b_s, kb_s, akk, transpose_B=True)
                 T.gemm(ka_s, kb_s, aq, transpose_B=True)
             elif kind == "centred":
-                # Three exponentials serve both Gram matrices and all four
-                # reference blocks: every later factor is a rescale of these.
-                # Entries above the diagonal grow with the decay and may overflow;
-                # every reader selects them away.
+                # Three exponentials serve both Gram matrices and all four reference blocks: every
+                # later factor is a rescale of these. Entries above the diagonal may overflow; every
+                # reader selects them away.
                 for i, j in T.Parallel(BT, K):
                     kb_s[i, j] = T.cast(
                         T.cast(ka_s[i, j], accum)
@@ -423,10 +419,9 @@ def chunk_prepare_program(
                 store_gated(qg, kg, qa_s, kb_s, gc_s, False, rows, bos, ihv)
                 scale_keys(b_s, ka_s, gc_s, bt_s, False)
             elif kind == "referenced":
-                # The diagonal blocks hold their per-pair entries already. The blocks below
-                # them take tensor-core products of rows referenced to the first row of the
-                # row's block: for a non-increasing prefix both factors stay within one, so
-                # an entry loses only what lies below FP32's range.
+                # The diagonal blocks hold their per-pair entries already. Each block below them is
+                # a tensor-core product referenced to its row block's first row: for a
+                # non-increasing prefix both factors stay within one.
                 store_gated(qg, kg, qa_s, ka_s, gc_s, True, rows, bos, ihv)
                 T.sync_threads()
                 for i, j in T.Parallel(BT, K):
@@ -662,10 +657,9 @@ def chunk_prepare_program(
                     for i in T.Parallel(BT):
                         limit[i] = centred_row_bound(bounds, query_limit[i], rowsum[i], 0.0)
                 if referenced and l2norm:
-                    # The inverse norms stay in shared memory for the later scalings of each
-                    # kind of chunk: a loop reading the reduced fragment takes its replicated
-                    # layout, and one thread in eight. The barrier after the bound tests
-                    # publishes them.
+                    # The inverse norms stay in shared memory for the later scalings: a loop reading
+                    # the reduced fragment takes its replicated layout, and one thread in eight. The
+                    # barrier after the bound tests publishes them.
                     for i in T.Parallel(BT):
                         inverse_norms[BT + i] = T.rsqrt(rowsum[i] + L2NORM_EPS)
                 elif l2norm or not centred:
@@ -1053,14 +1047,11 @@ def chunk_state_program(
     """Build the sequential scan over the chunks, for one static packed shape.
 
     Per chunk a CTA forms the new values ``vn = u - w S`` and updates
-    ``S <- dec * S + kg^T vn``. By default it stores ``vn`` and the state the chunk starts
-    from, and ``chunk_output_program`` reads both, one CTA a chunk. *with_output* instead
-    forms the chunk's output ``o = qg S + A vn`` in the walk from the same BF16 state and
-    new-value tiles, with the same products, so it writes the same ``o`` without the
-    round trip of ``h`` and ``vn`` through global memory; the program then takes ``qg``
-    and ``aqk`` and returns ``(o, ht)``. A CTA takes a *value_tile* wide slice of the
-    state's value columns. Without *initial_state* the walk starts from zero and never reads
-    ``h0``, so the caller need not fill it.
+    ``S <- dec * S + kg^T vn``, for a *value_tile* wide slice of the state's value columns. By
+    default it stores ``vn`` and the state the chunk starts from, for ``chunk_output_program``.
+    *with_output* instead forms the chunk's output ``o = qg S + A vn`` in the walk, with the same
+    bits; the program then takes ``qg`` and ``aqk`` and returns ``(o, ht)``. Without
+    *initial_state* the walk starts from zero and never reads ``h0``.
 
     *state_v_first* lays the states out value-major, ``[N, HV, V, K]``. *pooled* reads
     sequence ``n``'s state from slot ``slots[n]`` of a state pool and writes its final state
@@ -1142,11 +1133,9 @@ def chunk_state_program(
                     T.copy(qg[0, base : base + BT, ihv, :], qg_s)
                     T.copy(aqk[0, base : base + BT, ihv, :], a_s)
             else:
-                # Single-buffered, the loads go in the order the chunk releases their
-                # tiles: on SM90 the pipeline's producer issues them in this order and
-                # waits for each tile in turn, so a load queued behind the output's tiles
-                # would wait for the whole chunk. The prefetched walk above keeps its own
-                # order: with two pipeline stages its tiles load a chunk before their use.
+                # Single-buffered, the loads go in the order the chunk releases their tiles: on SM90
+                # the producer issues them in this order and waits for each tile in turn. The
+                # prefetched walk above loads a chunk ahead, so its order does not matter.
                 T.copy(w[0, base : base + BT, ihv, :], w_s)
                 T.copy(u[0, base : base + BT, ihv, v0 : v0 + BV], u_s)
                 T.copy(kg[0, base : base + BT, ihv, :], kg_s)

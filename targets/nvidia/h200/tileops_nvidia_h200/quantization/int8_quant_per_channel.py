@@ -53,15 +53,13 @@ def _quantize_rows(
 
     The input is addressed as one flat run in 16-byte vectors aligned on the flat index,
     so a vector of ``w`` and the codes it produces are both aligned. CTA ``b`` quantizes
-    rows ``b``, ``b + grid``, ...; for each it holds the vectors that overlap the row, and
-    when ``k`` is not a whole number of vectors the first and last of them are shared with
-    the neighbouring rows, and only their in-row elements count.
+    rows ``b``, ``b + grid``, .... When ``k`` is not a whole number of vectors, a row's first and
+    last vectors are shared with its neighbours, and only their in-row elements count.
 
-    When ``smoothed``, element ``c`` of a row is divided by ``smooth[c]`` first. The CTA
-    reads ``smooth`` and takes its reciprocals once for all its rows, and a quotient is the
-    product with the reciprocal corrected by two FMAs, which is correctly rounded while no
-    intermediate leaves the normal range. A row whose smoothing factors or amax fall
-    outside that range is divided again with IEEE division.
+    When ``smoothed``, element ``c`` of a row is divided by ``smooth[c]`` first: the product with
+    the reciprocal corrected by two FMAs, correctly rounded while no intermediate leaves the
+    normal range. A row whose smoothing factors or amax fall outside that range is divided
+    again with IEEE division.
     """
     n = rows * k
     vec = VECTOR_ACCESS_BYTES // getattr(torch, dtype).itemsize

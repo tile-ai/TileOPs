@@ -286,9 +286,8 @@ def _softmax_cluster_split_kernel(M, N, op_kind, dtype, out_dtype, cluster, thre
 
     A CTA holds ``N // cluster`` columns, vector ``v * threads + tx`` in thread ``tx``. The
     row's ``(max, sum)`` is found in three folds -- a warp, the CTA's warps, the cluster's
-    CTAs -- and each takes the maximum first, so the exponential of a pair is taken once at
-    each fold rather than at every step of a pairwise chain. Each element's exponential is
-    taken once, against its warp's maximum; softmax keeps it until the output scales it, and
+    CTAs -- and each takes the maximum first, so a fold needs one exponential a pair. Each
+    element's exponential is taken once, against its warp's maximum; softmax keeps it, and
     log_softmax keeps the element instead.
 
     ``min_blocks`` is the CTAs each SM must keep resident, or 0 for no bound.
@@ -559,10 +558,8 @@ class SoftmaxClusterSplitKernel(PlannedSoftmaxKernel):
         # With many rows the on-chip log-softmax already saturates memory bandwidth.
         if call.op_kind != "softmax":
             return None
-        # Many rows hold each share in registers and keep every element's fp32 term, so
-        # an element is exponentiated once. A 16-bit row at the DRAM rate asks for an
-        # exponential every two bytes, twice an fp32 row's rate, which is where a second
-        # exponential an element costs the most.
+        # Many rows hold each share in registers and keep every element's fp32 term, so an element
+        # is exponentiated once; a second exponential costs a 16-bit row the most.
         if call.dtype.itemsize != 2:
             return None
         # A shorter row fits one CTA's registers whole, its fragment budget a thread across
@@ -570,11 +567,9 @@ class SoftmaxClusterSplitKernel(PlannedSoftmaxKernel):
         if call.n < FRAGMENT_ELEMS_PER_THREAD * max(AUTOTUNE_THREADS):
             return None
         # Eight 16-byte vectors a thread, so each SM keeps that many loads in flight for every
-        # resident thread. A row of two shares of ``wide`` threads takes a cluster of
-        # two: SM90 places clusters of two CTAs in every CTA slot, where wider clusters leave
-        # some slots idle; ``wide`` threads keep as many threads an SM resident as 128-thread
-        # CTAs do. A wider row takes 128-thread CTAs, so the CTAs of a cluster take an SM in
-        # the smallest steps its register file allows.
+        # resident thread. A row of two shares of ``wide`` threads takes a cluster of two: SM90
+        # places those in every CTA slot, where wider clusters leave some idle. A wider row takes
+        # 128-thread CTAs, which take an SM in the smallest steps its register file allows.
         vectors, wide = 8, 256
         row_bytes = call.n * call.dtype.itemsize
         threads = wide if row_bytes == 2 * wide * vectors * VECTOR_ACCESS_BYTES else 128

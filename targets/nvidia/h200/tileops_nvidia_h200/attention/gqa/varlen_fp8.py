@@ -926,10 +926,9 @@ def _gqa_varlen_fp8_ws_kernel(
                                 )
                                 T.barrier_arrive(v_full[folded % stages])
                                 folded = folded + 1
-                        # Every tile this item staged is turned into its operand before the
-                        # item ends. Carrying one over would hold a compute warpgroup on
-                        # ``v_full`` while this warpgroup waits at the claim, and the claim
-                        # is what would have issued the tiles that released it.
+                        # Turn every staged tile into its operand before the item ends. Carrying one
+                        # over would deadlock: a compute warpgroup would wait on ``v_full`` while
+                        # this one waits at the claim.
                         while folded < issued:
                             T.barrier_wait(v_raw_full[folded % stages], (folded // stages) % 2)
                             fa3_transpose_v(
@@ -1221,11 +1220,9 @@ class GQAVarlenFP8WSFwdKernel(GQAVarlenFP8FwdKernel):
     supported_archs: list[int] = [90]
 
     preferred_over: ClassVar[frozenset[str]] = frozenset({"gqa_varlen_fp8"})
-    # Which CTA runs which item follows the order the claims land in, which is not fixed
-    # between launches. An item owns a disjoint slice of the output, so the result does
-    # not depend on that order.
-    # The work counter the persistent CTAs claim from: the next item to hand out, and the
-    # CTAs that have stopped claiming. The program leaves both at zero for the next launch.
+    # The work counter the persistent CTAs claim from: the next item, and the CTAs that have stopped
+    # claiming. The program leaves both at zero for the next launch. The claim order varies, but an
+    # item owns a disjoint slice of the output, so the result does not.
     _CLAIM_SLOTS = 2
     # The staged FA3 buffers take 217 KB of the 227 KB an SM90 block may use, and the
     # per-request tile prefix takes four bytes a request out of what is left. Recompute

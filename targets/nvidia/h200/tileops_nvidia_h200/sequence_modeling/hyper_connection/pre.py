@@ -46,10 +46,8 @@ __all__ = ["HyperConnectionPostPreKernel", "HyperConnectionPreKernel"]
 # ``wgmma_64xn_k64_rs``.
 _STEP = 64
 
-# Channels one block of the one-launch program multiplies by ``fn``. The last block sums
-# every block's partial in order on the call's critical path, so a wider span means fewer
-# partials to sum; it stays narrow enough that ``n * C`` still spreads ``fn``'s read over
-# many blocks.
+# Channels one block of the one-launch program multiplies by ``fn``. A wider span leaves the last
+# block fewer partials to sum in order; a narrow one spreads ``fn``'s read over more blocks.
 _DECODE_SPAN = 256
 
 # Warps of a one-launch block, each multiplying its share of ``fn``'s rows.
@@ -149,18 +147,15 @@ def _prenorm_gemm_kernel(
 
     ``x`` holds ``streams`` stored streams a token, 1 for a broadcast residual, whose one
     stream stands for all ``n``. Split ``s`` takes the 64-channel steps from ``s * steps //
-    splits`` up to the next split's first, so a split count that does not divide the steps
-    still fills the SMs. The last warp loads each step's ``block_m`` tokens and float32 slice
-    of ``fn`` into a ring of ``num_stages`` slots. The warpgroup before it splits the slice
-    into its three bfloat16 terms in the slot. Each warpgroup before that takes 64 of the
-    tokens into registers, sums their squares and multiplies them by the terms, one 64 x 72
-    WGMMA per 16 channels, the step's products added into float32. With ``trigger`` each
-    block releases the dependent mix launch as it starts, so the mix's blocks may start while
-    the projection runs.
+    splits`` up to the next split's first. The last warp loads each step's ``block_m`` tokens
+    and float32 slice of ``fn`` into a ring of ``num_stages`` slots. The warpgroup before it
+    splits the slice into its three bfloat16 terms. Each warpgroup before that takes 64 of the
+    tokens, sums their squares and multiplies them by the terms, one 64 x 72 WGMMA per 16
+    channels, accumulating in float32. With ``trigger`` each block releases the
+    dependent mix launch as it starts.
 
     ``load_a_64x64`` and ``wgmma_64xn_k64_rs`` take read-only shared pointers whose extents
-    cover all participating threads. The splitter writes the separate terms tile; pipeline
-    barriers order reuse of each slot.
+    cover all participating threads.
     """
     k_total = n * c
     mix_rows = n * n + 2 * n

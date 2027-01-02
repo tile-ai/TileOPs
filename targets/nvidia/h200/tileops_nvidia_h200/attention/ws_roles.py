@@ -27,9 +27,8 @@ def _uniform_role_branches(code: str) -> str:
     """Make a warp-specialized kernel's role branches test the warpgroup index from lane 0.
 
     ptxas cannot prove a threadIdx.x test uniform across a warp, so the WGMMA descriptors
-    inside it stay in ordinary registers; TileLang reads each role's thread range from that
-    form, so the generated CUDA is rewritten instead. Code with no bare threadIdx.x shuffle
-    statement is returned unchanged.
+    inside it stay in ordinary registers. Code with no bare threadIdx.x shuffle statement is
+    returned unchanged.
 
     Raises:
         RuntimeError: A marked kernel whose marker statement, or role branches past it, the

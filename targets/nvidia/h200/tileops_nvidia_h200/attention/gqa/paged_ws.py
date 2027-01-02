@@ -305,10 +305,9 @@ def _gqa_paged_ws_kernel(
             key_end = T.min(meta[4], last_q + 1)
         else:
             key_end = meta[4]
-        # At least one tile, so a cache shorter than its queries, outside the op's contract,
-        # cannot leave the consumers waiting on a tile the producer never loads. The scan
-        # stays unconditional: under a branch ptxas keeps the WGMMA descriptors out of
-        # uniform registers.
+        # At least one tile, so a cache shorter than its queries cannot leave the consumers waiting
+        # forever. The scan stays unconditional: under a branch ptxas keeps the WGMMA descriptors
+        # out of uniform registers.
         if window_right >= 0:
             last_q = T.min(meta[3] - 1, meta[5] + span - 1) + meta[4] - meta[3]
             key_end = T.min(key_end, last_q + window_right + 1)
@@ -853,10 +852,9 @@ def _gqa_paged_ws_kernel(
         Vs = T.alloc_shared([stages, block_n, dim], dtype)
         tile_cum = T.alloc_shared([3 * batch + 1 if lpt else batch + 1], "int32")
         item_slot = T.alloc_shared([q_slots, meta_count + 1], "int32")
-        # A split item's warpgroup 1 hands warpgroup 0 its row maxima and sums here.
-        # mrg and anchor, which the consumers write while the producer still reads tile_cum,
-        # are static shared memory: the dynamic planner orders lifetimes by program text, where
-        # the producer's branch comes first, and would give them tile_cum's bytes.
+        # A split item's warpgroup 1 hands warpgroup 0 its row maxima and sums here. mrg and anchor
+        # are static shared memory: the dynamic planner orders lifetimes by program text and would
+        # give them tile_cum's bytes while the producer still reads it.
         mrg = T.alloc_shared([2, half], accum, scope="shared") if split_small else None
         # Above dimension 128 a store here keeps the exponentials ahead of the value wait.
         anchor = T.alloc_shared([consumers], accum, scope="shared") if dim > 128 else None

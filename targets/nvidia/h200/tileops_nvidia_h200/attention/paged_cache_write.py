@@ -76,11 +76,9 @@ def _paged_cache_write_kernel(
                 named = vector // lanes < tokens and slot >= 0 and slot < physical_tokens
                 rows = T.alloc_local((2, vec), in_dtype)
                 stored = T.alloc_local((2, vec), cache_dtype)
-                # Both rows are loaded before either store. ptxas sinks a non-coherent
-                # (`.nc`) load whose only use is a predicated store below the slot test,
-                # which serializes the slot load and the row loads; a coherent load may
-                # not pass the other row's store, so the slot and both rows are in flight
-                # together and a thread waits on memory once.
+                # Load both rows before either store. ptxas sinks a non-coherent (`.nc`) load below
+                # the slot test when only a predicated store uses it, which serializes the slot and
+                # row loads; a coherent load may not pass the other row's store.
                 for r, src in ((0, K), (1, V)):
                     if load is not None:
                         rows[r, T.Ramp(0, 1, vec)] = T.reinterpret(

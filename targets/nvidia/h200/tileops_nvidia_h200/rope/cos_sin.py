@@ -200,11 +200,10 @@ def _rope_cos_sin_kernel(
                                         off[0] + _vectors(high - low, qc, vec), j
                                     ]
                         if warp_search:
-                            # The last sequence starting at or before the token wins, as below.
-                            # A lane past the candidates probes a later sequence, which starts
-                            # past the token, or the last sequence; it counts only where the
-                            # last sequence is the answer, which its probe then holds for every
-                            # later level.
+                            # The last sequence starting at or before the token wins, as below. A
+                            # lane past the candidates probes a later sequence, which starts past
+                            # the token, or the last one, and then counts only where the last
+                            # sequence is the answer.
                             lane = T.get_thread_binding() % WARP_LANES
                             found[0] = 0
                             found[1] = cu_seqlens.shape[0] - 1
@@ -521,11 +520,10 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
             and seqlen_offsets >= 0
             and x.shape[1] + seqlen_offsets <= cos.shape[0]
         )
-        # A program whose strides are compiled in computes element offsets in int32 while every
-        # view and table holds fewer than 2**31 elements and the units plus a block's threads
-        # number fewer too. A dense row, a position plus an offset held below the table's
-        # length, then stays below 2**31 as well; packed rows sum in int64. An untiled program
-        # takes int32 offsets only within one wave.
+        # A program whose strides are compiled in computes element offsets in int32 while every view
+        # and table holds fewer than 2**31 elements and the units plus a block's threads number
+        # fewer too. Packed rows sum in int64. An untiled program takes int32 offsets only within
+        # one wave.
         sizes = (_flat(x).numel(), _flat(y).numel(), cos.numel(), sin.numel())
         narrow = (
             (tiled or units <= resident)

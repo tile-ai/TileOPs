@@ -596,16 +596,12 @@ def _offdiagonal_program(
 ):
     """Six off-diagonal 16x16 tiles of both Gram matrices as FP32 dot products.
 
-    Each row block keeps its first row as the reference: the left factor
-    x_r * exp2(g_r - g_ref) and the right factor k_s * exp2(g_ref - g_s) are formed in
-    FP32. A raw gate's log decays share one sign, so its prefix is monotone and neither
-    factor exceeds the decay of the pair it belongs to; with a nonincreasing prefix
-    neither exceeds its input. Every entry is then an exactly rounded FP32 fused
-    multiply-add chain over a lane's K / 8 channels and an eight-lane butterfly, without
-    flushing subnormal values. These keep the lower-order cross terms that tensor-core
-    products of BF16 splits of the factors drop.
-    *q_stride* and *k_stride* are the elements between two tokens of ``q`` and ``k``, each
-    ``None`` where it is packed.
+    Each row block keeps its first row as the reference: the left factor is
+    x_r * exp2(g_r - g_ref) and the right factor k_s * exp2(g_ref - g_s). The gate prefix is
+    monotone, so neither factor exceeds the decay of the pair it belongs to. Every entry is an
+    FP32 fused multiply-add chain over a lane's K / 8 channels and an eight-lane butterfly,
+    without flushing subnormal values. *q_stride* and *k_stride* are the elements between two
+    tokens of ``q`` and ``k``, each ``None`` where it is packed.
     """
     BT, BC, K, HV = CHUNK_SIZE, REFERENCE_BLOCK, dim_k, heads
     G = HV // (key_heads or HV)
@@ -615,10 +611,9 @@ def _offdiagonal_program(
     accum = "float32"
     tiling = GroupTiling(num_seqs, BT)
     chunks = grid_chunks or tiling.tile_upper_bound(total_tokens)
-    # Small grids split row blocks across CTAs to overlap chains despite repeated setup
-    # and barriers. Large grids walk the blocks. Between them, one CTA stages all three
-    # blocks' factors in one load phase and barrier, with one warp pair for block 3 and
-    # one for blocks 2 and 1.
+    # Small grids split row blocks across CTAs to overlap their chains; large grids walk the blocks.
+    # Between them, one CTA stages all three blocks' factors in one load phase and barrier, with one
+    # warp pair for block 3 and one for blocks 2 and 1.
     grid = chunks * HV
     mode = "split" if grid < 256 else ("concurrent" if grid < 2048 else "walk")
     threads = 64 if mode == "walk" else (256 if grid <= 96 else 128)
@@ -756,16 +751,13 @@ def _inverse_wy_program(
 ):
     """The stable inverse, the stored intra-chunk attention and the WY vectors of every chunk.
 
-    It reads both FP32 Gram matrices and forms the inverse in shared memory with the
-    blockwise scheme of ``chunk_inverse``: forward substitution of the four diagonal blocks,
-    then two doubling levels of BF16 products, each elementwise pass folded into the store
-    of the product before it. Its levels add the identity to the coefficient tile; only the
-    SM90 referenced chunk preparation (``seeded=True``) seeds each product with the inverse,
-    so the two round differently. The inverse never leaves the CTA: it multiplies, in the
-    activation dtype, into the step-scaled gated keys and values, and the gated query and
-    key and the chunk decay come from the same reads of the gate prefix. *q_stride*,
-    *k_stride*, *v_stride* and *beta_stride* are the elements between two tokens of ``q``,
-    ``k``, ``v`` and ``beta``, each ``None`` where that tensor is packed.
+    It reads both FP32 Gram matrices and forms the inverse in shared memory with the blockwise
+    scheme of ``chunk_inverse``: forward substitution of the four diagonal blocks, then two
+    doubling levels of BF16 products. Its levels add the identity to the coefficient tile; the
+    SM90 referenced chunk preparation (``seeded=True``) seeds each product with the inverse, so
+    the two round differently. *q_stride*, *k_stride*, *v_stride* and *beta_stride* are the
+    elements between two tokens of ``q``, ``k``, ``v`` and ``beta``, each ``None`` where that
+    tensor is packed.
     """
     BT, BC, K, V, HV = CHUNK_SIZE, REFERENCE_BLOCK, dim_k, dim_v, heads
     G = HV // (key_heads or HV)

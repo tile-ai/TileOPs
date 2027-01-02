@@ -572,17 +572,15 @@ class GLAVarlenPrefillFwdKernel(_GLAVarlenPrefillKernel):
     the offsets can describe, and a block past the count the offsets give retires at once.
     """
 
-    # Threads per block. The state walk and the causal product run two warps: their GEMMs
-    # tile a 16-wide operand, which a wider block cannot partition into whole warps. The
-    # gate accumulation and the output contractions run eight, which is what their
-    # full-width tiles fill.
+    # Threads per block. The state walk and the causal product run two warps: their GEMMs tile a
+    # 16-wide operand, which a wider block cannot partition into whole warps. The gate accumulation
+    # and the output contractions fill eight.
     _state_threads = 64
     _wide_threads = 256
 
-    # Chunks the state walk prefetches ahead. The walk is serial, so without them every
-    # chunk's product waits on its own loads; the depth only pays once the loop body holds
-    # no branch, which is why the sequence's last chunk is taken outside it. More stages cost
-    # shared memory the state tile also needs.
+    # Chunks the state walk prefetches ahead; each stage costs shared memory the state tile also
+    # needs. Prefetch pays only when the loop body holds no branch, so the sequence's last chunk is
+    # taken outside it.
     _state_stages = 4
 
     @classmethod
@@ -601,12 +599,10 @@ class GLAVarlenPrefillFwdKernel(_GLAVarlenPrefillKernel):
     @classmethod
     def _partitions(cls, dim_k: int, dim_v: int) -> tuple[int, int]:
         """Key and value partitions of the state walk."""
-        # What the launch waits on is one state block's walk, so the state tile is split
-        # until the device is covered. The key axis is split first and all the way: a block
-        # then reads only its own key channels and its own slice of the float32 gate, and
-        # nothing is read twice. The value axis is split once more, which halves the tile a
-        # prefetch stage stages and so raises how many blocks stay resident at the walk's
-        # prefetch depth; splitting it further reads the keys and the gate again per slice.
+        # Split the state tile until the device is covered: the launch waits on one state block's
+        # walk. The key axis is split first and all the way, since nothing is then read twice. The
+        # value axis is split once more, which keeps more blocks resident at the walk's prefetch
+        # depth; a further split reads the keys and the gate again per slice.
         return dim_k // GEMM_MIN_N, 2 if dim_v // 2 >= GEMM_MIN_N else 1
 
     @classmethod

@@ -163,8 +163,7 @@ def tune_delta_rule_fwd(
     is dropped; any failure, a device fault included, is attributed to the width it hit.
 
     Args:
-        kernel: The forward kernel being tuned. Supplies the shape, ``wgmma``, the
-            default config, and the per-sub-kernel sweep through ``tune_jit_kernel``.
+        kernel: The forward kernel being tuned.
         fused_builder: ``(*shape) -> jit`` for the fused w/u preparation.
         h_builder: ``(*shape, block_v=...) -> jit`` for the state recurrence.
         o_builder: ``(*shape) -> jit`` for the output projection.
@@ -179,8 +178,7 @@ def tune_delta_rule_fwd(
 
     Raises:
         ValueError: if no V-tile width is admissible at this shape.
-        RuntimeError: if no width compiled, listing every failure and chaining
-            the last, since the sweep then has no width to name.
+        RuntimeError: if no width compiled, listing every failure and chaining the last.
     """
 
     def _tune_sub_kernel(

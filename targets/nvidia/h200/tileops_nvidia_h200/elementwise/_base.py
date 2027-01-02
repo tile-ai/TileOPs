@@ -382,11 +382,10 @@ class BinaryKernel(_FlatKernel):
     takes; one built for two shapes serves those.
     """
 
-    # Sixteen elements a thread, capped at two 16-byte vectors, keep two loads of a 2-,
-    # 4- or 8-byte operand in flight; a single load streams slower, except for an 8-byte
-    # operand on a long launch (see ``default_launch_config``). A 1-byte operand's
-    # sixteen are one vector. A body whose arithmetic outlasts that second 2-byte load
-    # sets 8; one whose arithmetic outlasts any load sets 4.
+    # Sixteen elements a thread, capped at two 16-byte vectors, keep two loads of a 2-, 4-
+    # or 8-byte operand in flight; an 8-byte one streams as well with one on a long launch (see
+    # ``default_launch_config``). A 1-byte operand's sixteen are one vector. A body whose arithmetic
+    # outlasts the second 2-byte load sets 8; one that outlasts any load sets 4.
     REGISTER_COPY_NUM_PER_THREAD = 16
 
     @staticmethod

@@ -405,17 +405,15 @@ def _make_token_gather(
     """Copy each token to its routed rows, loading it once per block and copying ``vector``
     elements at a time.
 
-    Block ``split`` handles routes ``split + i * splits``. Reusing the row avoids
-    repeated DRAM reads when the hidden states exceed L2. With *scale_groups* the program also
+    Block ``split`` handles routes ``split + i * splits``. With *scale_groups* the program also
     takes each token's ``scale_groups`` scales, in *scale_dtype*, and copies them to the
     token's rows of a scale table; with *weights* it takes each route's float32 weight,
     ``[num_tokens, top_k]``, and writes it at the route's row.
 
     With *ranked_experts* the program also takes the routes' experts and lays the tight
-    physical-PSUM table out itself, with no scan before it: a route's row is the number of
-    routes before it by (expert, route index), which it writes to ``inverse_indices``, and
-    block ``(0, 0)`` writes each of the ``ranked_experts`` experts' segment end. Every block
-    counts over all routes, so the program suits a few routes.
+    physical-PSUM table out itself: a route's row is the number of routes before it by (expert,
+    route index), which it writes to ``inverse_indices``, and block ``(0, 0)`` writes each
+    expert's segment end. Every block counts over all routes, so it suits only few routes.
     """
     threads = row_threads(hidden_size, vector)
     per_block = (top_k + splits - 1) // splits

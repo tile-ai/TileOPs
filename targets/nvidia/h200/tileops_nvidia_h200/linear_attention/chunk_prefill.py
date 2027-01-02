@@ -270,10 +270,8 @@ def _split_scan(call, num_sequences, total, dtype, initial_state, equal_lengths)
     ``call.pooled``), the offsets and the pool's slots, and returns ``(o, final_state)``; a
     pool is updated in place and returned.
 
-    The state walk takes the narrowest value tile whose CTAs fit one wave: a narrower tile
-    shortens each CTA's chain of matmuls, a second wave doubles it. Forming the outputs in
-    the walk saves a launch and a round trip through global memory but lengthens the walk's
-    serial chain, so the walk takes them only when its CTAs cover enough of the SMs.
+    Forming the outputs in the walk saves a launch but lengthens its serial chain, so the walk
+    takes them only when its CTAs cover enough of the SMs.
     """
     value_tile, ctas = _walk_grid(call, num_sequences)
     chunks = total // (num_sequences * CHUNK_SIZE)

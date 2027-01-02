@@ -126,12 +126,10 @@ def _rms_norm_gated_kernel(
                 for j in T.unroll(held):
                     h[j] = T.cast(xs[j], "float32")
                     if gated:
-                        # With e = 2^64 exp(-|v|) and r = 1 / (1 + exp(-|v|)): sigmoid(v) is r
-                        # for v >= 0 and e r 2^-64 below, silu(v) is v times that. The 2^64
-                        # keeps e and v e normal down to v = -131, past any float32 gate, so
-                        # the one-instruction exponential's flush to zero loses nothing, and a
-                        # gate exp(-|v|) alone would flush comes from one final IEEE multiply:
-                        # a gate before the norm keeps its relative size. The approximate
+                        # With e = 2^64 exp(-|v|) and r = 1 / (1 + exp(-|v|)): sigmoid(v) is r for v
+                        # >= 0 and e r 2^-64 below, silu(v) is v times that. The 2^64 keeps e and v
+                        # e normal down to v = -131, past any float32 gate, and the final IEEE
+                        # multiply forms what exp(-|v|) alone would flush. The approximate
                         # reciprocal, which also flushes subnormals, only sees [1, 2].
                         v = T.cast(zs[j], "float32")
                         e = T.call_extern(

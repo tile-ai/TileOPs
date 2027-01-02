@@ -222,11 +222,10 @@ def _conv1d_unit_stride_kernel(
                 T.use_swizzle(SWIZZLE_PANEL, enable=enable_rasterization)
                 T.clear(out_local)
 
-                # A k tile is `taps` taps over block_k input channels each; each tap's x
-                # tile is the rectangle it shifts the output tile onto. Rows past c_in
-                # read as zero and cancel the next tap's weight columns.
-                # The copy guards columns per vector, not per element, so a tile whose
-                # window crosses either end of x loads element by element instead.
+                # A k tile is `taps` taps over block_k input channels each; each tap's x tile is the
+                # output tile shifted by it. Rows past c_in read as zero and cancel the next tap's
+                # weight columns. The copy guards columns per vector, so a tile whose window crosses
+                # either end of x loads element by element.
                 window_start = bx * block_n - pad_left
                 interior = (window_start >= 0) & (
                     window_start + block_n + (kernel_l - 1) * dilation_l <= l_in

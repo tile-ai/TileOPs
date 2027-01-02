@@ -93,21 +93,19 @@ def _rope_positions_kernel(
     A unit is part of one head: NeoX, ``rot_vec`` columns of the low half and the ``rot_vec``
     facing them in the high half; GPT-J, ``rot_vec`` adjacent columns; or ``tail_vec`` columns
     past ``rotary_dim``, copied. ``rot_vec`` and ``tail_vec`` divide every column offset they
-    start at. A token's query units come before its key units, so one launch serves both.
+    start at. A token's query units come before its key units.
     ``inplace`` writes the rotated units back into the query and the key, whose rows lie
     ``query_stride`` and ``key_stride`` elements apart, and no unit copies.
 
     Three programs:
 
-    - Default: a block holds ``threads * units`` units of one token, ``units`` a thread;
-      consecutive blocks walk a token's parts, then the next token's.
+    - Default: a block holds ``threads * units`` units of one token, ``units`` a thread.
     - ``wide``: a ``(head units, threads / head units)`` block holds whole heads on a
       ``(tokens, parts)`` grid.
-    - Staged: a block loads one token's query or key row into shared memory, rotates it there
-      and copies it back, on a ``(tokens, sides)`` grid.
+    - Staged: a block rotates one token's query or key row in shared memory, on a
+      ``(tokens, sides)`` grid.
 
-    Each block clamps its token's position into the table once, so a position outside the table
-    reads the nearest row. The arithmetic is f32 and rounds once.
+    A position outside the table reads the nearest row. The arithmetic is f32 and rounds once.
     """
     half = rotary_dim // 2
     width, rot_units, tail_units = _head_units(neox, head_size, rotary_dim, rot_vec, tail_vec)

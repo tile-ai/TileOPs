@@ -47,17 +47,12 @@ def gla_varlen_local_state_kernel(
 ):
     """Walk one partition's chunks from a zero state, publishing what the scan completes.
 
-    A partition is ``partition_chunks`` chunks of one sequence, so the chain a block walks
-    is that length whatever the sequence's own length is, and the chunks of a long sequence
-    become independent work instead of one block's serial walk.
+    A partition is ``partition_chunks`` chunks of one sequence, one block's serial walk. Each
+    chunk gets its partition-local state and the gate the partition has accumulated by it; each
+    partition gets the state and the gate it ends at, which the scan composes.
 
-    Each chunk gets its partition-local state and the gate the partition has accumulated by
-    it; each partition gets the state and the gate it ends at, which is the affine summary
-    the scan composes.
-
-    The per-chunk states carry the activation dtype: they exist only for the output pass,
-    which contracts them on tensor cores and so casts them anyway. The summaries stay
-    float32, because the scan's recurrence is what the caller's final state comes from.
+    The per-chunk states carry the activation dtype, for the output pass's tensor cores. The
+    partition states stay float32, because the caller's final state comes from them.
     """
     part_tiling = GroupTiling(num_seqs, CHUNK_TOKENS * partition_chunks)
     chunk_tiling = GroupTiling(num_seqs, CHUNK_TOKENS)
@@ -128,10 +123,9 @@ def gla_varlen_local_state_kernel(
                     T.fill(state, 0.0)
                     T.fill(reach, 0.0)
 
-                    # Only the chunks lying whole inside both the partition and the sequence
-                    # enter the pipelined loop, so its body holds no branch. The trip count
-                    # comes from the offsets: a shared-memory read cannot stand in a loop
-                    # extent.
+                    # Only chunks lying whole inside both the partition and the sequence enter the
+                    # pipelined loop, so its body holds no branch. The trip count comes from the
+                    # offsets: a loop extent cannot read shared memory.
                     whole = T.min(end - start, partition_chunks * CHUNK_TOKENS) // CHUNK_TOKENS
                     for i_c in T.serial(whole, annotations=annotations):
                         token = start + i_c * CHUNK_TOKENS

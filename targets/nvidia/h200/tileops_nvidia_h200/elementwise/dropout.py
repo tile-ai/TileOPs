@@ -56,12 +56,9 @@ def _make_dropout_kernel(N, dtype, p, threads, num_per_thread):
     Thread ``t`` holds elements ``t * num_per_thread`` onwards and draws ``num_per_thread``
     values of subsequence ``t`` from ``offset``. Element ``j``'s 32-bit draw has half
     ``j % 2`` of value ``j // 2`` as its high 16 bits and half ``j % 2`` of value
-    ``num_per_thread // 2 + j // 2`` as its low 16 bits. The first half of the values thus
-    decides every element whose high half differs from the threshold's; the rest are drawn
-    only in a thread holding an element whose high half equals it, which happens with
-    probability ``2**-16`` an element, and never for a threshold whose low half is 0. An
-    element whose draw is below ``ceil(p * 2**32)`` is dropped and the rest are scaled by
-    ``1 / (1 - p)``.
+    ``num_per_thread // 2 + j // 2`` as its low 16 bits. The second half of the values is drawn
+    only in a thread holding an element whose high half equals the threshold's. An element whose
+    draw is below ``ceil(p * 2**32)`` is dropped and the rest are scaled by ``1 / (1 - p)``.
 
     *num_per_thread* is a multiple of 4 and at most
     ``DropoutFwdInterface.MAX_DRAWS_PER_STREAM``.

@@ -74,9 +74,8 @@ def _schedule(m: int, n: int, k: int, sms: int, cluster: int, stream_k: int, blo
     pair of a 2-CTA cluster running two adjacent n-tiles. With ``tiles % workers`` non-zero and
     ``stream_k`` set, tile ids below ``sk_tiles`` (that remainder, plus one wave of ``workers``
     tiles when ``stream_k`` is 2 and ``tiles > workers``) are split over all workers in units of
-    two K steps; an odd K-step count makes step 0 of each tile a unit of its own, so only a
-    segment starting at step 0 has odd length. Worker ``w`` runs the other tiles whole, tile
-    ``sk_tiles + w + workers * i`` in wave ``i``.
+    two K steps; of an odd K-step count, step 0 is a unit of its own. Worker ``w`` runs the other
+    tiles whole, tile ``sk_tiles + w + workers * i`` in wave ``i``.
 
     Returns:
         The grid extents (``tiles_m``, ``tiles_n``, ``workers``, ``tiles``, ``sk_tiles``,
@@ -807,11 +806,10 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                 sc[1] = cscale[nrow + 8]
                             nk = seg[2] - seg[1]
                             if sk_tiles > 0 or prepacked:
-                                # Barrier 4 orders no data (barrier 1 orders as_s, barriers 5
-                                # and 6 order flag_s); it starts both consumer warpgroups' K
-                                # loop together. Table-warp kernels without stream-K tiles skip
-                                # it: their full mbarrier, which counts every table lane,
-                                # already gates each stage for both warpgroups.
+                                # Barrier 4 orders no data; it starts both consumer warpgroups' K
+                                # loop together. Table-warp kernels without stream-K tiles skip it:
+                                # their full mbarrier, which counts every table lane, already gates
+                                # each stage for both warpgroups.
                                 T.sync_threads(barrier_id=4, arrive_count=consumers)
                             if not odd_k:
                                 if nk == k_groups:
@@ -864,12 +862,10 @@ def _gemm_w4a8_prefill_kernel(m: int, n: int, k: int, sms: int) -> Callable:
                                         )
                                 else:
                                     T.barrier_arrive(empty[prev_slot(c_idx)])
-                            # Stream-K: contributor 0 holds the tile's first K steps, which end
-                            # its range, so it tends to reach the tile last. Finding every other
-                            # partial stored, it adds them without storing its own; otherwise it
-                            # stores its own like the others, and the contributor whose count
-                            # completes the tile adds the rest and runs the epilogue. No CTA
-                            # waits.
+                            # Stream-K: the contributor whose count completes the tile adds the
+                            # other partials and runs the epilogue, so no CTA waits. Contributor 0
+                            # tends to reach the tile last, and stores no partial of its own when it
+                            # finds every other one stored.
                             do_epi = 1
                             if sk_tiles > 0:
                                 # Read before the counter atomics, which order later loads, and
@@ -1112,10 +1108,9 @@ class GEMMW4A8PrefillKernel(Kernel, GEMMW4A8FwdInterface):
             "group_m": group_m,
             "stream_k": stream_k,
             "cluster": cluster,
-            # One WGMMA group per K32 slice hides the decode behind the tensor queue; a
-            # 64-token or narrower WGMMA is too short to cover the per-slice wait and commit,
-            # so those tiles issue a whole K step at once, and so do tiles whose table warps
-            # build the tables.
+            # One WGMMA group per K32 slice hides the decode behind the tensor queue. A 64-token or
+            # narrower WGMMA is too short for the per-slice wait and commit, so those tiles issue a
+            # whole K step at once, and so do tiles whose table warps build the tables.
             "sliced": prepacked and block_m > 64,
             "prepacked": prepacked,
             "epilogue_tokens": epilogue_tokens,

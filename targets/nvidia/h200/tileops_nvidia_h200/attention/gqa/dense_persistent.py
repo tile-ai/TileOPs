@@ -44,10 +44,9 @@ __all__ = ["GQADensePersistentWSKernel"]
 def _anchor_value_waits(code: str) -> str:
     """Replace each ``value_wait_anchor_slot`` with a store of a few probabilities.
 
-    The slot sits right before a key step's value-product wait; the probabilities are the
-    step's score fragment as the exponential loop between the step's QK wait and the slot
-    writes it. TileLang names that fragment only in the generated CUDA, so the store is
-    written there. Code without a slot is returned unchanged.
+    The slot sits right before a key step's value-product wait. The probabilities are the step's
+    score fragment, which TileLang names only in the generated CUDA. Code without a slot is
+    returned unchanged.
 
     Raises:
         RuntimeError: A slot line the rewrite does not recognize, or one with no exponential
@@ -219,11 +218,9 @@ def _gqa_dense_ws_persistent_kernel(
     seq_len_kv = T.dynamic("seq_len_kv")
 
     sink_scale = make_dense_sink_scale(scale, half)
-    # Three consumers take the row sums from an N=8 product of the probabilities with ones,
-    # issued beside the value product. The log-sum-exp needs FP32 sums, which that product of
-    # 16-bit probabilities does not give, so it keeps per-thread partial sums. So do two
-    # consumers: the ones do not fit beside their rings, and the extra register-operand product
-    # lengthens their issue turn more than the sums it saves.
+    # Three consumers take the row sums from an N=8 product of the probabilities with ones. The
+    # log-sum-exp needs FP32 sums, which 16-bit probabilities do not give, and two consumers have no
+    # shared memory for the ones beside their rings: both keep per-thread partial sums.
     use_ones = num_consumers == 3 and not with_lse
     sum_cols = 8  # columns of the ones operand: the narrowest WGMMA N
     apply_softcap = make_apply_softcap(score_scale, softcap, accum, half, block_N)
@@ -367,10 +364,9 @@ def _gqa_dense_ws_persistent_kernel(
                 T.fill(acc_l, 0)
             T.fill(sm, -T.infinity(accum))
             T.mbarrier_wait_parity(q_bar[qs], (it // 2) % 2)
-            # The producer wrote the tile's coordinates beside its query; they are read here,
-            # before q_free hands the slot to the tile after next.
-            # Broadcast from lane 0 so that ptxas keeps the ring stages, parities and the
-            # descriptors derived from them in uniform registers.
+            # The producer wrote the tile's coordinates beside its query; read them before q_free
+            # hands the slot on. Broadcast from lane 0 so that ptxas keeps the ring stages, parities
+            # and descriptors in uniform registers.
             q0 = T.shfl_sync(meta[qs, 0], 0)
             eff = T.shfl_sync(meta[qs, 1], 0)
             head = T.shfl_sync(meta[qs, 2], 0)
@@ -1435,9 +1431,8 @@ def _gqa_dense_persistent_d128_kernel(
                             2,
                         )
                     T.mbarrier_arrive(ready[sk])
-                # The next tile's query loads with the third key tile, or the item's last if it
-                # has fewer: its slot's last tile has then finished (the first key tile's slot
-                # was freed after it), and the load does not meet every CTA's next keys at the
+                # The next tile's query loads with the third key tile, or the item's last if it has
+                # fewer: its slot is free by then, and the load avoids every CTA's next keys at the
                 # tile's end.
                 if with_q and k == T.min(2, eff - 1) and it + 1 < tiles_of_cta:
                     load_query(

@@ -34,18 +34,16 @@ def decode_launch(
 ) -> dict:
     """The block shape the decode program runs this call in.
 
-    One block owns ``threads // lane_group`` state columns and its lane group reads the key
-    dimension of one of them, so the group is sized by whichever state axis is contiguous:
-    one lane per column over a key-major state, a wide group over a value-major one. A
-    key-major grid holding fewer than ``blocks_per_sm`` blocks per SM takes a second warp
-    and splits the key dimension across it instead.
+    One block owns ``threads // lane_group`` state columns, and its lane group reads the key
+    dimension of one of them: one lane per column over a key-major state, a wide group over a
+    value-major one. A key-major grid holding fewer than ``blocks_per_sm`` blocks per SM takes a
+    second warp and splits the key dimension across it instead.
 
     Over a value-major state a lane holds four 16-byte vectors of its row, so ``dim // 16``
-    lanes cover one row, and a block is two warps: the smallest block that still fills an
-    SM's threads under its resident-block limit (2048 threads in 32 blocks on SM80 and SM90,
-    1536 in 24 on SM89), so each block is a short burst of loads and many are in flight. In a
-    *lane_rows* program a lane holds two vectors of its row, so ``dim // 8`` lanes cover it, in
-    a block of four warps.
+    lanes cover one row, and a block is two warps, the smallest that still fills an SM's threads
+    under its resident-block limit (2048 in 32 blocks on SM80 and SM90, 1536 in 24 on SM89). In
+    a *lane_rows* program a lane holds two vectors of its row, so ``dim // 8`` lanes cover it,
+    in a block of four warps.
     """
     if state_v_first:
         if lane_rows:
@@ -160,18 +158,16 @@ def delta_decode_tl(
     lane_group_stages = lane_group.bit_length() - 1
     beta_gain = 2.0 if allow_neg_eigval else 1.0
 
-    # A rollback build stages this many tokens of a sequence at once: their query and key
-    # rows, values, decays and step sizes, so its tokens run with no global load and no
-    # barrier between them. Four float32 rows of 128 keys for each of q and k are 4 KiB of
-    # shared memory a block, so shared memory does not cap the resident blocks below.
+    # A rollback build stages this many tokens of a sequence at once, so they run with no global
+    # load and no barrier between them. Four float32 rows of 128 keys for each of q and k are 4 KiB
+    # a block, which does not cap the resident blocks below.
     chunk = 4
     warps = threads // WARP_LANES
-    # Blocks a rollback build keeps resident on an SM. Its tokens run in turn, each waiting
-    # on the last, so the SM hides that latency with resident blocks: a lane holding at most
-    # 16 state values is held to 64 registers, the 16 state values, the staged inputs and
-    # their addresses, so the SM's 65536 registers keep 65536 // (threads * 64) blocks. A lane
-    # holding a longer key-major column needs its registers for the state, so its build asks
-    # for one block, which sets no register limit of its own.
+    # Blocks a rollback build keeps resident on an SM, to hide the serial chain of its tokens. A
+    # lane holding at most 16 state values is held to 64 registers (the state, the staged inputs and
+    # their addresses), so an SM's 65536 registers keep 65536 // (threads * 64) blocks. A longer
+    # key-major column needs its registers, so its build asks for one block, which sets no register
+    # limit.
     resident_blocks = 65536 // (threads * 64) if k_chunk <= 16 else 1
     # A lane_rows lane holds 8 state values and 8 query and key values as packed pairs, which
     # fit 32 registers, so the SM's 65536 registers keep every thread an SM runs.
@@ -526,10 +522,9 @@ def delta_decode_tl(
                 value_lane = tx // lane_group
                 k_rank = tx - value_lane * lane_group
                 value_idx = value_tile * v_tile + value_lane
-                # Consecutive lanes land on consecutive elements of whichever state axis is
-                # contiguous: the value columns under the key-major layout, the key positions
-                # under the value-major one, where a lane holds runs of key_run contiguous
-                # positions, lane_group runs apart, each moved as one vector.
+                # Consecutive lanes land on consecutive elements of the state's contiguous axis: the
+                # value columns when key-major, the key positions when value-major, where a lane
+                # holds runs of key_run positions, lane_group runs apart, each moved as one vector.
                 k_begin = k_rank * k_chunk
 
                 if rollback:

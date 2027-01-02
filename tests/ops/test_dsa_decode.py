@@ -330,11 +330,9 @@ def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> N
     ],
 )
 def test_dsa_decode_graph_replay(seq_len_kv, topk) -> None:
-    """DeepSeek-V4-Flash's decode attention of one request's token and of three requests' over
-    a layer's window and compressed keys, index-only with a sink, at max_seq_len 4096: two
-    graphs, each replayed after both were captured, with its own number of rows. The sink is no
-    input of the workload, so the test captures through CapturedGraph; the replayed sinks sit
-    near log(topk), as heavy as the keys, so a sink read stale changes the output."""
+    """Graphs of one and of three requests' tokens, replayed after both were captured, each keep
+    their own rows. The replayed sinks sit near log(topk), as heavy as the keys, so a sink read
+    stale changes the output."""
     op = DSADenseFwdOp(0, 1, 0, is_causal=False)
     workloads = [
         DSADecodeWorkload(
