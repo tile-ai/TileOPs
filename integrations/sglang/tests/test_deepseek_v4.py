@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 from sglang.srt.model_executor.cuda_graph_config import Backend, CudaGraphConfig, PhaseConfig
-from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 
 from tileops.models.deepseek_v4_flash import DeepseekV4FlashForCausalLM
 from tileops_sglang.models import deepseek_v4
@@ -26,7 +26,7 @@ class _Model:
     def __init__(self, config, *, device, max_seq_len):
         self.config, self.max_seq_len, self.device = config, max_seq_len, torch.device("cpu")
         self._ratios = sorted(set(config.compress_ratios) - {0})
-        self.tokens, self.loaded = {}, []
+        self.tokens, self.loaded, self.built_on = {}, [], torch.get_default_device()
 
     def load_weights(self, weights):
         self.loaded += [name for name, _ in weights]
@@ -137,8 +137,27 @@ def test_only_a_retracted_request_gets_logprobs_before_its_last_token(build):
     assert out.input_token_logprobs.shape == (4,) and out.input_token_logprobs.isnan().all()
 
 
+def test_sglang_plans_no_attention_of_its_own(build):
+    row = torch.zeros(1, dtype=torch.int32)
+    batch = ForwardBatch(
+        forward_mode=ForwardMode.DECODE,
+        batch_size=1,
+        input_ids=row,
+        req_pool_indices=row,
+        seq_lens=row,
+        out_cache_loc=row,
+        seq_lens_sum=0,
+    )
+    assert batch.needs_forward_metadata_init()
+    build().prepare_for_forward(batch)
+    assert not batch.needs_forward_metadata_init()
+
+
 def test_the_model_is_the_checkpoints_first_layers(build):
-    served = build()
+    """It is built on the CPU, whatever the default device is."""
+    with torch.device("meta"):
+        served = build()
+    assert served._model.built_on == torch.device("cpu")
     config = served._model.config
     assert (config.n_layers, config.n_mtp_layers) == (4, 0)
     assert config.compress_ratios == tuple(DEEPSEEK_V4_FLASH_CONFIG["compress_ratios"][:4])
