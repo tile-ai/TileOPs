@@ -2705,7 +2705,8 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
         m = a.shape[1] if self.trans_a else a.shape[0]
         cfg = self.config
         memo = self._launches
-        # Every distinct M adds a launch; a full memo starts over.
+        # Every distinct M adds a launch. The cap bounds the host memory of a server that sees
+        # many token counts; a memo that starts over only recomputes its launches.
         if memo is None or memo[0] is not cfg or len(memo[2]) >= 1024:
             memo = self._launches = (cfg, self._selected == cfg, {})
         launches = memo[2]
@@ -2739,10 +2740,7 @@ class GEMMTMAKernel(GEMMOutputMixin, Kernel, GEMMFwdInterface):
             schedule = tuple(cfg.get(key, 0) for key in self._SCHEDULE_KEYS)
         width = cfg.get("narrow_n", 0)
         group, narrow_rows, narrow_cols = schedule if width else (schedule[0], 0, 0)
-        # A narrow width with no narrow rows runs every row full width.
-        total = narrow_grid(
-            m, self.n, cfg["block_n"], width if narrow_rows else 0, narrow_rows, narrow_cols
-        ).total_tiles
+        total = narrow_grid(m, self.n, cfg["block_n"], width, narrow_rows, narrow_cols).total_tiles
         # The grid the program launches: every SM for ping-pong (built only without coop2,
         # as in _launcher) or a narrow width, else the fewest CTAs that run the tiles in as
         # many waves.

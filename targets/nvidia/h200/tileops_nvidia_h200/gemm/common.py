@@ -527,11 +527,10 @@ def narrow_grid_tile(flat_id, mt, nt, *, grid: NarrowGrid, group_size_m: int):
 class RuntimeGrid:
     """:class:`NarrowGrid` over a runtime M and runtime narrow counts: the tile counts as
     expressions of ``m`` and the program's ``group_size_m``, ``narrow_rows`` and
-    ``narrow_cols`` parameters. ``narrow_n`` 0 is the uniform grid; ``narrow_rows`` 0 under a
-    nonzero ``narrow_n`` runs every row full width. ``launch`` is ``sm_count`` under a nonzero
-    ``narrow_n``, else the fewest CTAs that run the tiles in as many waves. The host passes the
-    program's CTA count ``ctas``, its ``waves`` and the ``divisors`` of
-    :func:`runtime_grid_tile`, so a CTA's start divides by nothing at runtime."""
+    ``narrow_cols`` parameters. ``narrow_n`` 0 is the uniform grid. ``launch`` is
+    ``sm_count`` under a nonzero ``narrow_n``, else the fewest CTAs that run the tiles in as
+    many waves. The host passes the program's CTA count ``ctas``, its ``waves`` and the
+    ``divisors`` of :func:`runtime_grid_tile`, so a CTA's start divides by nothing at runtime."""
 
     def __init__(
         self,

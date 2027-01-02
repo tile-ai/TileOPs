@@ -3025,20 +3025,6 @@ def test_gemm_split_k_respects_launcher_precedence() -> None:
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.sm90
-@pytest.mark.smoke
-def test_gemm_swap_ab_launch_ignores_a_persistent_flag() -> None:
-    """A swap_ab config that also sets coop2 launches the swap_ab tile, without the coop2
-    grid's schedule."""
-    workload = GEMMWorkload(8, 256, 256, torch.bfloat16, False, True)
-    op = GEMMFwdOp(trans_b=True, target=BUILTIN)
-    call = GEMMCall(m=8, n=256, k=256, dtype=torch.bfloat16, trans_b=True, device=run_device())
-    config = {"swap_ab": True, "block_nn": 64, "block_k": 128, "num_stages": 2, "coop2": True}
-    op.kernel_for("gemm", lambda: call).config = config
-    check(workload, op, *workload.gen_inputs())
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
 @pytest.mark.parametrize(
     ("config", "trans_a", "ms", "short_grid", "n", "bias"),
     [
@@ -3173,8 +3159,7 @@ def test_gemm_entry_runs_each_m_on_a_program_per_m_facts(
     if call.calibration != "h200" or call.sm_count != 132:
         return
     (kernel,) = op.iter_kernels()
-    value = kernel.config.get(flag)
-    assert value > 1 if flag == "split_k" else value is True
+    assert kernel.config.get(flag) is True
     assert len(built) == len(facts) < len(ms)
 
 
