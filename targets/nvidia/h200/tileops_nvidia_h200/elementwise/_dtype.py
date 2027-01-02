@@ -47,8 +47,10 @@ def expm1_for_output_precision(value, wide):
     """Return ``exp(wide) - 1`` computed to the precision *value*'s dtype can keep."""
     one = T.cast(1.0, "float32")
     if value.dtype == "float32":
-        # exp(x) - 1 = tanh(x / 2) (exp(x) + 1), which subtracts nothing.
-        return T.tanh(wide * T.cast(0.5, "float32")) * (T.exp(wide) + one)
+        # exp(x) - 1 = tanh(x / 2) (exp(x) + 1), which subtracts nothing; below 2**-24 it is x,
+        # whose half a subnormal x cannot hold.
+        product = T.tanh(wide * T.cast(0.5, "float32")) * (T.exp(wide) + one)
+        return T.if_then_else(T.abs(wide) < T.cast(2.0**-24, "float32"), wide, product)
     return _small_or(wide, 0.5, T.exp(wide) - one)
 
 

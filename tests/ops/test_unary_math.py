@@ -221,6 +221,7 @@ def test_unary_math_edge(op_cls, values: list[float]) -> None:
         (Log1pFwdOp, torch.float16, 2.0**-24),
         (Log1pFwdOp, torch.bfloat16, 2.0**-30),
         (Expm1FwdOp, torch.float32, 2.0**-25),
+        (Expm1FwdOp, torch.float32, 3 * 2.0**-149),
         (Expm1FwdOp, torch.bfloat16, 2.0**-30),
     ],
 )
