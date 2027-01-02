@@ -17,6 +17,8 @@ from tileops_nvidia_h200.elementwise._dtype import (
     FLOAT_DTYPES,
     INT_DTYPES,
     dtype_refusal,
+    expm1_for_output_precision,
+    log1p_for_output_precision,
     log_for_output_precision,
 )
 from tileops_nvidia_h200.elementwise._erf import erf
@@ -274,18 +276,17 @@ class Log1pFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
 
     @staticmethod
     def op_func(x):
-        return T.log1p(T.cast(x, "float32"))
+        return log1p_for_output_precision(x, T.cast(x, "float32"))
 
 
 class Expm1FwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
     """Element-wise exp(x) - 1, keeping the small x that ``exp(x)`` rounds away."""
 
+    BYTES_PER_THREAD = 32
+
     @staticmethod
     def op_func(x):
-        wide = T.cast(x, "float32")
-        # exp(x) - 1 = tanh(x / 2) (exp(x) + 1), which subtracts nothing.
-        half = wide * T.cast(0.5, "float32")
-        return T.tanh(half) * (T.exp(wide) + T.cast(1.0, "float32"))
+        return expm1_for_output_precision(x, T.cast(x, "float32"))
 
 
 # Integral unary math uses torch fallbacks; the compiled programs take floats.
