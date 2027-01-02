@@ -163,7 +163,7 @@ A call that breaks the second premise is exempted in the audit script, not the m
 
 `(flops, bytes)` carries no read/write split. The read half is `bytes` less what the signature says the call writes; an op that writes a tensor only in part states that part. An op whose read half cannot be settled gets NO-VERDICT, which is not a pass.
 
-The audited calls come from the manifest's own rows, one per branch of the formula before any branch repeats. Scaled-up shapes are not used: they can cross kernel-selection thresholds and audit an implementation the benchmark never runs.
+The audited calls come from the manifest's own rows, at least one for each branch of the formula they reach. Scaled-up shapes are not used: they can cross kernel-selection thresholds and audit an implementation the benchmark never runs.
 
 ### 4.6 Structural Oracle (tests)
 

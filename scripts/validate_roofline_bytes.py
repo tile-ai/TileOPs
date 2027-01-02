@@ -85,21 +85,29 @@ def _exception(op_name: str, entry: dict, row: dict, case: dict) -> str:
     return reason if when(_call(op_name, entry, row, case).indices) else ""
 
 
+def _mode(value: object) -> object:
+    """What of a parameter's *value* a formula may branch on: a flag or name itself, an ADT
+    value's constructor with its named fields, and of any other whether it is given."""
+    from tileops.manifest._values import ADTValue
+
+    if isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, ADTValue):
+        return value.kind, {f: v for f, v in value.fields.items() if isinstance(v, (bool, str))}
+    return value is None
+
+
 def _pick_workloads(op_name: str, entry: dict) -> list[tuple[dict, str]]:
-    """Up to six calls of the entry, each a row with its dtype case as JSON: the first call of
-    each branch its formula may take, then the remaining calls in order."""
+    """The first call of each branch the entry's formula may take, then its other calls in order
+    up to six in all, each a row with its dtype case as JSON."""
     first, rest, seen = [], [], set()
     for row in entry.get("workloads") or []:
         for case in row.get("dtype_cases") or [{}]:
             call = _call(op_name, entry, row, case)
-            # A parameter of any other type decides a branch by being given or not.
-            modes = {
-                p: v if isinstance(v, (bool, str)) else v is None for p, v in call.params.items()
-            }
-            branch = repr((call.members, modes))
+            branch = repr((call.members, {p: _mode(v) for p, v in call.params.items()}))
             (rest if branch in seen else first).append((row, json.dumps(case)))
             seen.add(branch)
-    return (first + rest)[:6]
+    return first + rest[: max(0, 6 - len(first))]
 
 
 def _declared_read_bytes(op) -> int | None:
