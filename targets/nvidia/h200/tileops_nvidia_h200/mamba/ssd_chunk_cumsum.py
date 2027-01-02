@@ -91,7 +91,7 @@ def _ssd_chunk_cumsum_fwd_kernel(
                     if dt_softplus:
                         val = T.if_then_else(
                             val <= T.float32(20.0),
-                            T.log(T.float32(1.0) + T.exp(val)),
+                            T.log1p(T.exp(val)),
                             val,
                         )
                     row_shared[head, pos] = T.min(T.max(val, T.float32(dt_min)), T.float32(dt_max))

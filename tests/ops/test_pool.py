@@ -1664,6 +1664,30 @@ _MAX_POOL_SPECIAL_VALUE_CASES = [
 ]
 
 
+@pytest.mark.parametrize(
+    "sizes",
+    [
+        pytest.param([(9,), (9, 9), (9, 3, 3)], marks=pytest.mark.smoke, id="small"),
+        pytest.param(
+            [(2**31 + 1,), (2**16 + 1, 2**15), (2049, 1024, 1024)],
+            marks=pytest.mark.full,
+            id="past-int32",
+        ),
+    ],
+)
+def test_max_pool_index_of_each_row(sizes: list[tuple]) -> None:
+    """One output per row of a 2-D or 3-D input, and every 2**30 elements of a 1-D one. The
+    large sizes end at index 2**31 and cost 4 GiB."""
+    for size in sizes:
+        x = torch.zeros((1, 1, *size), dtype=torch.float16, device=run_device())
+        stride = (1, *size[1:]) if len(size) > 1 else (max(1, size[0] // 2),)
+        _, indices = _MAX_POOL_INDICES_OPS[len(size)](kernel_size=1, stride=stride)(x)
+        step = stride[0] * math.prod(size[1:])
+        expected = torch.arange(indices.numel(), device=x.device) * step
+        assert torch.equal(indices.flatten(), expected), size
+        del x, indices
+
+
 @pytest.mark.parametrize(("ndim", "input_builder", "return_indices"), _MAX_POOL_SPECIAL_VALUE_CASES)
 def test_max_pool_special_values(
     ndim: int,

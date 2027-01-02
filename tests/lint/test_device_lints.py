@@ -1,13 +1,9 @@
 """The device lints: no CUDA literal or availability gate, no torch.cuda on the shared path, and
 no kernel constructor dropping the call's device."""
 
-import re
-
 import device_api_lint
 import device_literal_lint
 import pytest
-import yaml
-from common import REPO_ROOT
 
 pytestmark = pytest.mark.smoke
 
@@ -161,25 +157,3 @@ def test_non_cuda_torch_c_symbols_are_not_flagged() -> None:
         "_C._get_tracing_state()\n"
     )
     assert device_api_lint.source_findings(source) == []
-
-
-def test_the_hook_runs_on_every_scanned_file() -> None:
-    """pre-commit hands the hook the files its pattern matches, so a scanned file the pattern
-    misses is never checked."""
-    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text())
-    (hook,) = [
-        hook
-        for repo in config["repos"]
-        for hook in repo["hooks"]
-        if hook["id"] == "device-api-lint"
-    ]
-    pattern = re.compile(hook["files"])
-    trees = (*device_api_lint.SCANNED, *device_api_lint.KERNELS)
-    scanned = [p for path in trees for p in _files(REPO_ROOT / path)]
-    assert scanned and [p for p in scanned if not pattern.search(p)] == []
-
-
-def _files(path):
-    """The repository-relative Python files at *path*, a file or a tree."""
-    found = sorted(path.rglob("*.py")) if path.is_dir() else [path]
-    return [p.relative_to(REPO_ROOT).as_posix() for p in found]

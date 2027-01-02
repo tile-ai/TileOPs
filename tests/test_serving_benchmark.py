@@ -143,7 +143,7 @@ def test_a_near_tie_passes_and_a_wrong_token_is_located():
     assert wrong["scores"][0]["first_bad_token"] == 1
     # The times of a wrong model are kept and compared with nothing.
     assert wrong["summary"]["speedup"] == []
-    assert history_entry(wrong)["perf"] == []
+    assert history_entry(wrong)["perf"] == history_entry(wrong)["cold_start"] == []
 
 
 def test_a_missing_expected_answer_fails():
@@ -247,10 +247,6 @@ def test_a_costlier_cold_start_is_found():
     assert _cold({"ready_s": 900.0, "startup_compiled_kernels": 31, "gpu_idle": False}) == [
         (None, "startup_compiled_kernels")
     ]
-
-
-def test_a_failed_night_leaves_no_cold_start_to_compare_with():
-    assert history_entry(_result(gap=MAX_GAP * 2))["cold_start"] == []
 
 
 def test_different_answers_to_one_prompt_are_reported():
@@ -533,7 +529,6 @@ class _FakeEngine(SGLangEngine):
             "import os, time\n"
             f"if {self.native_compiles} or os.environ['SGLANG_PLUGINS'] == 'tileops':\n"
             "    print('2026-12-30 07:53:25  TileLang completes to compile kernel `main`')\n"
-            "    print('Decode batch, cuda graph: True')\n"
             "print('The server is fired up and ready to roll!')\n"
             "time.sleep(60)\n"
         )
@@ -670,6 +665,11 @@ def test_a_stop_during_a_card_reading_ends_the_run(monkeypatch):
     monkeypatch.setattr(server_module.subprocess, "run", stopped)
     with pytest.raises(RuntimeError):
         server_module.read_gpu()
+
+
+def test_the_card_read_is_the_first_visible_one():
+    assert server_module._gpu_query("3,5")[-2:] == ["-i", "3"]
+    assert "-i" not in server_module._gpu_query(None)
 
 
 def test_a_run_without_its_checkpoint_leaves_a_result(fake_run, tmp_path):

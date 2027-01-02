@@ -24,6 +24,17 @@ _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full
 _BOTH = ["bias", "has_initial_state"]
 
+
+def _prefill_call(dtypes: dict, *, seq_lens: list, some: list, **row):
+    """A CausalConv1dFwdOp call over *seq_lens*; with ``has_initial_state`` among *some*, every
+    other sequence has a state."""
+    if "has_initial_state" in some:
+        row["history"] = [1 - b % 2 for b in range(len(seq_lens))]
+    return manifest_call(
+        "CausalConv1dFwdOp", dtypes, Tt=sum(seq_lens), seq_lens=seq_lens, some=some, **row
+    )
+
+
 # A warp walks 16 tokens (12 at W = 3) of 256 channels. One case per path through it.
 _PREFILL = (
     pytest.param(
@@ -98,13 +109,11 @@ _PREFILL = (
 
 @pytest.mark.parametrize("seq_lens, dim, width, dtype, some, activation", _PREFILL)
 def test_causal_conv1d(seq_lens, dim, width, dtype, some, activation) -> None:
-    call = manifest_call(
-        "CausalConv1dFwdOp",
+    call = _prefill_call(
         {"T": dtype, "Tw": dtype},
         D=dim,
         W=width,
         L=width - 1,
-        Tt=sum(seq_lens),
         seq_lens=seq_lens,
         activation=activation,
         some=some,
@@ -220,13 +229,11 @@ _SERVED_PREFILL = (
 def test_causal_conv1d_dilation_and_float32_filters(
     seq_lens, dim, width, dilation, state_len, pool, dtype, weight_dtype, some
 ) -> None:
-    call = manifest_call(
-        "CausalConv1dFwdOp",
+    call = _prefill_call(
         {"T": dtype, "Tw": weight_dtype},
         D=dim,
         W=width,
         L=state_len,
-        Tt=sum(seq_lens),
         seq_lens=seq_lens,
         dilation=dilation,
         some=some,
@@ -332,13 +339,11 @@ def test_causal_conv1d_update_unaligned_state() -> None:
 )
 def test_prefill_bias(dtype: str, weight_dtype: str) -> None:
     """A contiguous bias with an offset address preserves outputs and the final state."""
-    call = manifest_call(
-        "CausalConv1dFwdOp",
+    call = _prefill_call(
         {"T": dtype, "Tw": weight_dtype},
         D=256,
         W=4,
         L=3,
-        Tt=72,
         seq_lens=[7, 65],
         some=["bias", "has_initial_state"],
     )
@@ -404,13 +409,11 @@ def test_prefill_reads_strided_tokens(seq_lens, dim, layout, row, some) -> None:
     rows, whose tokens lie a row apart but whose channels do not; and an expanded x, whose
     tokens lie zero elements apart.
     """
-    call = manifest_call(
-        "CausalConv1dFwdOp",
+    call = _prefill_call(
         {"T": "bfloat16", "Tw": "bfloat16"},
         D=dim,
         W=4,
         L=3,
-        Tt=sum(seq_lens),
         seq_lens=seq_lens,
         some=some,
         **({"P": 8} if "cache_indices" in some else {}),
@@ -446,14 +449,12 @@ _POOLED_PREFILL = (
 def test_causal_conv1d_reads_and_writes_its_slots_of_a_state_pool(seq_lens, dim, dtype) -> None:
     """Each sequence reads its history from its slot where it starts on a chunk, where it starts
     inside one and where it leaves its tail; an empty sequence keeps its slot's state."""
-    call = manifest_call(
-        "CausalConv1dFwdOp",
+    call = _prefill_call(
         {"T": dtype, "Tw": dtype},
         D=dim,
         W=4,
         L=3,
         P=32,
-        Tt=sum(seq_lens),
         seq_lens=seq_lens,
         some=["bias", "has_initial_state", "cache_indices"],
     )
@@ -496,6 +497,7 @@ _DILATED = {"D": 100, "W": 4, "L": 12, "P": 4, "dilation": 3, "activation": None
                 **_DILATED,
                 "Tt": 87,
                 "seq_lens": [2, 85],
+                "history": [1, 0],
                 "some": ["bias", "has_initial_state", "cache_indices"],
             },
             marks=[_SMOKE, pytest.mark.cuda_graph(op="CausalConv1dFwdOp")],
@@ -628,7 +630,13 @@ def test_causal_conv1d_update_resumes_one_token_from_the_accepted_column() -> No
     check(workload, op, *inputs, runs=with_written_inputs(op))
 
 
-_PADDED_PREFILL = {"D": 264, "L": 3, "Tt": 92, "seq_lens": [1, 2, 0, 3, 5, 17, 0, 64]}
+_PADDED_PREFILL = {
+    "D": 264,
+    "L": 3,
+    "Tt": 92,
+    "seq_lens": [1, 2, 0, 3, 5, 17, 0, 64],
+    "history": [1, 0] * 4,
+}
 _PADDED_ROLLBACK = {"D": 264, "L": 6, "Tt": 15, "seq_lens": [4, 1, 0, 3, 2, 4, 1]}
 
 
@@ -746,13 +754,11 @@ def test_causal_conv1d_prefill_keeps_a_thread_to_its_register_share(dim, dilatio
     regs, smem = props.regs_per_multiprocessor, props.shared_memory_per_multiprocessor
     op = None
     for seq_lens in runs:
-        call = manifest_call(
-            "CausalConv1dFwdOp",
+        call = _prefill_call(
             {"T": "float16", "Tw": "float16"},
             D=dim,
             W=4,
             L=3 * dilation,
-            Tt=sum(seq_lens),
             seq_lens=seq_lens,
             dilation=dilation,
             some=["has_initial_state"],

@@ -16,6 +16,7 @@ from tileops_nvidia_h200.pool.common import (
     max_pool_out,
 )
 from tileops_nvidia_h200.streaming_load import load_evict_last
+from tileops_nvidia_h200.tiling import row_index
 
 __all__ = ["MaxPool3dKernel", "MaxPool3dWithIndicesKernel"]
 
@@ -92,6 +93,8 @@ def _max_pool3d_with_indices_kernel(call: MaxPoolCall, dtype: str):
     rows = call.n * call.c_in
     total = rows * out_d * out_h * out_w
     window_inside = all(axes_inside(call, out))
+    # The type of an element's position in its plane, which the kernel emits.
+    position = row_index(d_in * h_in, w_in)
 
     # Only the float32 vector path reads through the csrc header, so only it includes it.
     flags = list(CUDA_BF16_COMPILE_FLAGS)
@@ -127,11 +130,11 @@ def _max_pool3d_with_indices_kernel(call: MaxPoolCall, dtype: str):
             oh = plane_row - depth_row * out_h
             row = depth_row // out_d
             od = depth_row - row * out_d
-            front = od * stride_d - pad_d
+            front = T.cast(od, position) * stride_d - pad_d
             top = oh * stride_h - pad_h
             left = ow * stride_w - pad_w
             run = T.alloc_var(T.float32)
-            best = T.alloc_var(T.int32)
+            best = T.alloc_var(position)
             run = -T.infinity(ACCUM_DTYPE)
             # Seeded at the window's first tap inside the input, so a
             # window of nothing but -inf reports that tap.

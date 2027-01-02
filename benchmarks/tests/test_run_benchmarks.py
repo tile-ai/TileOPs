@@ -109,7 +109,7 @@ def test_hung_file_is_killed_dumped_and_reported(tmp_path):
             "bench_ok.py": "def test_ok():\n    pass\n",
         },
     )
-    # Above the child's post-release startup, far below the sleep.
+    # Above the child's startup, far below the sleep.
     proc, out_xml, dump_dir = _run_runner(tmp_path, bench_dir, stall_timeout="10")
 
     assert proc.returncode == 1, proc.stdout + proc.stderr
@@ -162,8 +162,6 @@ def test_fragments_and_profile_logs_merge(tmp_path):
 
 def _error_node_count(out_xml, needle: str) -> int:
     """Count raw <error> nodes attributed to files matching needle."""
-    import xml.etree.ElementTree as ET
-
     root = ET.parse(out_xml).getroot()
     return sum(
         1

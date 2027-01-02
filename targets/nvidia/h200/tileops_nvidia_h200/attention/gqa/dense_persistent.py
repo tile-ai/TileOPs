@@ -1833,7 +1833,7 @@ class GQADensePersistentWSKernel(GQADenseWSKernel):
         self.diag_aligned = diag_aligned
         super().__init__(*args, **kwargs)
 
-    def _program_args(self, dim: int) -> dict:
+    def _program_args(self) -> dict:
         return {"block_M": self.block_m, "num_ctas": self.build_target.sm_count}
 
     def _compile(self, cfg: dict) -> tuple:

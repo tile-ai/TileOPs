@@ -145,6 +145,169 @@ def _failing_tests_cell(names: list[str]) -> str:
     return cell
 
 
+def _coverage_rows(sig: dict, prev: dict) -> list[str]:
+    """The summary table's coverage rows, each against the *prev* run that has one."""
+    # One row per concern: a single untested-line total would double-count
+    # _ops/ against its own branch figure and bury _perf/, where a wrong
+    # number fails silently.
+    lines = []
+    sep = " &ensp;·&ensp; "
+    if sig["never_built"]:
+        worst = sig["never_built"][0]
+        lines.append(
+            f"| **Never-built kernels** | {_WARN} "
+            f"{len(sig['never_built'])} files"
+            f"{_delta(len(sig['never_built']), prev.get('never_built'))}"
+            f"{sep}`{worst['path']}` at "
+            f"{_pct(worst['covered'], worst['stmts'])} |"
+        )
+    else:
+        lines.append(f"| **Never-built kernels** | {_PASS} None |")
+    rl_worst = sig["roofline_worst"]
+    rl_hint = (
+        f"{sep}`{rl_worst['path']}` at {_pct(rl_worst['covered'], rl_worst['stmts'])}"
+        if rl_worst
+        else ""
+    )
+    lines.append(
+        f"| **Untested roofline math** | {sig['roofline_untested']} lines"
+        f" in `_perf/`"
+        f"{_delta(sig['roofline_untested'], prev.get('roofline_untested'))}"
+        f"{rl_hint} |"
+    )
+    op_branch_pct = 100 * sig["op_branches_hit"] / sig["op_branches"] if sig["op_branches"] else 0.0
+    prev_branch_pct = (
+        100 * prev.get("op_branches_hit", 0) / prev["op_branches"]
+        if prev.get("op_branches")
+        else None
+    )
+    lines.append(
+        f"| **Untested op logic** | {sig['op_untested']} lines in `_ops/`"
+        f"{_delta(sig['op_untested'], prev.get('op_untested'))}"
+        f"{sep}{op_branch_pct:.1f}% of branches taken"
+        f"{_delta(op_branch_pct, prev_branch_pct, 'pp')} |"
+    )
+    if prev.get("date"):
+        lines.append(
+            "| | <sub>coverage compared against the "
+            f"{prev['date']} run; no figure means it held</sub> |"
+        )
+    return lines
+
+
+def _models_section(models: dict[str, dict]) -> list[str]:
+    """The ``## Models`` table: each model's test counts and failing tests."""
+    lines = ["## Models", ""]
+    lines.append("| Model | Passed | Failed | Skipped | Failing Tests |")
+    lines.append("|:------|:------:|:------:|:-------:|:--------------|")
+    for model, d in sorted(models.items()):
+        icon = _PASS if d["failed"] == 0 else _FAIL
+        lines.append(
+            f"| {icon} **{model}** | {d['passed']} | {d['failed']} | {d['skipped']} "
+            f"| {_failing_tests_cell(d['failing_tests'])} |"
+        )
+    lines.append("")
+    return lines
+
+
+def _test_failures(test_ops: dict, test_results: list[dict]) -> list[str]:
+    """The failed tests by op, then those attributed to no op. Empty when none failed."""
+    lines = []
+    failed_ops = {op: d for op, d in test_ops.items() if d["failed"] > 0}
+    if failed_ops:
+        lines.append(f"## {_FAIL} Test Failures")
+        lines.append("")
+        lines.append("| Op | Module | Failed / Total | Failing Tests |")
+        lines.append("|:---|:-------|:--------------:|:--------------|")
+        for op, d in sorted(failed_ops.items()):
+            total = d["passed"] + d["failed"] + d["skipped"]
+            lines.append(
+                f"| **{op}** | `{d['module'] or 'N/A'}` | {d['failed']}/{total} "
+                f"| {_failing_tests_cell(d['failing_tests'])} |"
+            )
+        lines.append("")
+
+    # Failures no reference comparison attributed to an op. They are counted in
+    # Correctness above, so leaving them out here reports a number with nothing
+    # behind it: the reader sees N failed and a table that does not hold N rows.
+    unattributed = [r for r in test_results if r["outcome"] == "failed" and not r.get("op")]
+    if unattributed:
+        # Rows listed before the table says how many it left out. The attributed table
+        # above caps its per-op test names at three for the same reason.
+        shown = 10
+        lines.append(f"## {_FAIL} Test Failures (no op attributed)")
+        lines.append("")
+        lines.append("| Test | Message |")
+        lines.append("|:-----|:--------|")
+        for r in sorted(unattributed, key=lambda r: r["nodeid"])[:shown]:
+            message = _table_cell(r.get("failure_message") or "")
+            lines.append(f"| `{r['nodeid']}` | {message} |")
+        if len(unattributed) > shown:
+            lines.append(f"| ... | (+{len(unattributed) - shown} more) |")
+        lines.append("")
+    return lines
+
+
+def _bench_failures(failures: list[dict]) -> list[str]:
+    lines = [f"## {_FAIL} Benchmark Failures", ""]
+    lines.append("| Test | Error |")
+    lines.append("|:-----|:------|")
+    for f in failures:
+        lines.append(f"| {f['name']} | {_table_cell(f.get('failure_message') or '')} |")
+    lines.append("")
+    return lines
+
+
+def _new_ops_section(new_ops: list[dict], window: str) -> list[str]:
+    lines = [f"## {_NEW} New Ops (no {window} history)", ""]
+    lines.append("| Op | Config | Current (ms) | TFLOPS |")
+    lines.append("|:---|:-------|-----------:|-------:|")
+    for r in new_ops:
+        tflops_str = f"{r['tflops']:.2f}" if r.get("tflops") else "-"
+        lines.append(f"| **{r['op']}** | {r['config']} | {r['curr_ms']:.4f} | {tflops_str} |")
+    lines.append("")
+    return lines
+
+
+def _roofline_section(anomalies: list[dict]) -> list[str]:
+    lines = [f"## {_WARN} Roofline Model Anomalies", ""]
+    lines.append(
+        "> A FAIL row implies a rate above the hardware's theoretical"
+        " ceiling: its (flops, bytes) formula or declared roof is wrong,"
+        " and its SOL reading cannot be trusted. A WARN row exceeds the"
+        " calibrated ceiling; recheck the formula or the calibration."
+    )
+    lines.append("")
+    lines.append("| Level | Op | Config | Signal |")
+    lines.append("|:------|:---|:-------|:-------|")
+    for a in sorted(anomalies, key=lambda x: (x["level"] != "FAIL", x["op"])):
+        lines.append(f"| {a['level']} | **{a['op']}** | {a['config']} | {a['signal']} |")
+    lines.append("")
+    return lines
+
+
+def _baseline_section(alerts: list[dict]) -> list[str]:
+    lines = [f"## {_RED} Baseline Performance Alerts", ""]
+    lines.append(
+        "> TileOPs is slower than baseline"
+        f" (ratio < {BASELINE_RATIO_ALERT:.0%})."
+        " Ratio = baseline device-busy / tileops device-busy."
+    )
+    lines.append("")
+    ranked = sorted(alerts, key=lambda x: x.get("ratio", 1))
+    shown = 10  # worst alerts shown open; the rest collapse
+    worst, rest = ranked[:shown], ranked[shown:]
+    lines.extend(_alert_rows(worst))
+    if rest:
+        lines.append("<details>")
+        lines.append(f"<summary><strong>{len(rest)} more alerts</strong></summary>")
+        lines.append("")
+        lines.extend(_alert_rows(rest))
+        lines.append("</details>")
+        lines.append("")
+    return lines
+
+
 def generate_report(
     test_ops: dict | None,
     bench_ops: dict | None,
@@ -176,7 +339,6 @@ def generate_report(
     sol_fails = [a for a in (sol_anomalies or []) if a["level"] == "FAIL"]
     sig = _coverage_signals(coverage) if coverage else None
 
-    # ── Header ────────────────────────────────────────────────────────────
     # Every testcase, not only those attributed to an op: the rest fail the job just the same.
     outcomes = [r["outcome"] for r in (test_results or [])]
     n_bench_ops = len(bench_ops) if bench_ops else 0
@@ -209,7 +371,6 @@ def generate_report(
     lines.append(f"> **{now}** &ensp;|&ensp; `{commit}` &ensp;|&ensp; {gpu}")
     lines.append("")
 
-    # ── Summary ───────────────────────────────────────────────────────────
     corr_icon = _PASS if n_failures == 0 else f"{_FAIL} {n_failures} failed"
     bench_fail_icon = f"{_FAIL} {len(bench_failures)}" if bench_failures else f"{_PASS} None"
     if bench_skips:
@@ -284,118 +445,18 @@ def generate_report(
         )
     if previous_run_shifts:
         lines.append(f"| **Moved since previous run** | {_BLUE} {len(previous_run_shifts)} |")
-    if coverage:
-        # One row per concern: a single untested-line total would double-count
-        # _ops/ against its own branch figure and bury _perf/, where a wrong
-        # number fails silently.
-        prev = coverage_prev or {}
-        sep = " &ensp;·&ensp; "
-        if sig["never_built"]:
-            worst = sig["never_built"][0]
-            lines.append(
-                f"| **Never-built kernels** | {_WARN} "
-                f"{len(sig['never_built'])} files"
-                f"{_delta(len(sig['never_built']), prev.get('never_built'))}"
-                f"{sep}`{worst['path']}` at "
-                f"{_pct(worst['covered'], worst['stmts'])} |"
-            )
-        else:
-            lines.append(f"| **Never-built kernels** | {_PASS} None |")
-        rl_worst = sig["roofline_worst"]
-        rl_hint = (
-            f"{sep}`{rl_worst['path']}` at {_pct(rl_worst['covered'], rl_worst['stmts'])}"
-            if rl_worst
-            else ""
-        )
-        lines.append(
-            f"| **Untested roofline math** | {sig['roofline_untested']} lines"
-            f" in `_perf/`"
-            f"{_delta(sig['roofline_untested'], prev.get('roofline_untested'))}"
-            f"{rl_hint} |"
-        )
-        op_branch_pct = (
-            100 * sig["op_branches_hit"] / sig["op_branches"] if sig["op_branches"] else 0.0
-        )
-        prev_branch_pct = (
-            100 * prev.get("op_branches_hit", 0) / prev["op_branches"]
-            if prev.get("op_branches")
-            else None
-        )
-        lines.append(
-            f"| **Untested op logic** | {sig['op_untested']} lines in `_ops/`"
-            f"{_delta(sig['op_untested'], prev.get('op_untested'))}"
-            f"{sep}{op_branch_pct:.1f}% of branches taken"
-            f"{_delta(op_branch_pct, prev_branch_pct, 'pp')} |"
-        )
-        if prev.get("date"):
-            lines.append(
-                "| | <sub>coverage compared against the "
-                f"{prev['date']} run; no figure means it held</sub> |"
-            )
+    if sig:
+        lines += _coverage_rows(sig, coverage_prev or {})
     lines.append("")
 
-    # ── Models ────────────────────────────────────────────────────────────
     if models:
-        lines.append("## Models")
-        lines.append("")
-        lines.append("| Model | Passed | Failed | Skipped | Failing Tests |")
-        lines.append("|:------|:------:|:------:|:-------:|:--------------|")
-        for model, d in sorted(models.items()):
-            icon = _PASS if d["failed"] == 0 else _FAIL
-            lines.append(
-                f"| {icon} **{model}** | {d['passed']} | {d['failed']} | {d['skipped']} "
-                f"| {_failing_tests_cell(d['failing_tests'])} |"
-            )
-        lines.append("")
-
+        lines += _models_section(models)
     if throughput is not None:
         lines += _throughput_section(throughput, models)
 
-    # ── Test Failures (only if any) ───────────────────────────────────────
-    failed_ops = {op: d for op, d in (test_ops or {}).items() if d["failed"] > 0}
-    if failed_ops:
-        lines.append(f"## {_FAIL} Test Failures")
-        lines.append("")
-        lines.append("| Op | Module | Failed / Total | Failing Tests |")
-        lines.append("|:---|:-------|:--------------:|:--------------|")
-        for op, d in sorted(failed_ops.items()):
-            total = d["passed"] + d["failed"] + d["skipped"]
-            lines.append(
-                f"| **{op}** | `{d['module'] or 'N/A'}` | {d['failed']}/{total} "
-                f"| {_failing_tests_cell(d['failing_tests'])} |"
-            )
-        lines.append("")
-
-    # Failures no reference comparison attributed to an op. They are counted in
-    # Correctness above, so leaving them out here reports a number with nothing
-    # behind it: the reader sees N failed and a table that does not hold N rows.
-    unattributed = [r for r in (test_results or []) if r["outcome"] == "failed" and not r.get("op")]
-    if unattributed:
-        # Rows listed before the table says how many it left out. The attributed table
-        # above caps its per-op test names at three for the same reason.
-        shown = 10
-        lines.append(f"## {_FAIL} Test Failures (no op attributed)")
-        lines.append("")
-        lines.append("| Test | Message |")
-        lines.append("|:-----|:--------|")
-        for r in sorted(unattributed, key=lambda r: r["nodeid"])[:shown]:
-            message = _table_cell(r.get("failure_message") or "")
-            lines.append(f"| `{r['nodeid']}` | {message} |")
-        if len(unattributed) > shown:
-            lines.append(f"| ... | (+{len(unattributed) - shown} more) |")
-        lines.append("")
-
-    # ── Benchmark Failures (only if any) ─────────────────────────────────
+    lines += _test_failures(test_ops or {}, test_results or [])
     if bench_failures:
-        lines.append(f"## {_FAIL} Benchmark Failures")
-        lines.append("")
-        lines.append("| Test | Error |")
-        lines.append("|:-----|:------|")
-        for f in bench_failures:
-            lines.append(f"| {f['name']} | {_table_cell(f.get('failure_message') or '')} |")
-        lines.append("")
-
-    # ── Movement tables ───────────────────────────────────────────────────
+        lines += _bench_failures(bench_failures)
     if regressions:
         lines += _shift_table(
             f"## {_WARN} Performance Regressions (vs {window} median)",
@@ -413,14 +474,7 @@ def generate_report(
             "{:.1f}%",
         )
     if new_ops:
-        lines.append(f"## {_NEW} New Ops (no {window} history)")
-        lines.append("")
-        lines.append("| Op | Config | Current (ms) | TFLOPS |")
-        lines.append("|:---|:-------|-----------:|-------:|")
-        for r in new_ops:
-            tflops_str = f"{r['tflops']:.2f}" if r.get("tflops") else "-"
-            lines.append(f"| **{r['op']}** | {r['config']} | {r['curr_ms']:.4f} | {tflops_str} |")
-        lines.append("")
+        lines += _new_ops_section(new_ops, window)
     if previous_run_shifts:
         lines += _shift_table(
             f"## {_BLUE} Moved Since Previous Run",
@@ -434,46 +488,10 @@ def generate_report(
             ),
         )
 
-    # ── Roofline anomalies ────────────────────────────────────────────────
     if sol_anomalies:
-        lines.append(f"## {_WARN} Roofline Model Anomalies")
-        lines.append("")
-        lines.append(
-            "> A FAIL row implies a rate above the hardware's theoretical"
-            " ceiling: its (flops, bytes) formula or declared roof is wrong,"
-            " and its SOL reading cannot be trusted. A WARN row exceeds the"
-            " calibrated ceiling; recheck the formula or the calibration."
-        )
-        lines.append("")
-        lines.append("| Level | Op | Config | Signal |")
-        lines.append("|:------|:---|:-------|:-------|")
-        for a in sorted(sol_anomalies, key=lambda x: (x["level"] != "FAIL", x["op"])):
-            lines.append(f"| {a['level']} | **{a['op']}** | {a['config']} | {a['signal']} |")
-        lines.append("")
-
-    # ── Baseline Alerts ───────────────────────────────────────────────────
+        lines += _roofline_section(sol_anomalies)
     if baseline_alerts:
-        lines.append(f"## {_RED} Baseline Performance Alerts")
-        lines.append("")
-        lines.append(
-            "> TileOPs is slower than baseline"
-            f" (ratio < {BASELINE_RATIO_ALERT:.0%})."
-            " Ratio = baseline device-busy / tileops device-busy."
-        )
-        lines.append("")
-        ranked = sorted(baseline_alerts, key=lambda x: x.get("ratio", 1))
-        shown = 10  # worst alerts shown open; the rest collapse
-        worst, rest = ranked[:shown], ranked[shown:]
-        lines.extend(_alert_rows(worst))
-        if rest:
-            lines.append("<details>")
-            lines.append(f"<summary><strong>{len(rest)} more alerts</strong></summary>")
-            lines.append("")
-            lines.extend(_alert_rows(rest))
-            lines.append("</details>")
-            lines.append("")
-
-    # ── Coverage ──────────────────────────────────────────────────────────
+        lines += _baseline_section(baseline_alerts)
     if sig:
         lines.extend(_coverage_section(sig))
 

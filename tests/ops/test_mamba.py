@@ -203,6 +203,16 @@ def test_mamba2_fwd_dt_transform(
     _check_mamba2(Mamba2FwdOp(chunk_size=chunk_len, dt_softplus=dt_softplus, **limit), inputs)
 
 
+@pytest.mark.smoke
+def test_mamba2_fwd_decays_by_a_step_far_below_one() -> None:
+    """softplus(-20) is exp(-20), which a float32 1 + exp(-20) rounds away."""
+    x, dt, A, *rest = _mamba2_inputs(
+        1, 128, 4, 64, 32, 1, torch.bfloat16, has_dt_bias=False, has_initial_states=True
+    )
+    inputs = (x, torch.full_like(dt, -20.0), torch.full_like(A, -1e7), *rest)
+    _check_mamba2(Mamba2FwdOp(chunk_size=64, dt_softplus=True), inputs)
+
+
 @pytest.mark.parametrize(
     "batch, num_chunks, chunk_len, n_heads, d_head, d_state, n_groups, dtype",
     [

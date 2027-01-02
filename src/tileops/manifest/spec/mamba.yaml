@@ -109,7 +109,7 @@ CausalConv1dFwdOp:
         cases:
         - {when: false, is: "[B, D, L]"}
         - {when: true, is: "[P, D, L]"}
-    forall: {B: Dim, D: Dim, W: Dim, Tt: Dim, L: Dim, P: Dim, T: "DType[float16 | bfloat16]", Tw: "DType[float16 | bfloat16 | float32]", seq_lens: "Seq[Int]"}
+    forall: {B: Dim, D: Dim, W: Dim, Tt: Dim, L: Dim, P: Dim, T: "DType[float16 | bfloat16]", Tw: "DType[float16 | bfloat16 | float32]", seq_lens: "Seq[Int]", history: "Seq[Int]"}
     params:
       activation: {type: "'silu' | None", default: silu}
       dilation: {type: int, default: 1, kw_only: true}
@@ -125,7 +125,7 @@ CausalConv1dFwdOp:
       conv_state: {dtype: T, shape: "States[present(cache_indices), B, P, D, L]", mutated: true, contiguous: true}
       cu_seqlens: {dtype: int32, shape: "[B + 1]", values: "prefix_sum(seq_lens)", requires: ["prefix_offsets(Tt)"]}
       bias: {dtype: Tw, shape: "[D]", type: "Tensor | None"}
-      has_initial_state: {dtype: bool, shape: "[B]", type: "Tensor | None", default: null}
+      has_initial_state: {dtype: bool, values: "as_tensor(history)", shape: "[B]", type: "Tensor | None", default: null}
       cache_indices: {dtype: int32, shape: "[B]", type: "Tensor | None", default: null, kw_only: true, values: "sample_indices(B, P)", requires: ["in_range(-1, P)"]}
     outputs:
       output: {dtype: T, shape: "[Tt, D]"}
@@ -140,22 +140,22 @@ CausalConv1dFwdOp:
     - "dilation >= 1"
     - "L >= (W - 1) * dilation"
   workloads:
-  - {D: 5376, W: 4, L: 3, Tt: 4096, seq_lens: "repeat(1024, 4)", dtype_cases: [{T: bfloat16, Tw: bfloat16}], some: [bias, has_initial_state], label: mamba2-2.7b-prefill-4k}
+  - {D: 5376, W: 4, L: 3, Tt: 4096, seq_lens: "repeat(1024, 4)", history: [1, 0, 1, 0], dtype_cases: [{T: bfloat16, Tw: bfloat16}], some: [bias, has_initial_state], label: mamba2-2.7b-prefill-4k}
   - {D: 5376, W: 4, L: 3, Tt: 4096, seq_lens: "repeat(1024, 4)", dtype_cases: [{T: bfloat16, Tw: bfloat16}], some: [bias], label: mamba2-2.7b-pf4k-nost}
-  - {D: 5376, W: 4, L: 3, Tt: 32768, seq_lens: "repeat(4096, 8)", dtype_cases: [{T: bfloat16, Tw: bfloat16}], some: [bias, has_initial_state], label: mamba2-2.7b-prefill-32k}
-  - {D: 8192, W: 4, L: 3, Tt: 4096, seq_lens: [2500, 1000, 500, 96], dtype_cases: [{T: float16, Tw: float16}], bias: null, some: [has_initial_state], label: qwen3-next-pf4k-ragged}
-  - {D: 8192, W: 4, L: 3, Tt: 32768, seq_lens: "repeat(8192, 4)", dtype_cases: [{T: float16, Tw: float16}], bias: null, some: [has_initial_state], label: qwen3-next-prefill-32k}
+  - {D: 5376, W: 4, L: 3, Tt: 32768, seq_lens: "repeat(4096, 8)", history: [1, 0, 1, 0, 1, 0, 1, 0], dtype_cases: [{T: bfloat16, Tw: bfloat16}], some: [bias, has_initial_state], label: mamba2-2.7b-prefill-32k}
+  - {D: 8192, W: 4, L: 3, Tt: 4096, seq_lens: [2500, 1000, 500, 96], history: [1, 0, 1, 0], dtype_cases: [{T: float16, Tw: float16}], bias: null, some: [has_initial_state], label: qwen3-next-pf4k-ragged}
+  - {D: 8192, W: 4, L: 3, Tt: 32768, seq_lens: "repeat(8192, 4)", history: [1, 0, 1, 0], dtype_cases: [{T: float16, Tw: float16}], bias: null, some: [has_initial_state], label: qwen3-next-prefill-32k}
   # GDN-layer convolutions reading and writing a state pool: Qwen3.6-27B (10240) and
   # Qwen3.6-35B-A3B (8192); a pool 3 tokens wider also holds speculative-decode drafts.
-  - {D: 10240, W: 4, L: 3, P: 256, Tt: 4096, seq_lens: "repeat(1024, 4)", dtype_cases: [{T: bfloat16, Tw: bfloat16}], bias: null, some: [has_initial_state, cache_indices], label: qwen3.6-27b-pf-pool}
-  - {D: 10240, W: 4, L: 6, P: 256, Tt: 4096, seq_lens: [3000, 1000, 96], dtype_cases: [{T: bfloat16, Tw: bfloat16}], bias: null, some: [has_initial_state, cache_indices], label: qwen3.6-27b-pf-spec-pool}
-  - {D: 8192, W: 4, L: 3, P: 256, Tt: 4096, seq_lens: "repeat(1024, 4)", dtype_cases: [{T: bfloat16, Tw: bfloat16}], bias: null, some: [has_initial_state, cache_indices], label: qwen3.6-35b-a3b-pf-pool}
+  - {D: 10240, W: 4, L: 3, P: 256, Tt: 4096, seq_lens: "repeat(1024, 4)", history: [1, 0, 1, 0], dtype_cases: [{T: bfloat16, Tw: bfloat16}], bias: null, some: [has_initial_state, cache_indices], label: qwen3.6-27b-pf-pool}
+  - {D: 10240, W: 4, L: 6, P: 256, Tt: 4096, seq_lens: [3000, 1000, 96], history: [1, 0, 1], dtype_cases: [{T: bfloat16, Tw: bfloat16}], bias: null, some: [has_initial_state, cache_indices], label: qwen3.6-27b-pf-spec-pool}
+  - {D: 8192, W: 4, L: 3, P: 256, Tt: 4096, seq_lens: "repeat(1024, 4)", history: [1, 0, 1, 0], dtype_cases: [{T: bfloat16, Tw: bfloat16}], bias: null, some: [has_initial_state, cache_indices], label: qwen3.6-35b-a3b-pf-pool}
   # Qwen3.8-Flash-Next PLE short conv over 4 streams of 2560: dilation 3, no bias.
-  - {D: 10240, W: 4, L: 9, Tt: 4096, seq_lens: "repeat(1024, 4)", dilation: 3, dtype_cases: [{T: bfloat16, Tw: bfloat16}], bias: null, some: [has_initial_state], label: qwen3.8-flash-ple-pf}
-  - {D: 10240, W: 4, L: 9, P: 256, Tt: 4096, seq_lens: "repeat(1024, 4)", dilation: 3, dtype_cases: [{T: bfloat16, Tw: bfloat16}], bias: null, some: [has_initial_state, cache_indices], label: qwen3.8-flash-ple-pool}
+  - {D: 10240, W: 4, L: 9, Tt: 4096, seq_lens: "repeat(1024, 4)", history: [1, 0, 1, 0], dilation: 3, dtype_cases: [{T: bfloat16, Tw: bfloat16}], bias: null, some: [has_initial_state], label: qwen3.8-flash-ple-pf}
+  - {D: 10240, W: 4, L: 9, P: 256, Tt: 4096, seq_lens: "repeat(1024, 4)", history: [1, 0, 1, 0], dilation: 3, dtype_cases: [{T: bfloat16, Tw: bfloat16}], bias: null, some: [has_initial_state, cache_indices], label: qwen3.8-flash-ple-pool}
   # GLM-5.3-Flash KDA convolution: float32 filters over bf16 activations.
-  - {D: 24576, W: 4, L: 3, Tt: 4096, seq_lens: "repeat(1024, 4)", dtype_cases: [{T: bfloat16, Tw: float32}], bias: null, some: [has_initial_state], label: glm-5.3-flash-pf}
-  - {D: 24576, W: 4, L: 3, P: 256, Tt: 4096, seq_lens: "repeat(1024, 4)", dtype_cases: [{T: bfloat16, Tw: float32}], bias: null, some: [has_initial_state, cache_indices], label: glm-5.3-flash-pf-pool}
+  - {D: 24576, W: 4, L: 3, Tt: 4096, seq_lens: "repeat(1024, 4)", history: [1, 0, 1, 0], dtype_cases: [{T: bfloat16, Tw: float32}], bias: null, some: [has_initial_state], label: glm-5.3-flash-pf}
+  - {D: 24576, W: 4, L: 3, P: 256, Tt: 4096, seq_lens: "repeat(1024, 4)", history: [1, 0, 1, 0], dtype_cases: [{T: bfloat16, Tw: float32}], bias: null, some: [has_initial_state, cache_indices], label: glm-5.3-flash-pf-pool}
   roofline:
     func: "tileops._perf.formulas.causal_conv1d_roofline"
 

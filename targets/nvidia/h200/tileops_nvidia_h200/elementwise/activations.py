@@ -33,7 +33,11 @@ from tileops_nvidia_h200.elementwise._division import (
     quartered_fdiv,
     refined_reciprocal,
 )
-from tileops_nvidia_h200.elementwise._dtype import FLOAT_DTYPES, log_for_output_precision
+from tileops_nvidia_h200.elementwise._dtype import (
+    FLOAT_DTYPES,
+    expm1_for_output_precision,
+    log1p_for_output_precision,
+)
 from tileops_nvidia_h200.elementwise._erf import gelu
 from tileops_nvidia_h200.elementwise._nan import nan_max, nan_min
 
@@ -286,14 +290,16 @@ class MishFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
 class SELUFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
     """Element-wise SELU: scale * (max(0,x) + min(0, alpha*(exp(x)-1)))."""
 
+    BYTES_PER_THREAD = 32
+
     @staticmethod
     def op_func(x):
         alpha = T.cast(1.6732632423543772, "float32")
         scale = T.cast(1.0507009873554805, "float32")
-        one = T.cast(1.0, "float32")
         zero = T.cast(0.0, "float32")
         x32 = T.cast(x, "float32")
-        return scale * T.if_then_else(x32 > zero, x32, alpha * (T.exp(x32) - one))
+        negative = alpha * expm1_for_output_precision(x, x32)
+        return scale * T.if_then_else(x32 > zero, x32, negative)
 
 
 class LeakyReLUFwdKernel(ScalarParamUnaryKernel, LeakyReLUFwdInterface):
@@ -318,6 +324,8 @@ class LeakyReLUFwdKernel(ScalarParamUnaryKernel, LeakyReLUFwdInterface):
 class ELUFwdKernel(ScalarParamUnaryKernel, ELUFwdInterface):
     """ELU: y = x if x > 0 else alpha * (exp(x) - 1)."""
 
+    BYTES_PER_THREAD = 32
+
     @classmethod
     def entry_for(cls, call: ELUCall) -> Entry:
         return cls.identity(call), lambda: cls(call.dtype, alpha=call.alpha)
@@ -325,10 +333,10 @@ class ELUFwdKernel(ScalarParamUnaryKernel, ELUFwdInterface):
     def _make_op_func(self, alpha):
         def op_func(x):
             zero = T.cast(0, "float32")
-            one = T.cast(1.0, "float32")
             a = T.cast(alpha, "float32")
             wide = T.cast(x, "float32")
-            return T.if_then_else(wide > zero, x, T.Cast(x.dtype, a * (T.exp(wide) - one)))
+            negative = a * expm1_for_output_precision(x, wide)
+            return T.if_then_else(wide > zero, x, T.Cast(x.dtype, negative))
 
         return op_func
 
@@ -375,13 +383,8 @@ def _make_softplus_kernel(N, dtype, beta, threshold):
                     v32 = T.cast(val, "float32")
                     b = T.cast(beta, "float32")
                     t = T.cast(threshold, "float32")
-                    one = T.cast(1.0, "float32")
                     scaled = v32 * b
-                    if val.dtype == "float32":
-                        # log(1 + e) loses e once e is below float32's epsilon at 1.
-                        softplus = T.log1p(T.exp(scaled)) / b
-                    else:
-                        softplus = log_for_output_precision(val, one + T.exp(scaled)) / b
+                    softplus = log1p_for_output_precision(val, T.exp(scaled)) / b
                     y_reg[i * num_per_thread + j] = T.if_then_else(
                         scaled > t,
                         val,

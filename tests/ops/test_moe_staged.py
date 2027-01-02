@@ -154,18 +154,18 @@ class _ExecutableGroupedCandidate(Kernel, MGroupedGEMMFwdInterface):
 
 
 @pytest.fixture
-def registered_candidate(monkeypatch):
-    """``_ExecutableGroupedCandidate`` registered for every grouped GEMM this test builds."""
+def added_candidate(monkeypatch):
+    """``_ExecutableGroupedCandidate`` added for every grouped GEMM this test builds."""
     add_kernel(monkeypatch, MoEGroupedGEMMFwdOp, _CANDIDATE_KEY, _ExecutableGroupedCandidate)
 
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 @requires_run_device
-def test_injected_candidate_uses_common_selection_and_call_spec_cache(registered_candidate) -> None:
+def test_injected_candidate_uses_common_selection_and_call_spec_cache(added_candidate) -> None:
     device = torch.device(run_device())
     ends = torch.tensor([1], dtype=torch.int32, device=device)
-    # A shape the in-tree kernel serves too: the registered candidate is preferred over it.
+    # A shape the in-tree kernel serves too: the added candidate is preferred over it.
     a = torch.ones(1, 8, dtype=torch.bfloat16, device=device)
     b = torch.ones(1, 8, 8, dtype=torch.bfloat16, device=device)
     op = MoEGroupedGEMMFwdOp(_TIGHT, target=BUILTIN)
@@ -189,7 +189,7 @@ def test_injected_candidate_uses_common_selection_and_call_spec_cache(registered
 @pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 def test_experts_install_a_registered_implementation_in_both_gemms(
-    registered_candidate,
+    added_candidate,
 ) -> None:
     experts = FusedMoEExpertsFwdOp()
     gate_up, down = experts._gate_up(), experts._down()

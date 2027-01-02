@@ -1385,6 +1385,27 @@ def test_gdn_column_decode_uses_the_call_gate_and_beta_shapes(batch, heads, allo
 
 
 @pytest.mark.smoke
+@pytest.mark.parametrize(
+    "length, dtype, match",
+    [(2, torch.bfloat16, r"\[D, 1, HV, V\]"), (1, torch.float16, "matching value heads")],
+)
+def test_gdn_mixed_refuses_groups_it_cannot_join(length, dtype, match):
+    def group(rows, tokens, dtype):
+        v = torch.zeros(rows, tokens, 2, 64, dtype=dtype)
+        return v, v, v, v[..., 0], v[..., 0]
+
+    with pytest.raises(ValueError, match=match):
+        GDNFwdOp().mixed(
+            group(1, length, dtype),
+            group(1, 3, torch.bfloat16),
+            decode_state=torch.zeros(4, 2, 64, 64),
+            decode_indices=torch.tensor([1], dtype=torch.int32),
+            prefill_state=None,
+            cu_seqlens=torch.tensor([0, 3]),
+        )
+
+
+@pytest.mark.smoke
 def test_gdn_mixed_refused_prefill_leaves_decode_untouched(isolated_registry):
     def build(*specs, **params):
         if specs[6] is not None:

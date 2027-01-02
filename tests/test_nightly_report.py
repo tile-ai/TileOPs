@@ -13,6 +13,7 @@ from xml.sax.saxutils import quoteattr
 
 import pytest
 
+from scripts import nightly_report
 from scripts.nightly.badge import badge_rows, badge_standing, baseline_badge, detect_baseline_alerts
 from scripts.nightly.history import (
     _unverified_count,
@@ -144,6 +145,11 @@ def test_regression_baseline_is_the_median_not_the_minimum():
     """One lucky fast night must not alarm every later night."""
     runs = [_history_run(0.10), _history_run(0.20), _history_run(0.21)]
     assert detect_regressions(_bench_ops(0.21), runs) == []
+    # Between two nights, the median is their mean.
+    runs = [_history_run(0.10), _history_run(0.30)]
+    assert detect_regressions(_bench_ops(0.21), runs) == []
+    (found,) = detect_regressions(_bench_ops(0.40), runs)
+    assert found["base_ms"] == pytest.approx(0.20)
 
 
 def test_improvement_baseline_stays_the_minimum():
@@ -563,16 +569,11 @@ def test_an_unread_window_does_not_read_as_an_empty_one():
     )
 
 
-def _run_script(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, str(REPORT_SCRIPT), *args], capture_output=True, text=True
-    )
-
-
 def test_a_named_history_that_does_not_exist_is_refused(tmp_path):
     """A window the builder failed to write must not read as no history."""
-    result = _run_script(
-        "--output", str(tmp_path / "report.md"), "--history", str(tmp_path / "absent.json")
+    absent = ["--output", str(tmp_path / "report.md"), "--history", str(tmp_path / "absent.json")]
+    result = subprocess.run(
+        [sys.executable, str(REPORT_SCRIPT), *absent], capture_output=True, text=True
     )
     assert result.returncode != 0
     assert "--history file does not exist" in result.stderr
@@ -920,7 +921,7 @@ def test_a_missing_model_results_file_fails_the_report(tmp_path):
     """A model run killed before pytest writes its JUnit file reports no results, not a pass."""
     out = tmp_path / "report.md"
     missing = tmp_path / "model_test_results.xml"
-    _run_script("--model-test-xml", str(missing), "--output", str(out)).check_returncode()
+    nightly_report.main(["--model-test-xml", str(missing), "--output", str(out)])
     md = out.read_text()
     assert md.startswith("# ❌")
     assert "| **Models** | ❌ no results" in md
@@ -1033,7 +1034,7 @@ def test_a_missing_throughput_file_reports_no_results(tmp_path):
     """A timing run killed before it writes its JSON reports that, not an empty table."""
     out = tmp_path / "report.md"
     missing = tmp_path / "model_throughput.json"
-    _run_script("--model-throughput-json", str(missing), "--output", str(out)).check_returncode()
+    nightly_report.main(["--model-throughput-json", str(missing), "--output", str(out)])
     assert "❌ The timing run wrote no results." in out.read_text()
 
 
@@ -1047,11 +1048,9 @@ def test_regressions_output_holds_the_regressed_rows_only_with_history(tmp_path)
     history.write_text(json.dumps({"runs": [{**_history_run(0.05), "date": today}]}))
     out = tmp_path / "regressions.json"
     common = ["--bench-xml", str(bench), "--output", str(tmp_path / "report.md")]
-    _run_script(*common, "--regressions-output", str(out)).check_returncode()
+    nightly_report.main([*common, "--regressions-output", str(out)])
     assert not out.exists()
-    _run_script(
-        *common, "--history", str(history), "--regressions-output", str(out)
-    ).check_returncode()
+    nightly_report.main([*common, "--history", str(history), "--regressions-output", str(out)])
     assert [(r["op"], r["config"], r["delta_pct"]) for r in json.loads(out.read_text())] == [
         (_OP, _CONFIG, pytest.approx(100.0))
     ]

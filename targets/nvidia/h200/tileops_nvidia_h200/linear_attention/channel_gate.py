@@ -395,6 +395,23 @@ def chunk_step_sizes(bt_s, beta, bos, ihv, rows, beta_sigmoid, allow_neg_eigval)
 
 
 @T.macro
+def double_inverse(chunk_size, right, scratch, m_s, p_s, dtype):
+    """One doubling level of the inverse *p_s*: ``m_s = m_s @ right + I``, then
+    ``p_s = p_s @ m_s``, through the FP32 fragment *scratch*. No barrier follows the last store."""
+    T.clear(scratch)
+    T.gemm(m_s, right, scratch)
+    T.sync_threads()
+    for i, j in T.Parallel(chunk_size, chunk_size):
+        m_s[i, j] = T.cast(scratch[i, j], dtype) + T.cast(T.if_then_else(i == j, 1.0, 0.0), dtype)
+    T.sync_threads()
+    T.clear(scratch)
+    T.gemm(p_s, m_s, scratch)
+    T.sync_threads()
+    for i, j in T.Parallel(chunk_size, chunk_size):
+        p_s[i, j] = T.cast(scratch[i, j], dtype)
+
+
+@T.macro
 def invert_coefficients(tx, block_size, chunk_size, x, scratch, m_s, p_s, d_s, dtype):
     """The stable inverse of a chunk's staged coefficient tiles into *p_s*: forward
     substitution of the diagonal blocks *d_s* in the FP32 registers *x*, then two doubling
@@ -411,32 +428,12 @@ def invert_coefficients(tx, block_size, chunk_size, x, scratch, m_s, p_s, d_s, d
         tx,
         dtype,
     )
-    T.clear(scratch)
-    T.gemm(m_s, p_s, scratch)
-    T.sync_threads()
-    for i, j in T.Parallel(chunk_size, chunk_size):
-        m_s[i, j] = T.cast(scratch[i, j], dtype) + T.cast(T.if_then_else(i == j, 1.0, 0.0), dtype)
-    T.sync_threads()
-    T.clear(scratch)
-    T.gemm(p_s, m_s, scratch)
-    T.sync_threads()
-    # Two loops: one loop with both stores puts a barrier in every iteration.
-    for i, j in T.Parallel(chunk_size, chunk_size):
-        p_s[i, j] = T.cast(scratch[i, j], dtype)
+    double_inverse(chunk_size, p_s, scratch, m_s, p_s, dtype)
+    # A loop of its own: one with the level's last store puts a barrier in every iteration.
     for i, j in T.Parallel(chunk_size, chunk_size):
         m_s[i, j] = T.if_then_else(i // block_size > j // block_size, m_s[i, j], T.cast(0, dtype))
     T.sync_threads()
-    T.clear(scratch)
-    T.gemm(m_s, m_s, scratch)
-    T.sync_threads()
-    for i, j in T.Parallel(chunk_size, chunk_size):
-        m_s[i, j] = T.cast(scratch[i, j], dtype) + T.cast(T.if_then_else(i == j, 1.0, 0.0), dtype)
-    T.sync_threads()
-    T.clear(scratch)
-    T.gemm(p_s, m_s, scratch)
-    T.sync_threads()
-    for i, j in T.Parallel(chunk_size, chunk_size):
-        p_s[i, j] = T.cast(scratch[i, j], dtype)
+    double_inverse(chunk_size, m_s, scratch, m_s, p_s, dtype)
 
 
 def inverse_wy_pass(chunk_size, block_size, dim_k, dim_v, dtype, qscale, threads, lanes):

@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+import torch.nn.functional as F
 
 from tests.cuda_graph_contract import check_replay
 from tests.ops.elementwise_helpers import (
@@ -415,8 +416,19 @@ def test_mish_float32_large_finite_values() -> None:
 
 
 @pytest.mark.smoke
-def test_softplus_float32_negative_tail() -> None:
+@pytest.mark.parametrize("op_cls, reference", [(ELUFwdOp, F.elu), (SELUFwdOp, F.selu)])
+def test_elu_keeps_an_input_far_below_one(op_cls, reference) -> None:
+    """exp(x) - 1 is x here; a float32 exp(x) rounds to one."""
+    for dtype in (torch.float32, torch.bfloat16):
+        values = torch.tensor([-(2.0**-30)], device=run_device(), dtype=dtype)
+        expected = reference(values.double()).to(dtype)
+        torch.testing.assert_close(op_cls()(values), expected, atol=0, rtol=1e-2)
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("dtype, rtol", [(torch.float32, 1e-5), (torch.bfloat16, 1e-2)])
+def test_softplus_negative_tail(dtype: torch.dtype, rtol: float) -> None:
     """log1p keeps the negative tail that log(1 + exp(x)) rounds away in float32."""
-    x = torch.tensor([-10.0, -15.0, -20.0, -30.0], device=run_device(), dtype=torch.float32)
-    y = SoftplusFwdOp()(x)
-    torch.testing.assert_close(y, torch.nn.functional.softplus(x), atol=1e-12, rtol=1e-5)
+    x = torch.tensor([-10.0, -15.0, -20.0, -30.0], device=run_device(), dtype=dtype)
+    expected = torch.nn.functional.softplus(x.float()).to(dtype)
+    torch.testing.assert_close(SoftplusFwdOp()(x), expected, atol=1e-15, rtol=rtol)

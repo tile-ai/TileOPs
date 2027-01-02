@@ -161,6 +161,15 @@ def test_dropout_deterministic_replay(n_total: int, dtype: torch.dtype, p: float
 
 
 @pytest.mark.smoke
+def test_dropout_takes_a_seed_past_int64() -> None:
+    """The kernel takes the seed's 64 bits as a signed integer."""
+    x = torch.ones(4096, dtype=torch.float16, device=run_device())
+    dropped = DropoutFwdOp(p=0.5, seed=2**63 + 5)(x) == 0
+    assert 0 < dropped.sum() < x.numel()
+    assert not torch.equal(dropped, DropoutFwdOp(p=0.5, seed=5)(x) == 0)
+
+
+@pytest.mark.smoke
 def test_dropout_different_seeds() -> None:
     """Different seeds produce different outputs."""
     x = torch.ones(1_000_000, dtype=torch.float16, device=run_device())

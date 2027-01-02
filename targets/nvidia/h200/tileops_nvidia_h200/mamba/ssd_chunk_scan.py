@@ -156,7 +156,7 @@ def _ssd_chunk_scan_fwd_kernel(
                     if (l_abs < Q) and (p_abs < P):
                         acc[ll, pp] += hist_acc[ll, pp] * exp_dA_l[ll]
 
-                # PART 2: intra-chunk causal path
+                # Intra-chunk causal path
                 #   acc[l,p] += sum_{s<=l} cb[c,g,l,s]
                 #               * exp(dA_l[l] - dA_s[s]) * dt[h,c,s] * x[s,h,p]
                 #

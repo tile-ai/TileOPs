@@ -517,7 +517,7 @@ class GQADenseWSKernel(Kernel, GQADenseFwdInterface):
             softcap,
             self.dtype_str,
         )
-        self._extra_args = self._program_args(dim)
+        self._extra_args = self._program_args()
         self.rope = dense_qk_rope_builder(
             fuse_rope=fuse_rope,
             batch=batch,
@@ -544,7 +544,7 @@ class GQADenseWSKernel(Kernel, GQADenseFwdInterface):
         rope = self.rope() if self.rope is not None else None
         return CompiledProgram(kernel), rope
 
-    def _program_args(self, dim: int) -> dict:
+    def _program_args(self) -> dict:
         """Build arguments beyond the call's shape; the two-consumer program takes none."""
         return {}
 

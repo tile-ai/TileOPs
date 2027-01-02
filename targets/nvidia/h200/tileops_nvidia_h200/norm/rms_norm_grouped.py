@@ -11,7 +11,6 @@ from tileops._kernels.constants import WARP_LANES
 from tileops._kernels.kernel_base import Entry, Kernel, dynamic_extent_supply
 from tileops.contracts.norm import RMSNormCall, RMSNormFwdInterface
 from tileops_nvidia_h200.norm._config import group_lanes, rms_scale
-from tileops_nvidia_h200.tiling import align_up
 from tileops_nvidia_h200.warp_reduce import warp_reduce
 
 __all__ = ["RMSNormGroupedKernel"]
@@ -29,7 +28,7 @@ def _rms_norm_grouped_kernel(n, group, eps, dtype, zero_centered, has_weight):
     @tilelang.jit(out_idx=[2])
     def build(threads):
         rows = T.dynamic("rows", "int64")
-        cta_threads = align_up(max(threads, lanes), lanes)
+        cta_threads = max(threads, lanes)
         per_cta = cta_threads // lanes
         held_len = steps * vec
 
@@ -50,7 +49,7 @@ def _rms_norm_grouped_kernel(n, group, eps, dtype, zero_centered, has_weight):
                 held = T.alloc_local((held_len,), dtype)
                 scale = T.alloc_local((held_len,), dtype)
                 total = T.alloc_local((1,), "float32")
-                partial = T.alloc_shared((max(cta_threads // WARP_LANES, 1),), "float32")
+                partial = T.alloc_shared((cta_threads // WARP_LANES,), "float32")
                 for k in T.unroll(steps):
                     col = (k * lanes + lane) * vec
                     for i in T.unroll(vec):
@@ -112,26 +111,22 @@ class RMSNormGroupedKernel(Kernel, RMSNormFwdInterface):
         super().__init__()
         self.n, self.group, self.eps = n, group, eps
         self.dtype, self.zero_centered = dtype, zero_centered
-        self._vec, self._lanes, self._steps = group_lanes(group, dtype.itemsize)
+        _, self._lanes, _ = group_lanes(group, dtype.itemsize)
         self.init_config()
 
     @property
     def default_config(self) -> dict:
-        return {"threads": align_up(max(128, self._lanes), self._lanes)}
+        return {"threads": max(128, self._lanes)}
 
     @property
     def autotune_configs(self) -> list[dict]:
-        seen = []
-        for t in (64, 128, 256):
-            ct = align_up(max(t, self._lanes), self._lanes)
-            if ct not in seen:
-                seen.append(ct)
-        return [{"threads": t} for t in seen]
+        # The lanes are a power of two, so each of these holds whole groups.
+        return [{"threads": t} for t in sorted({max(t, self._lanes) for t in (64, 128, 256)})]
 
     @property
     def autotune_supply_prog(self):
         # Tune on at least two CTAs per SM.
-        per_cta = max(1, align_up(max(256, self._lanes), self._lanes) // self._lanes)
+        per_cta = max(256, self._lanes) // self._lanes
         return dynamic_extent_supply(
             max(1, -(-2 * self.build_target.sm_count * per_cta // (self.n // self.group)))
         )

@@ -9,7 +9,7 @@ from sglang.srt.model_executor.cuda_graph_config import Backend, CudaGraphConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 
 from tileops.models.deepseek_v4_flash import DeepseekV4FlashForCausalLM
-from tileops_sglang.models import deepseek_v4
+from tileops_sglang.models import deepseek_v4_flash
 from workloads.models.deepseek_v4_flash import DEEPSEEK_V4_FLASH_CONFIG
 
 _VOCAB = 997
@@ -51,8 +51,8 @@ def build(monkeypatch, tmp_path):
     settings changed."""
     path = tmp_path / "config.json"
     path.write_text(json.dumps(DEEPSEEK_V4_FLASH_CONFIG))
-    monkeypatch.setattr(deepseek_v4, "DeepseekV4FlashForCausalLM", _Model)
-    monkeypatch.setattr(deepseek_v4, "cached_file", lambda *args, **kwargs: path)
+    monkeypatch.setattr(deepseek_v4_flash, "DeepseekV4FlashForCausalLM", _Model)
+    monkeypatch.setattr(deepseek_v4_flash, "cached_file", lambda *args, **kwargs: path)
 
     def build(decode=Backend.DISABLED, prefill=Backend.DISABLED, context_len=256, **settings):
         graphs = CudaGraphConfig(
@@ -65,8 +65,8 @@ def build(monkeypatch, tmp_path):
             "get_exec": SimpleNamespace(graph=SimpleNamespace(cuda_graph_config=graphs)),
             "get_schedule": SimpleNamespace(max_running_requests=3),
         }.items():
-            monkeypatch.setattr(deepseek_v4, name, lambda value=value: value)
-        return deepseek_v4.DeepseekV4ForCausalLM(
+            monkeypatch.setattr(deepseek_v4_flash, name, lambda value=value: value)
+        return deepseek_v4_flash.DeepseekV4ForCausalLM(
             SimpleNamespace(name_or_path="", num_hidden_layers=4, context_len=context_len)
         )
 
