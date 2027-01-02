@@ -73,7 +73,7 @@ HyperConnectionPostPreFwdOp:
   # read and written in M; GLM-5.3-Flash rounds them to bfloat16.
   family: sequence_modeling
   status: implemented
-  ref_api: workloads.sequence_modeling.hyper_connection.hc_post_pre
+  ref_api: tileops.validation.workloads.sequence_modeling.hyper_connection.hc_post_pre
   signature:
     forall: {S: Shape, n: Dim, C: Dim, M: "DType[float32 | bfloat16]"}
     params:
@@ -117,7 +117,7 @@ HyperConnectionHeadFwdOp:
   # bfloat16 (DeepSeek-V4-Flash ParallelHead.hc_head; parameter names from vLLM's HCHeadOp).
   family: sequence_modeling
   status: implemented
-  ref_api: workloads.sequence_modeling.hyper_connection.hc_head
+  ref_api: tileops.validation.workloads.sequence_modeling.hyper_connection.hc_head
   signature:
     forall: {S: Shape, n: Dim, C: Dim}
     params:
@@ -157,7 +157,7 @@ NGramHashFwdOp:
   # with no tokens leaves its row untouched; one with no history starts from eos_token_id.
   family: sequence_modeling
   status: implemented
-  ref_api: workloads.sequence_modeling.ngram_hash.ngram_hash
+  ref_api: tileops.validation.workloads.sequence_modeling.ngram_hash.ngram_hash
   signature:
     forall: {B: Dim, L: Dim, Tt: Dim, N: Dim, Hd: Dim, S: Dim, W: Dim, seq_lens: "Seq[Int]"}
     params:
@@ -214,7 +214,7 @@ NGramHashFwdOp:
 GatedStreamMeanFwdOp:
   family: sequence_modeling
   status: implemented
-  ref_api: workloads.sequence_modeling.gated_stream_mean.GatedStreamMeanWorkload.ref_program
+  ref_api: tileops.validation.workloads.sequence_modeling.gated_stream_mean.GatedStreamMeanWorkload.ref_program
   signature:
     forall: {T: Dim, S: Dim, D: Dim}
     inputs:
@@ -237,7 +237,7 @@ GatedStreamMeanFwdOp:
 GatedResidualMixFwdOp:
   family: sequence_modeling
   status: implemented
-  ref_api: workloads.sequence_modeling.gated_decode.GatedResidualMixWorkload.ref_program
+  ref_api: tileops.validation.workloads.sequence_modeling.gated_decode.GatedResidualMixWorkload.ref_program
   signature:
     forall: {B: Dim, S: Dim, D: Dim, R: Dim}
     params:
@@ -266,7 +266,7 @@ GatedResidualMixFwdOp:
 GatedResidualProjectionFwdOp:
   family: sequence_modeling
   status: implemented
-  ref_api: workloads.sequence_modeling.gated_decode.GatedResidualProjectionWorkload.ref_program
+  ref_api: tileops.validation.workloads.sequence_modeling.gated_decode.GatedResidualProjectionWorkload.ref_program
   signature:
     forall: {B: Dim, S: Dim, D: Dim, K: Dim}
     inputs:
@@ -291,7 +291,7 @@ GatedResidualProjectionFwdOp:
 FusedGatedDeltaNetDecodeFwdOp:
   family: sequence_modeling
   status: implemented
-  ref_api: workloads.sequence_modeling.gated_decode.FusedGatedDeltaNetDecodeWorkload.ref_program
+  ref_api: tileops.validation.workloads.sequence_modeling.gated_decode.FusedGatedDeltaNetDecodeWorkload.ref_program
   signature:
     forall: {B: Dim, D: Dim, P: Dim, C: Dim, H: Dim, K: Dim}
     params:
@@ -329,7 +329,7 @@ FusedGatedDeltaNetDecodeFwdOp:
 MoEResidualMergeFwdOp:
   family: sequence_modeling
   status: implemented
-  ref_api: workloads.sequence_modeling.gated_decode.MoEResidualMergeWorkload.ref_program
+  ref_api: tileops.validation.workloads.sequence_modeling.gated_decode.MoEResidualMergeWorkload.ref_program
   signature:
     forall: {B: Dim, S: Dim, D: Dim}
     inputs:
@@ -354,7 +354,7 @@ MoEResidualMergeFwdOp:
 IndexedMoEResidualFwdOp:
   family: sequence_modeling
   status: implemented
-  ref_api: workloads.sequence_modeling.gated_decode.IndexedMoEResidualWorkload.ref_program
+  ref_api: tileops.validation.workloads.sequence_modeling.gated_decode.IndexedMoEResidualWorkload.ref_program
   signature:
     forall: {B: Dim, S: Dim, D: Dim, E: Dim, F: Dim, K: Dim}
     inputs:
@@ -386,7 +386,7 @@ IndexedMoEResidualFwdOp:
 IndexedAttentionDecodeFwdOp:
   family: sequence_modeling
   status: implemented
-  ref_api: workloads.sequence_modeling.gated_decode.IndexedAttentionDecodeWorkload.ref_program
+  ref_api: tileops.validation.workloads.sequence_modeling.gated_decode.IndexedAttentionDecodeWorkload.ref_program
   signature:
     forall: {B: Dim, C: Dim, H: Dim, H_kv: Dim, D: Dim, K: Dim}
     inputs:
@@ -413,7 +413,7 @@ IndexedAttentionDecodeFwdOp:
 ResidualStreamInjectFwdOp:
   family: sequence_modeling
   status: implemented
-  ref_api: workloads.sequence_modeling.residual_stream_inject.ResidualStreamInjectWorkload.ref_program
+  ref_api: tileops.validation.workloads.sequence_modeling.residual_stream_inject.ResidualStreamInjectWorkload.ref_program
   signature:
     forall: {T: Dim, S: Dim, D: Dim}
     inputs:

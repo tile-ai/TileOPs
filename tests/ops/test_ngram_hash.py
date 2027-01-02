@@ -7,11 +7,11 @@ from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import check
 from tileops.sequence_modeling import NGramHashFwdOp
-from workloads.numerics import compare_outputs
-from workloads.sequence_modeling.ngram_hash import (
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.sequence_modeling.ngram_hash import (
     NGramHashWorkload,
 )
-from workloads.workload_base import with_written_inputs
+from tileops.validation.workloads.workload_base import with_written_inputs
 
 
 def _check(workload, op=None, inputs=None, subject=None):

@@ -15,7 +15,6 @@ times the call followed by the torch add that offsets the selections.
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLASHINFER_TAG,
     TORCH_COMPILE_TAG,
@@ -25,7 +24,8 @@ from benchmarks.baselines import (
     vllm_op,
 )
 from tileops.attention import TopKSelectFwdOp
-from workloads.attention.topk_select import TopKSelectCall
+from tileops.validation import api as bench
+from tileops.validation.workloads.attention.topk_select import TopKSelectCall
 
 
 def _fills_with_minus_one(

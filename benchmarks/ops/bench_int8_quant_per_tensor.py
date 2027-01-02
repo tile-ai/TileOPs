@@ -3,7 +3,6 @@
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     INDUCTOR_INT8_REASON,
     TORCH_COMPILE_TAG,
@@ -12,6 +11,7 @@ from benchmarks.baselines import (
     vllm_op,
 )
 from tileops.quantization import INT8QuantPerTensorFwdOp
+from tileops.validation import api as bench
 
 
 def _vllm_quant(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

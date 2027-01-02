@@ -10,7 +10,8 @@ import functools
 import math
 from dataclasses import asdict, dataclass
 
-from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, QUANT_SCALE_BLOCK, WGMMA_ROWS
+from tileops._kernels.constants import QUANT_SCALE_BLOCK
+from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN, WGMMA_ROWS
 from tileops_nvidia_h200.gemm.common import narrow_grid
 from tileops_nvidia_h200.tiling import align_up
 
@@ -471,6 +472,19 @@ def _fill_cand(m: int, n: int, k: int, sm_count: int, out_bytes: int = 2) -> _Ca
     return _Cand("fill", 64, width, 64, ns, panel_size=0, cluster_m=m_tiles)
 
 
+def persistent_schedule(
+    cfg: dict, m: int, n: int, k: int, sm_count: int, l2_bytes: int
+) -> tuple[int, int, int]:
+    """``(group_size_m, narrow_rows, narrow_cols)`` a coop2 or ping-pong *cfg* runs *m* rows
+    with: the raster group, and the narrow tiles of its ``narrow_n`` width."""
+    group = _group_size_m(m, n, k, cfg["block_n"], l2_bytes)
+    width = cfg.get("narrow_n", 0)
+    if not width:
+        return group, 0, 0
+    narrow = _narrow_width(m, n, cfg["block_n"], width, group, sm_count)[1]
+    return group, narrow.get("narrow_rows", 0), narrow.get("narrow_cols", 0)
+
+
 def _pingpong_config(m: int, n: int, k: int, coop2_block_n: int, sm_count: int) -> dict | None:
     """The ping-pong config to run in place of a coop2 tile, or None to keep coop2.
 
@@ -540,10 +554,23 @@ def _narrow_tiles(
     """The narrow tiles that cut the busiest CTA's columns on a persistent grid, or {}.
 
     The fewest busiest-CTA columns win, then the wider ``narrow_n``, then fewer narrow
-    tiles. Narrow rows form their own raster groups, so both row segments span at least
-    half a group and no split leaves a group under 4 rows: smaller groups re-read ``B``. A
-    group over 16 rows spans every row, so each segment is one whole group; it bounds the
-    split as a 16-row group does.
+    tiles.
+    """
+    found = [_narrow_width(m, n, block_n, w, group_size_m, sm_count) for w in widths]
+    return min((f for f in found if f[1]), key=lambda f: f[0], default=(None, {}))[1]
+
+
+@functools.lru_cache(maxsize=512)  # lint: target-cache allow: facts are arguments
+def _narrow_width(
+    m: int, n: int, block_n: int, narrow_n: int, group_size_m: int, sm_count: int
+) -> tuple[tuple, dict]:
+    """``(key, choice)``: the ``narrow_n`` wide tiles :func:`_narrow_tiles` would pick, with
+    their ranking key, or an empty choice.
+
+    Narrow rows form their own raster groups, so both row segments span at least half a
+    group and no split leaves a group under 4 rows: smaller groups re-read ``B``. A group
+    over 16 rows spans every row, so each segment is one whole group; it bounds the split as
+    a 16-row group does.
     """
     group_size_m = min(group_size_m, 16)
     rows = math.ceil(m / 128)
@@ -551,27 +578,24 @@ def _narrow_tiles(
     best = (uniform, 0, 0)
     choice: dict = {}
     min_group = 4
-    for narrow_n in sorted(widths, reverse=True):
-        for narrow_rows in range(1, rows + 1):
-            full_rows = rows - narrow_rows
-            if 0 < min(full_rows, narrow_rows) < group_size_m // 2:
-                continue
-            last_groups = (full_rows % group_size_m, narrow_rows % group_size_m)
-            if any(0 < g < min(min_group, group_size_m) for g in last_groups):
-                continue
-            for narrow_cols in range(1, n // narrow_n + 1):
-                busiest = _mixed_busiest(
-                    m, n, block_n, narrow_n, narrow_rows, narrow_cols, sm_count
-                )
-                key = (busiest, -narrow_n, narrow_rows * narrow_cols)
-                if key[0] < uniform and key < best:
-                    best = key
-                    choice = {
-                        "narrow_n": narrow_n,
-                        "narrow_rows": narrow_rows,
-                        "narrow_cols": narrow_cols,
-                    }
-    return choice
+    for narrow_rows in range(1, rows + 1):
+        full_rows = rows - narrow_rows
+        if 0 < min(full_rows, narrow_rows) < group_size_m // 2:
+            continue
+        last_groups = (full_rows % group_size_m, narrow_rows % group_size_m)
+        if any(0 < g < min(min_group, group_size_m) for g in last_groups):
+            continue
+        for narrow_cols in range(1, n // narrow_n + 1):
+            busiest = _mixed_busiest(m, n, block_n, narrow_n, narrow_rows, narrow_cols, sm_count)
+            key = (busiest, -narrow_n, narrow_rows * narrow_cols)
+            if key[0] < uniform and key < best:
+                best = key
+                choice = {
+                    "narrow_n": narrow_n,
+                    "narrow_rows": narrow_rows,
+                    "narrow_cols": narrow_cols,
+                }
+    return best, choice
 
 
 def _swap_row_mix(m: int, n: int, block_n: int, trans_a: bool, sm_count: int) -> dict:

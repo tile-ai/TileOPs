@@ -6,16 +6,16 @@ import torch
 from tilelang import tvm
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
-    LOG2E,
+from tileops._kernels.constants import LOG2E
+from tileops._kernels.kernel_base import Kernel
+from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import (
     NAMED_BARRIERS,
     SETMAXNREG_GRANULARITY,
     SM90_REGISTERS,
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops._kernels.kernel_base import Kernel
-from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.gemm.wgmma import (
     registers,
     store_trans_64,
@@ -29,7 +29,7 @@ from tileops_nvidia_h200.linear_attention.prefill_common import (
     step_size,
     token_tensor,
 )
-from tileops_nvidia_h200.state_pool import state_pool_type, state_row
+from tileops_nvidia_h200.state_pool import history_argument, state_pool_type, state_row
 
 __all__ = [
     "FUSED_PREFILL_DIM",
@@ -1731,7 +1731,7 @@ def fused_gdr_prefill(
             b,
             initial_state,
             state_indices,
-            state_indices if history is None else history.view(torch.uint8),
+            history_argument(state_indices, history),
             cu_seqlens,
             cp_seq_map,
             raw_cu_seqlens,

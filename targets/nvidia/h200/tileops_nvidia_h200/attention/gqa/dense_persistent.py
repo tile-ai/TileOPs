@@ -11,15 +11,7 @@ from tilelang import tvm
 from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import chain_cuda_postproc, target_cache
-from tileops._kernels.constants import (
-    LOG2E,
-    TMA_DTYPE_BFLOAT16,
-    TMA_DTYPE_FLOAT16,
-    TMA_INTERLEAVE_NONE,
-    TMA_L2_PROMOTION_128B,
-    TMA_OOB_FILL_NONE,
-    TMA_SWIZZLE_128B,
-)
+from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import CompiledProgram
 from tileops.contracts.attention import AttentionCall
 from tileops_nvidia_h200._csrc import csrc_include
@@ -29,6 +21,14 @@ from tileops_nvidia_h200.attention.online_softmax import (
     make_apply_softcap,
     make_dense_sink_scale,
     make_store_lse,
+)
+from tileops_nvidia_h200.constants import (
+    TMA_DTYPE_BFLOAT16,
+    TMA_DTYPE_FLOAT16,
+    TMA_INTERLEAVE_NONE,
+    TMA_L2_PROMOTION_128B,
+    TMA_OOB_FILL_NONE,
+    TMA_SWIZZLE_128B,
 )
 from tileops_nvidia_h200.tiling import align_up
 
@@ -1833,7 +1833,7 @@ class GQADensePersistentWSKernel(GQADenseWSKernel):
         self.diag_aligned = diag_aligned
         super().__init__(*args, **kwargs)
 
-    def _program_args(self, dim: int) -> dict:
+    def _program_args(self) -> dict:
         return {"block_M": self.block_m, "num_ctas": self.build_target.sm_count}
 
     def _compile(self, cfg: dict) -> tuple:

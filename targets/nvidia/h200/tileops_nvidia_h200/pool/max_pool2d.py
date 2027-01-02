@@ -5,20 +5,21 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
 from tileops.contracts.pool import (
     MaxPool2dFwdInterface,
     MaxPool2dIndicesFwdInterface,
     MaxPoolCall,
 )
+from tileops_nvidia_h200.constants import WARP_LANES
 from tileops_nvidia_h200.pool.common import (
     ACCUM_DTYPE,
     MaxPoolKernelBase,
     axes_inside,
     max_pool_out,
 )
-from tileops_nvidia_h200.tiling import int32_index_refusal
+from tileops_nvidia_h200.tiling import int32_index_refusal, row_index
 
 __all__ = ["MaxPool2dKernel", "MaxPool2dWarpKernel", "MaxPool2dWithIndicesKernel"]
 
@@ -141,6 +142,8 @@ def _max_pool2d_with_indices_kernel(call: MaxPoolCall, dtype: str):
     rows = call.n * call.c_in
     plane = out_h * out_w
     total = rows * plane
+    # The type of an element's position in its plane, which the kernel emits.
+    position = row_index(h_in, w_in)
 
     @tilelang.jit(out_idx=[1, 2], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
     def _max_pool2d_with_indices_func(block_m: int, threads: int):
@@ -164,10 +167,10 @@ def _max_pool2d_with_indices_kernel(call: MaxPoolCall, dtype: str):
                         ow = idx - plane_row * out_w
                         row = plane_row // out_h
                         oh = plane_row - row * out_h
-                        top = oh * stride_h - pad_h
+                        top = T.cast(oh, position) * stride_h - pad_h
                         left = ow * stride_w - pad_w
                         run = T.alloc_var(T.float32)
-                        best = T.alloc_var(T.int32)
+                        best = T.alloc_var(position)
                         run = -T.infinity(ACCUM_DTYPE)
                         # Seeded at the window's first tap inside the input, so a
                         # window of nothing but -inf reports that tap.

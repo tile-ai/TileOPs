@@ -24,15 +24,8 @@ from tests.models.conftest import (
     delay_side_streams,
     verified,
 )
-from tileops.models._loader import read_checkpoint
-from tileops.models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
-from tileops.models.deepseek_v4_flash.cache import RequestCache
-from tileops.models.deepseek_v4_flash.layers import Step
-from tileops.models.deepseek_v4_flash.loader import load_outside
-from tileops.models.deepseek_v4_flash.ops import RoPETable
-from workloads.device import run_device
-from workloads.models.checkpoint import write_checkpoint
-from workloads.models.deepseek_v4_flash import (
+from tests.models.references.checkpoint import write_checkpoint
+from tests.models.references.deepseek_v4_flash import (
     DEEPSEEK_V4_FLASH_CONFIG,
     check_index_selection,
     check_selection_agreement,
@@ -40,7 +33,14 @@ from workloads.models.deepseek_v4_flash import (
     official_model,
     random_checkpoint,
 )
-from workloads.models.rounding import check_argmax_within_rounding, check_within_rounding
+from tests.models.references.rounding import check_argmax_within_rounding, check_within_rounding
+from tileops.models._loader import read_checkpoint
+from tileops.models.deepseek_v4_flash import DeepseekV4FlashConfig, DeepseekV4FlashForCausalLM
+from tileops.models.deepseek_v4_flash.cache import RequestCache
+from tileops.models.deepseek_v4_flash.layers import Step
+from tileops.models.deepseek_v4_flash.loader import load_outside
+from tileops.models.deepseek_v4_flash.ops import RoPETable
+from tileops.validation.workloads.device import run_device
 
 pytestmark = pytest.mark.nightly
 
@@ -987,6 +987,24 @@ def test_batched_steps_replay_the_eager_step_bitwise(checkpoint, graph_calls):
     assert graph_calls == {"capture_end": captured, "replay": 2 * len(logits) - captured}
     dropped = weakref.ref(runs.pop()[1])
     assert dropped() is None and len(graph._batch_graphs) == 1
+
+
+@pytest.mark.sm90
+def test_a_block_of_the_batched_indexer_scores_one_request(checkpoint, monkeypatch):
+    """Each block of queries the indexer's kernel scores in a step of three requests has the
+    window of one of them, so it walks no other's entries."""
+    model = DeepseekV4FlashForCausalLM.from_pretrained(
+        checkpoint[0], device=run_device(), max_seq_len=256, cuda_graph=False
+    )
+    cache, ids = RequestCache(model.config, 4, 256, model.device), _batch_ids()[:3, :9]
+    slots = [cache.allocate() for _ in range(4)][::-1][:3]
+    model.prefill_batch(list(ids[:, :8]), [0] * 3, slots, cache)
+    score = mock.Mock(wraps=model._ops.index_logits)
+    monkeypatch.setattr(model._ops, "index_logits", score)
+    model.decode_batch(ids[:, 8], [8] * 3, slots, cache)
+    (queries,) = {k._ROWS // k.heads for k in score._mock_wraps.iter_kernels()}
+    first, end = score.call_args.args[3:5]
+    assert (end - first).view(-1, queries).count_nonzero(dim=1).tolist() == [1, 1, 1]
 
 
 def test_batched_calls_refuse_what_a_cache_cannot_run():

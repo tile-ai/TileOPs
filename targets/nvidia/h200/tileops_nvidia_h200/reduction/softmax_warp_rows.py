@@ -10,9 +10,10 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import SM_RESIDENT_BLOCKS, VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops.contracts.reduction import SoftmaxCall
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import SM_RESIDENT_BLOCKS, WARP_LANES
 from tileops_nvidia_h200.reduction._primitives import (
     exp_shifted,
     exp_shifted_scaled,

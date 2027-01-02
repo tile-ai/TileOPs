@@ -10,8 +10,6 @@ from collections.abc import Callable
 import pytest
 import torch
 
-from benchmarks import api as bench
-from benchmarks._cases import static_weight as bind_static_weight
 from benchmarks.baselines import (
     FLAGGEMS_TAG,
     TORCH_COMPILE_TAG,
@@ -20,6 +18,8 @@ from benchmarks.baselines import (
     per_axis_values,
 )
 from tileops.convolution import Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp
+from tileops.validation import api as bench
+from tileops.validation._cases import static_weight as bind_static_weight
 
 
 def _flaggems_conv_baseline(rank: int, workload) -> Callable:

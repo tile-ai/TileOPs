@@ -538,6 +538,11 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             for tensor in (q, k, v, g, beta)
         )
         destination = None if out is None else out.view_as(v)
+
+        def shaped(o: torch.Tensor) -> torch.Tensor:
+            """The caller's *out*, or the output rows *o* in the call's shape."""
+            return out if out is not None else o.view(batch, seq_len, value_heads, dim_v)
+
         lengths = host_lengths(batch, seq_len, cu_seqlens, cu_seqlens_cpu)
         if cu_seqlens is None:
             # An equal-length call is a packed call whose offsets step by the row length:
@@ -598,9 +603,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                 products=programs[-1],
                 gate_parameters=(A_log, dt_bias) if self.gate_in_kernel else (),
             )
-            return (
-                out if out is not None else o.view(batch, seq_len, value_heads, dim_v)
-            ), final_state
+            return shaped(o), final_state
         g = cumsum(g, cu_seqlens, A_log, dt_bias) if self.gate_in_kernel else cumsum(g, cu_seqlens)
         if solve == "fused":
             o, final_state = fused_gdr_prefill(
@@ -616,9 +619,7 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
                 history=has_initial_state,
                 out=destination,
             )
-            return (
-                out if out is not None else o.view(batch, seq_len, value_heads, dim_v)
-            ), final_state
+            return shaped(o), final_state
         if solve == "warpgroup":
             inverse = prefill_solve_warpgroup(solve_program, k, beta)
             k_rnorm = None
@@ -666,4 +667,4 @@ class GDNDensePrefillFwdKernel(Kernel, GDNFwdInterface):
             pool=initial_state if self.pooled else None,
             out=destination,
         )
-        return (out if out is not None else o.view(batch, seq_len, value_heads, dim_v)), final_state
+        return shaped(o), final_state

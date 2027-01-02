@@ -5,16 +5,15 @@ import torch.nn.functional as F
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import FixtureBase, check
-from tileops.backend import BUILTIN
 from tileops.convolution import Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp
-from workloads.convolution import (
+from tileops.validation.workloads.convolution import (
     Conv1dWorkload,
     Conv2dWorkload,
     Conv3dWorkload,
     convolution_verification,
 )
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
 
 for _op_cls in (Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp):
     register_compile_contract(_op_cls)
@@ -193,83 +192,6 @@ def test_conv1d(
 
 
 @pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
-@pytest.mark.parametrize(
-    "dtype,bias,length",
-    [(torch.float16, False, 2053), (torch.bfloat16, True, 2052)],
-    ids=["fp16-odd-output", "bf16-bias-even-output"],
-)
-def test_conv1d_short_waveform(dtype, bias, length):
-    from tileops_nvidia_h200.convolution.conv1d import Conv1dDirectKernel
-
-    x = torch.randn(1, 1, length, device=run_device(), dtype=dtype)
-    weight = torch.randn(16, 1, 5, device=x.device, dtype=dtype)
-    offset = torch.randn(16, device=x.device, dtype=dtype) if bias else None
-    op = Conv1dFwdOp(target=BUILTIN)
-    args = (x, weight, offset)
-    compare_outputs(op(*args), F.conv1d(*args), convolution_verification(dtype, inputs=args))
-    assert [type(k) for k in op.iter_kernels()] == [Conv1dDirectKernel]
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
-@pytest.mark.parametrize(
-    "x_shape,w_shape,stride,padding,dtype,kernel_name,config",
-    [
-        # k_total = 4 * 5 <= 32 at stride 2: Conv1dKernel's block_k=32 default.
-        pytest.param(
-            (1, 4, 128),
-            (64, 4, 5),
-            2,
-            2,
-            torch.float16,
-            "Conv1dKernel",
-            {"block_k": 32},
-            marks=pytest.mark.smoke,
-            id="short-k-strided",
-        ),
-        # out_l 2048, kernel_l 3, c_out 1024: Conv1dUnitStrideKernel's wide-output default.
-        pytest.param(
-            (1, 16, 2048),
-            (1024, 16, 3),
-            1,
-            1,
-            torch.bfloat16,
-            "Conv1dUnitStrideKernel",
-            {"block_m": 128, "block_n": 128, "block_k": 64, "num_stages": 2, "threads": 256},
-            marks=pytest.mark.smoke,
-            id="unit-stride-wide-k3",
-        ),
-        # out_l 64 <= 640, kernel_l 7, c_in 128: Conv1dUnitStrideKernel's short-row default.
-        pytest.param(
-            (1, 128, 64),
-            (64, 128, 7),
-            1,
-            3,
-            torch.float16,
-            "Conv1dUnitStrideKernel",
-            {"block_m": 64, "block_n": 32, "block_k": 128, "num_stages": 2, "threads": 128},
-            marks=pytest.mark.full,
-            id="unit-stride-short-row-k7",
-        ),
-    ],
-)
-def test_conv1d_sm90_default_configs(x_shape, w_shape, stride, padding, dtype, kernel_name, config):
-    x = torch.randn(x_shape, device=run_device(), dtype=dtype)
-    weight = torch.randn(w_shape, device=x.device, dtype=dtype)
-    op = Conv1dFwdOp(stride=stride, padding=padding, target=BUILTIN)
-    compare_outputs(
-        op(x, weight),
-        F.conv1d(x, weight, stride=stride, padding=padding),
-        convolution_verification(dtype, inputs=(x, weight)),
-    )
-    (kernel,) = op.iter_kernels()
-    assert type(kernel).__name__ == kernel_name
-    assert {key: kernel.config[key] for key in config} == config, kernel.config
-
-
-@pytest.mark.smoke
 @pytest.mark.parametrize("bias", [None], ids=["no-bias"])
 def test_conv1d_dilation_matches_torch(bias) -> None:
     x = torch.randn(1, 32, 128, device=run_device(), dtype=torch.float16)
@@ -290,27 +212,6 @@ def test_conv1d_same_padding_even_kernel_matches_torch(bias) -> None:
     compare_outputs(
         out, ref, convolution_verification(out.dtype, padding="same", kernel_shape=weight.shape[2:])
     )
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "kernel_size, stride, padding, kernel_name",
-    [
-        pytest.param(3, 1, 1, "Conv1dUnitStrideKernel", id="unit-stride", marks=pytest.mark.smoke),
-        pytest.param(3, 2, 1, "Conv1dKernel", id="generic", marks=pytest.mark.smoke),
-        pytest.param(1, 1, 0, "Conv1dPointwiseKernel", id="pointwise", marks=pytest.mark.full),
-    ],
-)
-def test_conv1d_dispatches_kernel(
-    kernel_size: int, stride: int, padding: int, kernel_name: str
-) -> None:
-    op = Conv1dFwdOp(stride=stride, padding=padding, target=BUILTIN)
-    x = torch.randn(1, 32, 256, device=run_device(), dtype=torch.float16).contiguous()
-    weight = torch.randn(64, 32, kernel_size, device=run_device(), dtype=torch.float16).contiguous()
-    out = op(x, weight)
-    ref = F.conv1d(x, weight, bias=None, stride=stride, padding=padding)
-    compare_outputs(out, ref.contiguous(), convolution_verification(out.dtype))
-    assert [type(k).__name__ for k in op.iter_kernels()] == [kernel_name]
 
 
 @pytest.mark.parametrize(
@@ -560,153 +461,6 @@ def test_conv2d_no_bias_grouped_matches_torch() -> None:
     compare_outputs(out, ref, convolution_verification(out.dtype))
 
 
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("use_bias", [False, True], ids=["no-bias", "bias"])
-def test_conv2d_depthwise_dispatches_the_direct_kernel(use_bias: bool) -> None:
-    channels = 32
-    op = Conv2dFwdOp(padding=1, groups=channels, target=BUILTIN)
-    x = torch.randn(1, channels, 28, 28, device=run_device(), dtype=torch.float16).contiguous()
-    weight = torch.randn(channels, 1, 3, 3, device=run_device(), dtype=torch.float16).contiguous()
-    bias = (
-        torch.randn(channels, device=run_device(), dtype=torch.float16).contiguous()
-        if use_bias
-        else None
-    )
-
-    out = op(x, weight, bias)
-
-    ref = F.conv2d(x, weight, bias=bias, padding=1, groups=channels).contiguous()
-    compare_outputs(out, ref, convolution_verification(out.dtype))
-    assert [type(k).__name__ for k in op.iter_kernels()] == ["DepthwiseConv2dKernel"]
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_conv2d_dispatches_1x1_kernel() -> None:
-    """200 input channels take 7 K blocks of 32 and 4 of 64, the extra depths tuning offers."""
-
-    op = Conv2dFwdOp(target=BUILTIN)
-    x = torch.randn(1, 200, 32, 32, device=run_device(), dtype=torch.float16).contiguous()
-    weight = torch.randn(64, 200, 1, 1, device=run_device(), dtype=torch.float16).contiguous()
-    out = op(x, weight)
-    ref = F.conv2d(x, weight, bias=None, padding=0)
-    compare_outputs(out, ref.contiguous(), convolution_verification(out.dtype))
-    (kernel,) = op.iter_kernels()
-    assert type(kernel).__name__ == "Conv2d1x1Kernel"
-    depths = {(config["block_k"], config["num_stages"]) for config in kernel.autotune_configs}
-    assert depths == {(32, 2), (32, 3), (32, 7), (64, 2), (64, 3), (64, 4), (128, 2), (128, 3)}
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_conv2d_batch_with_partial_tile_leaves_the_symmetric_kernel() -> None:
-    """49 output positions an image fill no m tile the symmetric kernel builds."""
-
-    op = Conv2dFwdOp(target=BUILTIN)
-    x = torch.randn(5, 96, 9, 9, device=run_device(), dtype=torch.float16).contiguous()
-    weight = torch.randn(64, 96, 3, 3, device=run_device(), dtype=torch.float16).contiguous()
-    out = op(x, weight)
-    ref = F.conv2d(x, weight, bias=None)
-    compare_outputs(out, ref.contiguous(), convolution_verification(out.dtype))
-    assert [type(k).__name__ for k in op.iter_kernels()] == ["Conv2dKernel"]
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
-@pytest.mark.parametrize(
-    "shape",
-    [
-        pytest.param((2, 256, 64, 129), marks=pytest.mark.smoke, id="tile-crosses-images"),
-        pytest.param(
-            (1, 288, 64, 128), marks=pytest.mark.full, id="input-channels-not-divisible-by-64"
-        ),
-    ],
-)
-def test_conv2d_highres_default_preserves_tile_constraints(shape):
-    from tileops_nvidia_h200.convolution.conv2d import Conv2dSymmetricKernel
-
-    x = torch.randn(shape, device=run_device(), dtype=torch.float16) * 0.125
-    weight = torch.randn(256, shape[1], 3, 3, device=x.device, dtype=x.dtype) * 0.125
-    op = Conv2dFwdOp(padding=1, target=BUILTIN)
-    compare_outputs(
-        op(x, weight),
-        F.conv2d(x, weight, padding=1),
-        convolution_verification(x.dtype, inputs=(x, weight)),
-    )
-    (kernel,) = op.iter_kernels()
-    assert type(kernel) is Conv2dSymmetricKernel
-    assert (kernel.config["block_m"], kernel.config["block_k"]) == (64, 32)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
-@pytest.mark.parametrize(
-    "n,h,dtype,bias",
-    [(2, 16, torch.float16, False), (1, 31, torch.bfloat16, True)],
-    ids=["two-images-fp16", "tails-bf16-bias"],
-)
-def test_conv2d_symmetric_split_contraction(n: int, h: int, dtype: torch.dtype, bias: bool) -> None:
-    """A few output tiles leave most of the SMs idle, so on a device whose GPU profile prices
-    the split the symmetric kernel splits the contraction: each image's partial tiles land in
-    its own slice of the workspace, and the sum reads every split and adds the bias once. A
-    31x31 output ends inside an output tile, and its 961-element rows are not a multiple of the
-    sum's vector width."""
-    from tileops._perf import find_profile
-    from tileops_nvidia_h200.convolution.conv2d import Conv2dSymmetricKernel
-
-    if find_profile(torch.cuda.get_device_name(run_device())) is None:
-        pytest.skip("the split is priced from the device's GPU profile, and this device has none")
-    workload = Conv2dWorkload(n, 64, h, h, 128, (3, 3), (1, 1), (1, 1), (1, 1), 1, dtype, bias=bias)
-    x, weight, _ = workload.gen_inputs()
-    # The workload's bias is zero, which would hide a sum that drops it.
-    bias_in = torch.randn(128, device=x.device, dtype=dtype) if bias else None
-    op = Conv2dFwdOp(padding=1, target=BUILTIN)
-    check(workload, op, x, weight, bias_in)
-    (kernel,) = op.iter_kernels()
-    assert type(kernel) is Conv2dSymmetricKernel
-    assert kernel.config["split_k"] > 1
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
-@pytest.mark.parametrize("shape", [(1, 32, 16, 16, 128)], ids=["saving-below-partials"])
-def test_conv2d_symmetric_keeps_whole_tiles(shape: tuple) -> None:
-    """A grid whose K blocks saved fall below the partials and the summing launch keeps one
-    CTA per output tile; so does every grid on a device without a GPU profile."""
-    from tileops_nvidia_h200.convolution.conv2d import Conv2dSymmetricKernel
-
-    n, c_in, h, w, c_out = shape
-    x = torch.randn(n, c_in, h, w, device=run_device(), dtype=torch.float16)
-    weight = torch.randn(c_out, c_in, 3, 3, device=x.device, dtype=x.dtype)
-    op = Conv2dFwdOp(padding=1, target=BUILTIN)
-    op(x, weight)
-    (kernel,) = op.iter_kernels()
-    assert type(kernel) is Conv2dSymmetricKernel
-    assert kernel.config["split_k"] == 1
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
-def test_conv2d_depthwise_warp_bf16_bias():
-    from tileops_nvidia_h200.convolution.conv2d import DepthwiseConv2dWarpKernel
-
-    channels = 2
-    x = torch.randn(1, channels, 16, 32, device=run_device(), dtype=torch.bfloat16)
-    weight = torch.randn(channels, 1, 3, 3, device=x.device, dtype=x.dtype)
-    bias = torch.randn(channels, device=x.device, dtype=x.dtype)
-    op = Conv2dFwdOp(groups=channels, padding=1, target=BUILTIN)
-    compare_outputs(
-        op(x, weight, bias),
-        F.conv2d(x, weight, bias, padding=1, groups=channels),
-        convolution_verification(x.dtype, inputs=(x, weight, bias)),
-    )
-    assert [type(k) for k in op.iter_kernels()] == [DepthwiseConv2dWarpKernel]
-
-
 class Conv3dFixture(FixtureBase):
     PARAMS = [
         (
@@ -910,54 +664,6 @@ def test_conv3d_no_bias_grouped_matches_torch() -> None:
 
 
 @pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_conv3d_ndhwc_tiles_straddle_batches() -> None:
-    """Two batches of 1125 output positions: a tile of positions runs from one batch into
-    the next."""
-
-    op = Conv3dFwdOp(stride=1, padding=1, target=BUILTIN)
-    x = torch.randn(2, 32, 5, 15, 15, device=run_device(), dtype=torch.float16).contiguous()
-    weight = torch.randn(64, 32, 3, 3, 3, device=run_device(), dtype=torch.float16).contiguous()
-
-    out = op(x, weight)
-
-    ref = F.conv3d(x, weight, bias=None, stride=1, padding=1).contiguous()
-    compare_outputs(out, ref, convolution_verification(out.dtype))
-    (kernel,) = op.iter_kernels()
-    assert type(kernel).__name__ == "Conv3dNdhwcKernel"
-    # Tuning offers only k tiles that divide the 32 input channels.
-    assert kernel.autotune_configs
-    assert all(32 % config["block_k"] == 0 for config in kernel.autotune_configs)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    ("op_type", "groups", "x_shape", "w_shape"),
-    [
-        pytest.param(Conv1dFwdOp, 1, (70_000, 4, 8), (8, 4, 3), id="images-conv1d"),
-        pytest.param(
-            Conv2dFwdOp, 640, (128, 1280, 4, 4), (1280, 2, 3, 3), id="grouped-images-conv2d"
-        ),
-    ],
-)
-def test_conv_past_the_grid_z_limit_is_refused_before_building(
-    op_type, groups, x_shape, w_shape
-) -> None:
-    """The kernels that serve these calls put one image, or one group of an image, a block
-    row along grid z, which CUDA caps at 65535: the op names that limit rather than failing
-    at launch."""
-    op = op_type(padding=1, groups=groups)
-    x = torch.randn(x_shape, device=run_device(), dtype=torch.float16)
-    weight = torch.randn(w_shape, device=run_device(), dtype=torch.float16)
-
-    with pytest.raises(ValueError, match="blocks along grid z"):
-        op(x, weight)
-    (interface,) = op_type.interfaces
-    assert not op._entries_built(interface)
-
-
-@pytest.mark.smoke
 def test_conv3d_roofline_ignores_the_serving_kernel_layout_traffic() -> None:
     """The channels-last kernel stages input and weight. Those buffers are
     intermediates of one implementation, and the roofline is the algorithm's minimum
@@ -973,25 +679,6 @@ def test_conv3d_roofline_ignores_the_serving_kernel_layout_traffic() -> None:
     input_elems = 1 * 32 * 8 * 16 * 16
     weight_elems = 64 * 32 * 3 * 3 * 3
     assert nbytes == (input_elems + weight_elems + out_elems) * x.element_size()
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "x_shape, kernel, padding",
-    [
-        pytest.param((1, 32, 8, 16, 16), 1, 0, id="pointwise"),
-        pytest.param((1, 32, 2, 4, 4), 3, 1, id="small-output"),
-    ],
-)
-def test_conv3d_keeps_the_dense_kernel_where_staging_does_not_pay(x_shape, kernel, padding):
-    op = Conv3dFwdOp(padding=padding, target=BUILTIN)
-    x = torch.randn(*x_shape, device=run_device(), dtype=torch.float16)
-    weight = torch.randn(64, 32, kernel, kernel, kernel, device=run_device(), dtype=torch.float16)
-    out = op(x, weight)
-    ref = F.conv3d(x, weight, padding=padding)
-    compare_outputs(out, ref, convolution_verification(out.dtype))
-    assert [type(k).__name__ for k in op.iter_kernels()] == ["Conv3dKernel"]
 
 
 @pytest.mark.smoke
@@ -1071,7 +758,6 @@ def test_a_non_contiguous_input_compiles_to_the_shape_the_fake_promised() -> Non
 @pytest.mark.smoke
 @pytest.mark.sm90
 @pytest.mark.cuda_graph(op="Conv1dFwdOp")
-@pytest.mark.in_tree_kernels
 def test_conv1d_graph_reads_updated_inference_weights() -> None:
     """Weight packing consumes live data, even without a Tensor version counter."""
     workload = Conv1dWorkload(2, 64, 512, 128, 3, 1, 1, 1, 1, torch.float16)
@@ -1079,32 +765,3 @@ def test_conv1d_graph_reads_updated_inference_weights() -> None:
     with torch.inference_mode():
         x, weight, bias = workload.gen_inputs()
         check_replay(workload, op, (x, weight, torch.randn_like(bias)))
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
-@pytest.mark.parametrize(
-    "x_shape, w_shape, stride, groups",
-    [
-        pytest.param((1, 32, 256), (64, 32, 3), 2, 1, marks=pytest.mark.smoke),
-        *(
-            pytest.param(*case, marks=pytest.mark.full)
-            for case in [
-                ((5, 96, 9, 9), (64, 96, 3, 3), 1, 1),
-                ((1, 32, 2, 4, 4), (64, 32, 3, 3, 3), 1, 1),
-                # 16-byte weight rows, which a warp-specialized build loads through TMA.
-                ((1, 256, 16, 16), (256, 8, 3, 3), 1, 32),
-                ((1, 256, 4, 8, 8), (256, 8, 3, 3, 3), 1, 32),
-            ]
-        ),
-    ],
-)
-def test_conv_gather_kernels_publish_the_data_tile(x_shape, w_shape, stride, groups) -> None:
-    rank = len(x_shape) - 2
-    op_cls = (Conv1dFwdOp, Conv2dFwdOp, Conv3dFwdOp)[rank - 1]
-    op = op_cls(stride=stride, padding=1, groups=groups, target=BUILTIN)
-    x = torch.randn(*x_shape, device=run_device(), dtype=torch.float16)
-    op(x, torch.randn(*w_shape, device=run_device(), dtype=torch.float16))
-    (kernel,) = op.iter_kernels()
-    assert type(kernel).__name__ == f"{'Group' if groups > 1 else ''}Conv{rank}dKernel"
-    assert "cp_async_arrive_noinc" not in kernel.kernel(**kernel.config).get_kernel_source()

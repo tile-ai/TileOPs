@@ -7,7 +7,6 @@ import contextlib
 import pytest
 import torch
 
-from conftest import _pin_default_target
 from tests.workload_test_base import add_kernel
 from tileops._ops import op_base
 from tileops._ops.norm.instance_norm import InstanceNormFwdOp
@@ -20,6 +19,7 @@ from tileops.backend import (
     set_default_target,
 )
 from tileops.backend import _registry as registry
+from tileops.validation.plugin import pin_default_target
 
 pytestmark = [pytest.mark.smoke, pytest.mark.usefixtures("isolated_registry")]
 
@@ -959,7 +959,7 @@ def test_an_installed_backend_does_not_serve_the_pinned_suite():
     # `register_kernel_builder` requires, so the table is written directly.
     registry.register_detector("acme", lambda device: True)
     registry.BUILDERS[("StubOp", "acme")] = recorder.build_kernel
-    _pin_default_target("builtin")
+    pin_default_target("builtin")
     op = _stub_op()
 
     # The stub's in-tree body returns zeros; the target's kernel is never built.
@@ -980,7 +980,7 @@ def test_a_backend_setting_a_default_on_import_does_not_replace_the_pin(monkeypa
     monkeypatch.setattr(registry, "entry_points", lambda group: [_EntryPoint()])
     registry._loaded = False
 
-    _pin_default_target("builtin")
+    pin_default_target("builtin")
     registry.ensure_loaded()  # what the first op constructed afterwards would do
 
     assert registry.default_target is BUILTIN

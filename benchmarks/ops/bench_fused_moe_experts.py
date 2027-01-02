@@ -3,7 +3,6 @@
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.moe_baselines import (
     flashinfer_experts,
     flashinfer_experts_skip_reason,
@@ -18,6 +17,7 @@ from tileops.moe import (
     MoEPrePermuteWithScalesFwdOp,
     RoutingEpilogueSpec,
 )
+from tileops.validation import api as bench
 
 
 def _routed(inputs: tuple, callables: dict) -> dict:

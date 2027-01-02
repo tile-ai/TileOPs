@@ -4,32 +4,12 @@ import pytest
 import torch
 
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
+from tests.ops.mla_paged_helpers import mla_paged_workload
 from tests.workload_test_base import check
 from tileops._ops._signature_codegen import CheckError
 from tileops.attention import MLAPagedFwdOp
-from tileops.backend import BUILTIN
-from workloads.attention.mla import MLAPagedWorkload
 
 BF16, FP16, FP8 = torch.bfloat16, torch.float16, torch.float8_e4m3fn
-
-
-def _workload(
-    heads, s_q, lens, page_size, dtype, cache_dtype=None, width=None, dim=576, dim_v=512, **kw
-):
-    width = width or max(-(-n // page_size) for n in lens)
-    return MLAPagedWorkload(
-        heads,
-        s_q,
-        dim,
-        dim_v,
-        lens,
-        page_size,
-        width,
-        len(lens) * width + 3,
-        dtype,
-        cache_dtype,
-        **kw,
-    )
 
 
 @pytest.mark.parametrize(
@@ -73,7 +53,7 @@ def _workload(
 )
 def test_mla_paged_attends_each_request(heads, s_q, lens, page_size, dtype, cache_dtype, width):
     """Each query row attends to its request's visible keys; lse is their log-sum-exp."""
-    workload = _workload(heads, s_q, lens, page_size, dtype, cache_dtype, width)
+    workload = mla_paged_workload(heads, s_q, lens, page_size, dtype, cache_dtype, width)
     check(workload, MLAPagedFwdOp(512, is_causal=True), *workload.gen_inputs())
 
 
@@ -161,7 +141,7 @@ def test_mla_paged_honors_the_parameters(
     heads, s_q, lens, page_size, cache_dtype, is_causal, dim, dim_v
 ):
     """Non-causal attention and latent widths other than 512 + 64."""
-    workload = _workload(
+    workload = mla_paged_workload(
         heads,
         s_q,
         lens,
@@ -187,7 +167,7 @@ def test_mla_paged_honors_the_parameters(
 def test_mla_paged_ignores_the_cache_past_each_request(page_size, cache_dtype):
     """A cache row past a request's length holding NaN reaches no result: a zero
     probability times NaN is NaN, so the value rows there are cleared."""
-    workload = _workload(64, 1, [100, 65], page_size, BF16, cache_dtype)
+    workload = mla_paged_workload(64, 1, [100, 65], page_size, BF16, cache_dtype)
     q, kv_cache, table, lens, kv_scale = workload.gen_inputs()
     for b, length in enumerate(workload.cache_lens):
         rows = kv_cache[table[b].long()].view(-1, kv_cache.shape[-1])
@@ -207,7 +187,7 @@ def test_mla_paged_follows_growing_scores(s_q, lens):
     """Rope columns four times larger each tile: a row's max grows past the stale-max
     allowance on tiles of both parities, and holding the old max would overflow the
     probabilities. The values keep their scale."""
-    workload = _workload(64, s_q, lens, 64, BF16)
+    workload = mla_paged_workload(64, s_q, lens, 64, BF16)
     q, kv_cache, table, lens_t, kv_scale = workload.gen_inputs()
     for b in range(len(lens)):
         for w in range(table.shape[1]):
@@ -215,50 +195,10 @@ def test_mla_paged_follows_growing_scores(s_q, lens):
     check(workload, MLAPagedFwdOp(512, is_causal=True), q, kv_cache, table, lens_t, kv_scale)
 
 
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
-@pytest.mark.parametrize(
-    "lens,page_size,schedule,split",
-    [
-        # 34 requests of two 64-row blocks fill the SMs: one run a request.
-        pytest.param(
-            [130] * 34,
-            64,
-            "MLAPagedSeesawKernel",
-            False,
-            marks=pytest.mark.smoke,
-            id="seesaw-whole",
-        ),
-        pytest.param([50, 13], 7, "MLAPagedFwdKernel", False, marks=pytest.mark.smoke, id="gather"),
-        # Three requests leave the SMs mostly idle: their tiles are cut into runs. The same
-        # workload runs as test_mla_paged_attends_each_request[bf16-ragged].
-        pytest.param(
-            [300, 64, 1],
-            64,
-            "MLAPagedSeesawKernel",
-            True,
-            marks=pytest.mark.full,
-            id="seesaw-split",
-        ),
-    ],
-)
-def test_mla_paged_takes_its_schedule_on_sm90(lens, page_size, schedule, split):
-    """A 512 + 64 latent on pages of 64 rows takes the seesaw, other pages the gathering
-    kernel; the seesaw cuts runs only while blocks are short of the SMs."""
-    workload = _workload(128, 1, lens, page_size, BF16)
-    inputs = workload.gen_inputs()
-    op = MLAPagedFwdOp(512, is_causal=True, target=BUILTIN)
-    check(workload, op, *inputs)
-    (kernel,) = op._entries_built("mla_paged").values()
-    assert type(kernel).__name__ == schedule
-    if schedule == "MLAPagedSeesawKernel":
-        assert (kernel.num_splits(len(lens), inputs[2].shape[1]) > 1) == split
-
-
 @pytest.mark.smoke
 def test_mla_paged_rejects_dtypes_outside_the_signature():
     """A float32 query and a cache of the other 16-bit dtype fail the public call check."""
-    workload = _workload(16, 1, [10], 16, BF16)
+    workload = mla_paged_workload(16, 1, [10], 16, BF16)
     q, kv_cache, table, lens, kv_scale = workload.gen_inputs()
     with pytest.raises(CheckError, match="dtype"):
         MLAPagedFwdOp(512, is_causal=True)(q.float(), kv_cache, table, lens, kv_scale)
@@ -270,7 +210,7 @@ def test_mla_paged_rejects_dtypes_outside_the_signature():
 @pytest.mark.usefixtures("isolated_dynamo")
 def test_mla_paged_compiles_cold_to_its_operator():
     """A cold fullgraph compile owns the graph and returns what eager does."""
-    workload = _workload(64, 1, [300, 65], 64, BF16)
+    workload = mla_paged_workload(64, 1, [300, 65], 64, BF16)
     inputs = workload.gen_inputs()
     assert_op_owns_graph_nodes(MLAPagedFwdOp(512, is_causal=True), *inputs)
     compiled = torch.compile(MLAPagedFwdOp(512, is_causal=True), fullgraph=True)(*inputs)

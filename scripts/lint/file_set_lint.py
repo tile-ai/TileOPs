@@ -36,7 +36,7 @@ _REJECTED = (
     ),
     (
         "scratch or staged test",
-        re.compile(r"^tests/(?:.*/)?test_[^/]*(?:scratch|staged|phase|tmp)[^/]*$"),
+        re.compile(r"^(?:targets/.*/)?tests/(?:.*/)?test_[^/]*(?:scratch|staged|phase|tmp)[^/]*$"),
     ),
     ("benchmark run output", re.compile(r"^benchmark_runs/")),
     ("agent scratch file", re.compile(r"^codex_file/")),
@@ -52,6 +52,9 @@ ALLOWED = {
     ),
     "tests/ops/test_moe_staged.py": (
         "tests the staged MoE ops in tileops._ops.moe.staged; staged names the op, not a stage"
+    ),
+    "targets/nvidia/h200/tests/test_moe_staged.py": (
+        "tests the H200 kernels of those ops; staged names the op, not a stage"
     ),
 }
 

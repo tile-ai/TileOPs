@@ -5,7 +5,6 @@ import math
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLA_TAG,
     FLAGGEMS_TAG,
@@ -18,7 +17,6 @@ from benchmarks.baselines import (
     fla_op,
     flaggems_op,
     flashinfer_op,
-    private_inputs,
     quack_op,
     vllm_config,
     vllm_op,
@@ -33,6 +31,8 @@ from tileops.norm import (
     RMSNormFwdOp,
     RMSNormGatedFwdOp,
 )
+from tileops.validation import api as bench
+from tileops.validation.api import private_inputs
 
 
 def _vllm_rms_norm(x: torch.Tensor, eps: float):

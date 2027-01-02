@@ -8,10 +8,10 @@ import math
 
 import pytest
 
-from benchmarks import api as bench
-from benchmarks.api import Implementation
 from benchmarks.baselines import baseline_module
 from tileops.transform import HadamardTransformFwdOp
+from tileops.validation import api as bench
+from tileops.validation.api import Implementation
 
 FAST_HADAMARD_TAG = "fast-hadamard-transform"
 HADACORE_TAG = "hadacore"

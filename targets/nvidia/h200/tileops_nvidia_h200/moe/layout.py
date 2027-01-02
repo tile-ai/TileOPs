@@ -6,8 +6,8 @@ import math
 import tilelang.language as T
 import torch
 
-from tileops._kernels.constants import MAX_BLOCK_THREADS
 from tileops.manifest.primitives import moe_layout_metadata
+from tileops_nvidia_h200.constants import MAX_BLOCK_THREADS
 
 __all__ = [
     "aligned_group",

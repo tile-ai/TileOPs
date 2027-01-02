@@ -8,8 +8,8 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from tileops._kernels.constants import MAX_GRID_YZ_BLOCKS
 from tileops._kernels.kernel_base import Kernel
+from tileops_nvidia_h200.constants import MAX_GRID_YZ_BLOCKS
 
 # The panel every convolution kernel's block swizzle groups blocks into: a power of two so the
 # block remap divides by shift, and the narrowest one because long grids lose as it widens.

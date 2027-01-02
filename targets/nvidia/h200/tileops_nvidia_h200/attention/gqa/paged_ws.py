@@ -8,7 +8,7 @@ import torch
 from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import CUDA_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES, WGMMA_ROWS
+from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops.contracts.attention import AttentionCall, GQAPagedFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
@@ -27,6 +27,7 @@ from tileops_nvidia_h200.attention.online_softmax import (
     make_ws_lazy_max,
 )
 from tileops_nvidia_h200.attention.ws_schedule import claim_work, release_work, stop_consumers
+from tileops_nvidia_h200.constants import WGMMA_ROWS
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
 from tileops_nvidia_h200.stream_counter import stream_counter
 

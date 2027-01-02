@@ -3,7 +3,6 @@
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLASHINFER_TAG,
     TORCH_COMPILE_TAG,
@@ -13,6 +12,7 @@ from benchmarks.baselines import (
     vllm_op,
 )
 from tileops.sampling import SamplingFromProbsFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(SamplingFromProbsFwdOp))

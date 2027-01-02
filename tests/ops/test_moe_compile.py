@@ -25,7 +25,7 @@ from tileops._ops.moe import (
 )
 from tileops._ops.moe.fused_moe_shared_expert import FusedMoESharedExpertFwdOp
 from tileops._ops.moe.routed_expert import FusedMoEExpertsFwdOp, IndexedExpertMLPFwdOp
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 
 def _compile_cold(op, *inputs) -> tuple:

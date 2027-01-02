@@ -245,7 +245,8 @@ class _CompileBoundary:
         """Keep a composite's dispatch checks on the producer of its shared destination.
 
         Both launches consume views of this tensor. A separate check returning nothing
-        could be dropped or moved past a state update by the compiler.
+        could be dropped or moved past a state update by the compiler. ``preflight_output``
+        must not write an input: the operator declares that it mutates none.
         """
 
         @torch.library.custom_op(name, mutates_args=())

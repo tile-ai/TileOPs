@@ -8,7 +8,7 @@ from tests.workload_test_base import check
 from tileops.elementwise import SiLUAndMulFwdOp
 from tileops.moe import MaskedLayoutSpec, MoEGroupedGateUpFP8FwdOp, MoEGroupedGEMMFP8FwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
-from workloads.moe import MoEGroupedGateUpFP8Workload, valid_rows
+from tileops.validation.workloads.moe import MoEGroupedGateUpFP8Workload, valid_rows
 
 _OP = "MoEGroupedGateUpFP8FwdOp"
 
@@ -59,7 +59,7 @@ _LAYOUT_CASES = [
         contiguous_layout("tight", "per_row"),
         _GLM5_FEW_ROWS,
         {"N": 4096, "K": 4096},
-        marks=pytest.mark.full,
+        marks=[pytest.mark.full, pytest.mark.large_memory],
         id="glm5-few-rows-tight-per-row",
     ),
 ]
@@ -112,20 +112,6 @@ def test_the_tuned_op_matches_the_reference() -> None:
     op = MoEGroupedGateUpFP8FwdOp(**workload.call.arguments())
     op.request_tune()
     check(workload, op, *workload.gen_inputs())
-
-
-@pytest.mark.sm90
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-def test_the_op_refuses_an_alignment_its_tiles_do_not_divide() -> None:
-    """Runs aligned to 32 rows pass the signature, but the kernel's shortest tile is 64 rows,
-    which must divide the alignment, so the op refuses before building anything."""
-    workload = _workload(contiguous_layout("aligned", "per_row", 32), SIZES)
-    op = MoEGroupedGateUpFP8FwdOp(**workload.call.arguments())
-    with pytest.raises(ValueError, match="got alignment 32"):
-        op(*workload.gen_inputs())
-    for interface in MoEGroupedGateUpFP8FwdOp.interfaces:
-        assert not op._entries_built(interface)
 
 
 @pytest.mark.smoke

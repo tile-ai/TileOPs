@@ -70,7 +70,7 @@ def test_benchmarks_do_not_import_tests_package() -> None:
 
 @pytest.mark.smoke
 def test_benchmarks_do_not_author_gen_inputs() -> None:
-    """Import the op's workload from workloads/; if it has none, add it there."""
+    """Import the op's workload from src/tileops/validation/workloads/; if it has none, add it there."""
     assert _scan(_defines("gen_inputs")) == {}
 
 

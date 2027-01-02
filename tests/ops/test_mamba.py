@@ -4,14 +4,14 @@ import torch
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.mamba.mamba2_fwd import Mamba2FwdOp
 from tileops._ops.mamba.ssd_recurrent import SSDRecurrentFwdOp
-from workloads.device import run_device
-from workloads.mamba import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.mamba import (
     SSDDecodeWorkload,
     mamba2_fwd_ref,
     mamba2_verification,
 )
-from workloads.numerics import compare_outputs
-from workloads.workload_base import with_written_inputs
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import with_written_inputs
 
 
 class SSDDecodeFixture(FixtureBase):
@@ -201,6 +201,16 @@ def test_mamba2_fwd_dt_transform(
     )
     limit = {} if dt_limit is None else {"dt_limit": dt_limit}
     _check_mamba2(Mamba2FwdOp(chunk_size=chunk_len, dt_softplus=dt_softplus, **limit), inputs)
+
+
+@pytest.mark.smoke
+def test_mamba2_fwd_decays_by_a_step_far_below_one() -> None:
+    """softplus(-20) is exp(-20), which a float32 1 + exp(-20) rounds away."""
+    x, dt, A, *rest = _mamba2_inputs(
+        1, 128, 4, 64, 32, 1, torch.bfloat16, has_dt_bias=False, has_initial_states=True
+    )
+    inputs = (x, torch.full_like(dt, -20.0), torch.full_like(A, -1e7), *rest)
+    _check_mamba2(Mamba2FwdOp(chunk_size=64, dt_softplus=True), inputs)
 
 
 @pytest.mark.parametrize(

@@ -4,7 +4,6 @@ call, against cuBLAS, FlagGems and FlashInfer."""
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLAGGEMS_TAG,
     QUACK_TAG,
@@ -13,7 +12,8 @@ from benchmarks.baselines import (
     quack_op,
 )
 from tileops.gemm import BMMFP8FwdOp, BMMFwdOp, BMMW8A16FwdOp
-from workloads.gemm import BMMFP8Workload, dequantize_block_scaled
+from tileops.validation import api as bench
+from tileops.validation.workloads.gemm import BMMFP8Workload, dequantize_block_scaled
 
 
 def _flashinfer_bmm_fp8_row(

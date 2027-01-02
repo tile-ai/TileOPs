@@ -18,16 +18,16 @@ from tests.models.hybrid_decoder_checks import (
     check_decode_replays_the_eager_step_bitwise,
     check_layers_logits_and_state_match_hf,
 )
-from tileops.models.qwen3_5_moe import Qwen3_5MoEConfig, Qwen3_5MoEForCausalLM
-from workloads.device import run_device
-from workloads.models.checkpoint import write_checkpoint
-from workloads.models.qwen3_5_moe import (
+from tests.models.references.checkpoint import write_checkpoint
+from tests.models.references.qwen3_5_moe import (
     QWEN3_6_35B_A3B_CONFIG,
     ReferenceRequest,
     random_checkpoint,
     reference_model,
     torch_paths,
 )
+from tileops.models.qwen3_5_moe import Qwen3_5MoEConfig, Qwen3_5MoEForCausalLM
+from tileops.validation.workloads.device import run_device
 
 pytestmark = pytest.mark.nightly
 

@@ -48,9 +48,11 @@ __all__ = [
     "bind",
     "call_errors",
     "callee",
+    "closed_value",
     "discriminant_names",
     "evaluate",
     "fold",
+    "fold_text",
     "infer_kinds",
     "language_errors",
     "member_kind",
@@ -58,6 +60,7 @@ __all__ = [
     "parse",
     "value_at",
     "value_names",
+    "value_of",
 ]
 
 
@@ -741,6 +744,57 @@ def value_at(node: ast.expr, point: dict, where: str = ""):
     """The value of `node` at `point`, or `OPEN` when it reads more than `point` fixes."""
     folded = fold(node, point, where)
     return folded.value if isinstance(folded, ast.Constant) else OPEN
+
+
+@functools.lru_cache(maxsize=4096)
+def point_keys(text: str) -> tuple[str, ...]:
+    """Every key of a point that `bind` can replace in the expression `text`."""
+    nodes = ast.walk(parse(text))
+    return tuple(
+        {ast.unparse(n) for n in nodes if isinstance(n, (ast.Name, ast.Attribute, ast.Call))}
+    )
+
+
+_SCALARS = (str, int, float, bool, type(None))
+
+
+@functools.lru_cache(maxsize=16384)
+def _folded_at(text: str, fixed: tuple[tuple[str, object, str], ...], where: str) -> ast.expr:
+    return fold(parse(text), {k: v for k, v, _ in fixed}, where)
+
+
+def _folded(text: str, point: dict, where: str) -> ast.expr:
+    """`fold` of the expression `text`, kept per value of the keys it reads; callers copy it.
+
+    The points of a signature number in the thousands and differ in a few keys each.
+    """
+    fixed = [(k, point[k]) for k in point_keys(text) if k in point]
+    if any(type(v) not in _SCALARS for _, v in fixed):
+        return fold(parse(text), point, where)
+    # The repr tells apart what compares equal: 1, True and 1.0.
+    return _folded_at(text, tuple((k, v, repr(v)) for k, v in fixed), where)
+
+
+def fold_text(text: str, point: dict, where: str = "") -> ast.expr:
+    """`fold` of the expression `text`."""
+    return copy.deepcopy(_folded(text, point, where))
+
+
+def value_of(text: str, point: dict, where: str = ""):
+    """`value_at` of the expression `text`."""
+    folded = _folded(text, point, where)
+    return copy.deepcopy(folded.value) if isinstance(folded, ast.Constant) else OPEN
+
+
+@functools.lru_cache(maxsize=4096)
+def _closed(text: str, fixed: tuple[str, ...]) -> bool:
+    return not names(bind(parse(text), dict.fromkeys(fixed)))
+
+
+def closed_value(text: str, point: dict, where: str = ""):
+    """`value_of`, or `OPEN` when `text` reads a name `point` does not fix on any branch."""
+    fixed = tuple(k for k in point_keys(text) if k in point)
+    return value_of(text, point, where) if _closed(text, fixed) else OPEN
 
 
 def evaluate(node: ast.expr, scope: dict, where: str, extra: dict | None = None):

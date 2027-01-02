@@ -7,9 +7,9 @@ from typing import Any
 
 import torch
 
-from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN, MAX_BLOCK_THREADS
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops.contracts.fft import FFTC2CCall, FFTC2CFwdInterface
+from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN, MAX_BLOCK_THREADS
 from tileops_nvidia_h200.fft.plans import _fft_builders, _pass_tables, _plan_for
 
 __all__ = ["FFTC2CFourStepKernel", "FFTC2COneCTAKernel"]

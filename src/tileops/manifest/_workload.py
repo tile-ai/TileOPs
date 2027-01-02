@@ -25,7 +25,6 @@ from tileops.manifest._expr import (
     callee,
     discriminant_names,
     evaluate,
-    fold,
     infer_kinds,
     language_errors,
     names,
@@ -43,7 +42,7 @@ from tileops.manifest._signature import (
     call_scalar_lets,
     complete_point,
     discriminant_axes,
-    expand,
+    fold_shape,
     items,
     kind_env,
     localized,
@@ -373,6 +372,9 @@ def _dtype_value(node: ast.expr, scope: dict):
 
 def _within(values, lower: int, upper: int) -> bool:
     if isinstance(values, list):
+        # A generated table holds millions of ints, so a list of nothing else is judged whole.
+        if set(map(type, values)) == {int}:
+            return lower <= min(values) and max(values) < upper
         return all(_within(v, lower, upper) for v in values)
     return is_integer(values) and lower <= values < upper
 
@@ -962,7 +964,7 @@ def _requires_errors(sig: Signature, valid: dict, env) -> list[str]:
             if point.get(f"member({name})", "Tensor") not in TENSOR_MEMBERS:
                 continue
             try:
-                node = fold(expand(sig, sig.inputs[name].shape, point), point)
+                node = fold_shape(sig, sig.inputs[name].shape, point)
             except SignatureError:
                 node = None
             for field, predicate, call in calls:

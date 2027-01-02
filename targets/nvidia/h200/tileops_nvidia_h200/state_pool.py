@@ -1,8 +1,9 @@
 """Where a kernel finds a sequence's state: in batch order, or in its slot of a state pool."""
 
 import tilelang.language as T
+import torch
 
-__all__ = ["state_pool_type", "state_row"]
+__all__ = ["history_argument", "state_pool_type", "state_row"]
 
 
 def state_row(slots, row, history=None):
@@ -21,6 +22,12 @@ def state_row(slots, row, history=None):
         return row
     slot = T.cast(slots[row], "int64")
     return slot if history is None else T.if_then_else(history[row] != 0, slot, T.int64(-1))
+
+
+def history_argument(slots, history):
+    """The launch argument a program declares for *history*. A program built without one never
+    reads it, so *slots* stands in for an absent mask."""
+    return slots if history is None else history.view(torch.uint8)
 
 
 def state_pool_type(shape, dtype, slot_stride):

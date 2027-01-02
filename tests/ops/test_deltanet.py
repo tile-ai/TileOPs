@@ -3,36 +3,24 @@
 import pytest
 import torch
 
-from tests.tuning_stubs import sweep_tests
+from tests.ops.linear_attention_helpers import check_deltanet_decode_steps
 from tests.workload_test_base import FixtureBase, check
-from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
-from tileops._kernels.kernel_base import Kernel
-from tileops.backend import BUILTIN, OpNotAvailableError, TensorSpec
+from tileops.backend import TensorSpec
 from tileops.backend import _registry as registry
-from tileops.contracts.linear_attention import DeltaNetChunkCall
 from tileops.linear_attention import (
     DeltaNetChunkBwdOp,
     DeltaNetChunkFwdOp,
     DeltaNetFwdOp,
     DeltaNetRecurrentFwdOp,
 )
-from tileops_nvidia_h200.linear_attention.deltanet import chunk_fwd as deltanet_chunk_fwd
-from tileops_nvidia_h200.linear_attention.deltanet.recurrent import (
-    DeltaNetDecodeFP32Kernel,
-    DeltaNetDecodeKernel,
-    DeltaNetDecodeWarpKernel,
-)
-from workloads.device import run_device
-from workloads.linear_attention.deltanet import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.linear_attention.deltanet import (
     DeltaNetChunkwiseCall,
     DeltaNetChunkwiseWorkload,
     DeltaNetDecodeWorkload,
     DeltaNetFwdWorkload,
-    decode_verification,
-    deltanet_decode_torch,
 )
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.workload_base import manifest_call
 
 # SM89 and SM90 prefill run different implementations. Each architecture's copy
 # carries its marker, so ``-m sm89`` selects the SM89 copies.
@@ -183,54 +171,6 @@ def test_deltanet_fwd(
     if tune:
         op.request_tune()
     check(workload, op, *workload.gen_inputs())
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_deltanet_chunk_accepts_strided_inputs() -> None:
-    """Chunk kernels accept transpose-backed inputs and saved forward tensors."""
-    torch.manual_seed(42)
-    workload = DeltaNetChunkwiseWorkload(2, 2, 64, 64, 64, 32, torch.float16)
-    inputs = workload.gen_inputs()
-    fwd = DeltaNetChunkFwdOp(chunk_size=32, target=BUILTIN)
-    bwd = DeltaNetChunkBwdOp(chunk_size=32, target=BUILTIN)
-
-    def as_view(tensor: torch.Tensor) -> torch.Tensor:
-        view = tensor.transpose(1, 2).contiguous().transpose(1, 2)
-        assert not view.is_contiguous()
-        return view
-
-    outputs = fwd(*inputs)
-    torch.testing.assert_close(
-        fwd(*(as_view(tensor) for tensor in inputs)), outputs, atol=0, rtol=0
-    )
-
-    grad_inputs = (outputs[0], *inputs, *outputs[1:])
-    gradients = bwd(*grad_inputs)
-    torch.testing.assert_close(
-        bwd(*(as_view(tensor) for tensor in grad_inputs)), gradients, atol=0, rtol=0
-    )
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_tune_true_reaches_the_sweep(monkeypatch) -> None:
-    """A tune request on the op runs the shared delta-rule sweep for the recurrence it serves."""
-    swept = []
-
-    def sweep(kernel, **builders):
-        swept.append(kernel)
-        return dict(kernel.default_config)
-
-    monkeypatch.setattr(deltanet_chunk_fwd, "tune_delta_rule_fwd", sweep)
-    torch.manual_seed(42)
-    # dim_k = 2 x chunk: the recurrence, not the state walk.
-    workload = DeltaNetChunkwiseWorkload(1, 1, 128, 64, 64, 32, torch.bfloat16)
-    op = DeltaNetChunkFwdOp(chunk_size=32)
-    op.request_tune()
-    check(workload, op, *workload.gen_inputs())
-
-    assert swept == list(op.iter_kernels())
 
 
 class DeltaNetChunkBwdFixture(FixtureBase):
@@ -389,65 +329,6 @@ def test_deltanet_bwd(
     check(DeltaNetChunkwiseCall(call), op, do, q, k, v, beta, S_fwd, Aw, Au, w_fwd, u_fwd)
 
 
-def _sm90_chunk_call(chunk_size: int, dim_k: int, dim_v: int, dtype: torch.dtype):
-    """A chunk call on an SM90 device's facts."""
-    (in_tree,) = Kernel.devices
-    return DeltaNetChunkCall(
-        arch=90,
-        sm_count=132,
-        smem_budget=BLOCK_SHARED_BYTES_OPT_IN[90],
-        batch=1,
-        heads=4,
-        seq_len=256,
-        chunk_size=chunk_size,
-        dim_k=dim_k,
-        dim_v=dim_v,
-        dtype=dtype,
-        device=torch.device(in_tree),
-    )
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "chunk_size, dim_k, dim_v, dtype",
-    [
-        (64, 256, 256, torch.bfloat16),
-        (128, 32, 256, torch.bfloat16),
-        (64, 32, 256, torch.float32),
-    ],
-)
-def test_deltanet_bwd_refused_beyond_sm90_shared_memory(
-    chunk_size: int, dim_k: int, dim_v: int, dtype: torch.dtype
-) -> None:
-    """Dispatch on SM90's device facts refuses these calls: where the gradient program of each
-    chunk forms the partial du it still holds the chunk's attention tile, and what it holds
-    there exceeds a block's shared memory."""
-    call = _sm90_chunk_call(chunk_size, dim_k, dim_v, dtype)
-    with pytest.raises(OpNotAvailableError, match="needs at least"):
-        DeltaNetChunkBwdOp().key_for("deltanet_chunk_bwd", call)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "op_cls, name, chunk_size, dim_k, dim_v",
-    [
-        (DeltaNetChunkFwdOp, "deltanet_chunk_fwd", 40, 64, 64),
-        (DeltaNetChunkFwdOp, "deltanet_chunk_fwd", 64, 24, 64),
-        (DeltaNetChunkBwdOp, "deltanet_chunk_bwd", 64, 64, 24),
-    ],
-)
-def test_deltanet_chunk_refuses_extents_no_matmul_tiles(
-    op_cls, name, chunk_size, dim_k, dim_v
-) -> None:
-    """No launch builds a chunk_size or dim_k off the 16-row matmul tile, nor a backward that
-    reduces a 16-bit dim_v off the 16-wide matmul step, so dispatch refuses them."""
-    call = _sm90_chunk_call(chunk_size, dim_k, dim_v, torch.bfloat16)
-    with pytest.raises(OpNotAvailableError, match="multiple of 16"):
-        op_cls().key_for(name, call)
-
-
 @pytest.mark.smoke
 @pytest.mark.usefixtures("isolated_registry")
 def test_deltanet_fwd_reaches_target_with_optional_inputs() -> None:
@@ -549,7 +430,6 @@ def test_deltanet_prefill_runs_a_row_that_is_not_a_whole_chunk(_architecture: in
     check(workload, DeltaNetFwdOp(), *workload.gen_inputs())
 
 
-@pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 @pytest.mark.sm90
 def test_deltanet_partitioned_prefill_matches_fla() -> None:
@@ -557,7 +437,7 @@ def test_deltanet_partitioned_prefill_matches_fla() -> None:
     workload = DeltaNetFwdWorkload(2, 512, 4, 64, torch.bfloat16)
     inputs = list(workload.gen_inputs())
     # 16 chunks fall to the four-chunk partition floor, so sequences cross partitions.
-    check(workload, DeltaNetFwdOp(target=BUILTIN), *inputs)
+    check(workload, DeltaNetFwdOp(), *inputs)
 
 
 @pytest.mark.smoke
@@ -619,45 +499,6 @@ def test_deltanet_decode(
     check(workload, DeltaNetRecurrentFwdOp(), *workload.gen_inputs())
 
 
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    ("width", "dtype"),
-    [(64, torch.float16), (64, torch.float32), (128, torch.bfloat16)],
-)
-def test_deltanet_decode_accepts_strided_inputs(width: int, dtype: torch.dtype) -> None:
-    torch.manual_seed(42)
-    inputs = DeltaNetDecodeWorkload(2, 2, width, width, dtype).gen_inputs()
-    views = tuple(t.transpose(0, 1).contiguous().transpose(0, 1) for t in inputs)
-    assert all(not view.is_contiguous() for view in views)
-    op = DeltaNetRecurrentFwdOp(target=BUILTIN)
-    torch.testing.assert_close(op(*views), op(*inputs), atol=0, rtol=0)
-
-
-def _check_decode_steps(op, batch: int, heads: int, dim_k: int, dim_v: int, dtype) -> None:
-    """Eight decode steps from a zero state, each output and state checked against the
-    reference."""
-    torch.manual_seed(42)
-    device = run_device()
-    state_op = torch.zeros(batch, heads, dim_k, dim_v, device=device, dtype=dtype)
-    state_ref = torch.zeros(batch, heads, dim_k, dim_v, device=device, dtype=dtype)
-    for _ in range(8):
-        q = torch.randn(batch, heads, dim_k, device=device, dtype=dtype) * 0.1
-        k = torch.randn(batch, heads, dim_k, device=device, dtype=dtype) * 0.1
-        v = torch.randn(batch, heads, dim_v, device=device, dtype=dtype) * 0.1
-        beta = torch.rand(batch, heads, device=device, dtype=dtype) * 0.5
-
-        o_ref, state_ref = deltanet_decode_torch(q, k, v, beta, state_ref)
-        o_ref = o_ref.to(dtype)
-        state_ref = state_ref.to(dtype)
-
-        with torch.no_grad():
-            o_op, state_op = op(q, k, v, beta, state_op)
-
-        compare_outputs(o_op, o_ref, decode_verification(dtype))
-        compare_outputs(state_op, state_ref, decode_verification(dtype))
-
-
 # The carried state, once per decode kernel; each dtype's single step is test_deltanet_decode.
 @pytest.mark.smoke
 @pytest.mark.parametrize(
@@ -670,10 +511,9 @@ def _check_decode_steps(op, batch: int, heads: int, dim_k: int, dim_v: int, dtyp
 def test_deltanet_decode_multi_step(
     batch: int, heads: int, dim_k: int, dim_v: int, dtype: torch.dtype
 ) -> None:
-    _check_decode_steps(DeltaNetRecurrentFwdOp(), batch, heads, dim_k, dim_v, dtype)
+    check_deltanet_decode_steps(DeltaNetRecurrentFwdOp(), batch, heads, dim_k, dim_v, dtype)
 
 
-@pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.smoke
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -681,49 +521,52 @@ def test_deltanet_decode_warp_real_128x128_smoke(dtype: torch.dtype) -> None:
     """The SM90 warp decode of a 128 x 128 low-precision state."""
     torch.manual_seed(42)
     workload = DeltaNetDecodeWorkload(2, 4, 128, 128, dtype)
-    check(workload, DeltaNetRecurrentFwdOp(target=BUILTIN), *workload.gen_inputs())
+    check(workload, DeltaNetRecurrentFwdOp(), *workload.gen_inputs())
 
 
-@pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.smoke
 @pytest.mark.parametrize("dtype", [pytest.param(torch.bfloat16, id="dtype1")])
 def test_deltanet_decode_warp_real_128x128_multi_step_smoke(dtype: torch.dtype) -> None:
     """The SM90 warp decode carries its state across decode steps."""
-    _check_decode_steps(DeltaNetRecurrentFwdOp(target=BUILTIN), 2, 4, 128, 128, dtype)
+    check_deltanet_decode_steps(DeltaNetRecurrentFwdOp(), 2, 4, 128, 128, dtype)
 
 
-def _served_decode(workload: DeltaNetDecodeWorkload) -> DeltaNetRecurrentFwdOp:
-    """The decode op after one call on *workload*'s inputs."""
+@pytest.mark.smoke
+def test_deltanet_chunk_accepts_strided_inputs() -> None:
+    """Chunk kernels accept transpose-backed inputs and saved forward tensors."""
+    torch.manual_seed(42)
+    workload = DeltaNetChunkwiseWorkload(2, 2, 64, 64, 64, 32, torch.float16)
+    inputs = workload.gen_inputs()
+    fwd = DeltaNetChunkFwdOp(chunk_size=32)
+    bwd = DeltaNetChunkBwdOp(chunk_size=32)
+
+    def as_view(tensor: torch.Tensor) -> torch.Tensor:
+        view = tensor.transpose(1, 2).contiguous().transpose(1, 2)
+        assert not view.is_contiguous()
+        return view
+
+    outputs = fwd(*inputs)
+    torch.testing.assert_close(
+        fwd(*(as_view(tensor) for tensor in inputs)), outputs, atol=0, rtol=0
+    )
+
+    grad_inputs = (outputs[0], *inputs, *outputs[1:])
+    gradients = bwd(*grad_inputs)
+    torch.testing.assert_close(
+        bwd(*(as_view(tensor) for tensor in grad_inputs)), gradients, atol=0, rtol=0
+    )
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    ("width", "dtype"),
+    [(64, torch.float16), (64, torch.float32), (128, torch.bfloat16)],
+)
+def test_deltanet_decode_accepts_strided_inputs(width: int, dtype: torch.dtype) -> None:
+    torch.manual_seed(42)
+    inputs = DeltaNetDecodeWorkload(2, 2, width, width, dtype).gen_inputs()
+    views = tuple(t.transpose(0, 1).contiguous().transpose(0, 1) for t in inputs)
+    assert all(not view.is_contiguous() for view in views)
     op = DeltaNetRecurrentFwdOp()
-    op(*workload.gen_inputs())
-    return op
-
-
-# Decode calls whose kernel runs its own tuning loop: the kernel the op serves the call with,
-# and the op after serving it once.
-_DECODE_SWEEPS = [
-    pytest.param(
-        DeltaNetDecodeKernel,
-        lambda: _served_decode(DeltaNetDecodeWorkload(1, 2, 64, 64, torch.bfloat16)),
-        id="deltanet-decode",
-    ),
-    # The low-precision warp decode serves SM90; a second batch row keeps the column decode out.
-    pytest.param(
-        DeltaNetDecodeWarpKernel,
-        lambda: _served_decode(DeltaNetDecodeWorkload(2, 2, 128, 128, torch.bfloat16)),
-        marks=pytest.mark.sm90,
-        id="deltanet-decode-warp",
-    ),
-    pytest.param(
-        DeltaNetDecodeFP32Kernel,
-        lambda: _served_decode(DeltaNetDecodeWorkload(1, 2, 64, 64, torch.float32)),
-        id="deltanet-decode-fp32",
-    ),
-]
-
-
-(
-    test_a_linear_attention_sweep_keeps_the_lowest_busy_reading,
-    test_a_linear_attention_sweep_fails_when_no_reading_can_be_taken,
-) = sweep_tests(_DECODE_SWEEPS)
+    torch.testing.assert_close(op(*views), op(*inputs), atol=0, rtol=0)

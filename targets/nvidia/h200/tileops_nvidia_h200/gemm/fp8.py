@@ -8,9 +8,10 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import QUANT_SCALE_BLOCK, WARPGROUP_THREADS, WGMMA_ROWS
+from tileops._kernels.constants import QUANT_SCALE_BLOCK
 from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
 from tileops.contracts.gemm import GEMMFP8Call, GEMMFP8FwdInterface
+from tileops_nvidia_h200.constants import WARPGROUP_THREADS, WGMMA_ROWS
 from tileops_nvidia_h200.gemm.common import (
     CONSUMER_BAR_WG0,
     CONSUMER_BAR_WG1,

@@ -286,6 +286,8 @@ def test_roofline_expressions_read_only_ix():
     assert roofline_plan(sig, {"flops": "M * N", "bytes": "bytes(x) + bytes(output)"})[0] == []
     errors = roofline_plan(sig, {"flops": "NOPE", "extra": 1})[0]
     assert any("unknown key 'extra'" in e for e in errors)
+    # YAML keys of different types do not order.
+    assert len(roofline_plan(sig, {"flops": "M * N", "extra": 1, 1: 2})[0]) == 2
     assert any("'NOPE' is not in indices" in e for e in errors)
     assert roofline_plan(None, {"flops": "isinstance(M)", "extra": 1})[0] == [
         "roofline: unknown key 'extra'",
@@ -363,6 +365,13 @@ def test_every_manifest_construction_point_emits():
         for key in list(plan._pending):
             plan._emit(key)
         assert not plan._pending, name
+
+
+def test_a_shape_that_does_not_parse_leaves_the_class_without_methods():
+    signature = {**_VEC, "outputs": {"y": {"dtype": "T", "shape": "[M"}}}
+    cls = type("ProbeMalformedFwdOp", (), {})
+    assert not install(cls, {"signature": signature}, {})
+    assert not hasattr(cls, "_signature")
 
 
 def test_axes_nothing_reads_emit_no_checks():

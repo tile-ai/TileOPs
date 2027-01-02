@@ -5,69 +5,23 @@ import torch
 
 from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_contract
 from tests.cuda_graph_contract import check_replay
+from tests.ops.gated_decode_helpers import FUSIONS, case
 from tests.workload_test_base import check
 from tileops import sequence_modeling
-from tileops.backend import OpNotAvailableError
-from tileops.contracts.sequence_modeling import IndexedAttentionDecodeCall
-from tileops.manifest import load_manifest
 from tileops.moe import SharedExpertMLPFwdOp
 from tileops.reduction import MeanFwdOp
-from workloads.calls import call_workload
-from workloads.workload_base import manifest_call, with_written_inputs
+from tileops.validation.workloads.workload_base import with_written_inputs
 
 pytestmark = pytest.mark.sm90
 
-# The gated decoder fusions among the sequence_modeling ops.
-_FUSIONS = (
-    "IndexedAttentionDecodeFwdOp",
-    "IndexedMoEResidualFwdOp",
-    "FusedGatedDeltaNetDecodeFwdOp",
-    "GatedResidualMixFwdOp",
-    "GatedResidualProjectionFwdOp",
-    "MoEResidualMergeFwdOp",
-)
-
-for name in _FUSIONS:
+for name in FUSIONS:
     register_compile_contract(getattr(sequence_modeling, name))
-
-
-def _case(name, row_index=0, **dimensions):
-    row = dict(load_manifest()[name]["workloads"][row_index])
-    row.pop("label")
-    row.update(dimensions)
-    workload = call_workload(name)(manifest_call(name, **row))
-    return workload, getattr(sequence_modeling, name)(**workload.arguments())
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_indexed_attention_decode_dynamic_capacity():
-    """Changing only the cache capacity must reuse the compiled entry."""
-    name = "IndexedAttentionDecodeFwdOp"
-    op = sequence_modeling.IndexedAttentionDecodeFwdOp()
-    for capacity in (513, 4097):
-        workload, _ = _case(name, row_index=1, C=capacity)
-        check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
-    assert len(op._entries_built("indexed")) == 1
-    assert op.roof_key() == "tensor_core.bf16"
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_indexed_attention_decode_cache_offset_limit():
-    """Exercise dispatch without allocating the two 4 GiB caches."""
-    op = sequence_modeling.IndexedAttentionDecodeFwdOp()
-    call = IndexedAttentionDecodeCall(
-        batch=1, heads=24, kv_heads=2, dim=256, slots=513, capacity=2**22
-    )
-    with pytest.raises(OpNotAvailableError, match="32-bit KV element offsets"):
-        op.key_for("indexed", call)
 
 
 @pytest.mark.smoke
 def test_indexed_attention_decode_padding_and_gate():
     """A masked slot cannot read an unwritten row or hide a subnormal gate."""
-    workload, op = _case("IndexedAttentionDecodeFwdOp", row_index=2)
+    workload, op = case("IndexedAttentionDecodeFwdOp", row_index=2)
     q, k, v, gate, blocks, position, keys, values = workload.gen_inputs()
     q.zero_()
     k.zero_()
@@ -95,7 +49,7 @@ def test_indexed_attention_decode_padding_and_gate():
 @pytest.mark.in_tree_kernels
 def test_gated_residual_mix_stream_rounding():
     """Match the unfused four-stream mean at a BF16 rounding midpoint."""
-    workload, op = _case("GatedResidualMixFwdOp")
+    workload, op = case("GatedResidualMixFwdOp")
     residual, norm_weight, joint, up = workload.gen_inputs()
     for tensor in (norm_weight, joint, up):
         tensor.zero_()
@@ -109,7 +63,7 @@ def test_gated_residual_mix_stream_rounding():
 
 @pytest.mark.smoke
 def test_indexed_moe_references_route_each_token():
-    workload, _ = _case("IndexedMoEResidualFwdOp", row_index=2, B=2)
+    workload, _ = case("IndexedMoEResidualFwdOp", row_index=2, B=2)
     x, gate_up, down, weights, ids, shared, logits, residual = workload.gen_inputs()
     # Give each token a different input and expert, with no shared or residual contribution.
     for tensor in (x, gate_up, down, shared, logits, residual):
@@ -130,7 +84,7 @@ def test_indexed_moe_references_route_each_token():
 @pytest.mark.smoke
 def test_indexed_moe_shared_rounding():
     """Exercise a shared SwiGLU product on a BF16 rounding boundary."""
-    workload, op = _case("IndexedMoEResidualFwdOp", row_index=2)
+    workload, op = case("IndexedMoEResidualFwdOp", row_index=2)
     x, gate_up, down, weights, ids, shared, logits, residual = workload.gen_inputs()
     for tensor in (x, gate_up, down, shared, logits, residual):
         tensor.zero_()
@@ -146,7 +100,7 @@ def test_indexed_moe_shared_rounding():
 
 
 @pytest.mark.parametrize("row_index", range(3))
-@pytest.mark.parametrize("name", sorted(_FUSIONS))
+@pytest.mark.parametrize("name", sorted(FUSIONS))
 @pytest.mark.parametrize(
     "scale",
     [
@@ -155,7 +109,7 @@ def test_indexed_moe_shared_rounding():
     ],
 )
 def test_gated_decode_reference(name, scale, row_index):
-    workload, op = _case(name, row_index)
+    workload, op = case(name, row_index)
     if scale == 1.0:
         op.request_tune()
     inputs = list(workload.gen_inputs())
@@ -187,14 +141,14 @@ def test_gated_decode_reference(name, scale, row_index):
     ],
 )
 def test_gated_decode_shape_boundaries(name, dimensions):
-    workload, op = _case(name, **dimensions)
+    workload, op = case(name, **dimensions)
     check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op))
 
 
-@pytest.mark.parametrize("name", sorted(_FUSIONS))
+@pytest.mark.parametrize("name", sorted(FUSIONS))
 @pytest.mark.smoke
 def test_gated_decode_graph(name):
-    workload, op = _case(name)
+    workload, op = case(name)
     fresh = tuple(x * 0.5 if x.is_floating_point() else x.flip(-1) for x in workload.gen_inputs())
     if name == "IndexedAttentionDecodeFwdOp":
         # Flipping a one-element position leaves it unchanged. Move the cache write
@@ -203,58 +157,21 @@ def test_gated_decode_graph(name):
     check_replay(workload, op, fresh=fresh)
 
 
-@pytest.mark.parametrize("name", sorted(_FUSIONS))
+@pytest.mark.parametrize("name", sorted(FUSIONS))
 @pytest.mark.smoke
 def test_gated_decode_reject_dtype(name):
-    workload, op = _case(name)
+    workload, op = case(name)
     inputs = list(workload.gen_inputs())
     inputs[0] = inputs[0].float()
     with pytest.raises((ValueError, TypeError), match="dtype|bfloat16"):
         op(*inputs)
 
 
-@pytest.mark.parametrize(
-    "name,dimensions,reason",
-    [
-        *[(name, {"B": 2}, "single-token") for name in sorted(_FUSIONS)],
-        ("GatedResidualMixFwdOp", {"S": 2}, "four-stream"),
-        ("GatedResidualMixFwdOp", {"D": 256}, "multiple of 512"),
-        ("GatedResidualMixFwdOp", {"D": 4608}, "up to 4096"),
-        ("GatedResidualMixFwdOp", {"R": 32}, "rank divisible by 64"),
-        ("GatedResidualMixFwdOp", {"R": 576}, "between 64 and 512"),
-        ("FusedGatedDeltaNetDecodeFwdOp", {"D": 260}, "D divisible by eight"),
-        (
-            "FusedGatedDeltaNetDecodeFwdOp",
-            {"H": 3, "C": 640, "P": 1030},
-            "even H",
-        ),
-        (
-            "FusedGatedDeltaNetDecodeFwdOp",
-            {"K": 64, "C": 5120, "P": 8288},
-            "K=128",
-        ),
-        ("GatedResidualProjectionFwdOp", {"D": 2558}, "D divisible by four"),
-        ("IndexedAttentionDecodeFwdOp", {"D": 128}, "head dimension 256"),
-        ("IndexedAttentionDecodeFwdOp", {"K": 16}, "selected block slots"),
-        ("IndexedAttentionDecodeFwdOp", {"K": 514}, "selected block slots"),
-        ("IndexedMoEResidualFwdOp", {"D": 2432}, "D divisible by 256"),
-        ("IndexedMoEResidualFwdOp", {"F": 192}, "F divisible by 128"),
-        ("MoEResidualMergeFwdOp", {"D": 2432}, "D divisible by 256"),
-    ],
-)
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_gated_decode_coverage_gap(name, dimensions, reason):
-    workload, op = _case(name, **dimensions)
-    with pytest.raises(OpNotAvailableError, match=reason):
-        op(*workload.gen_inputs())
-
-
-@pytest.mark.parametrize("name", sorted(_FUSIONS))
+@pytest.mark.parametrize("name", sorted(FUSIONS))
 @pytest.mark.smoke
 @pytest.mark.usefixtures("isolated_dynamo")
 def test_gated_decode_compile(name):
-    workload, op = _case(name)
+    workload, op = case(name)
     compiled = torch.compile(op, fullgraph=True)
     check(workload, op, *workload.gen_inputs(), runs=with_written_inputs(op, compiled))
     assert_op_owns_graph_nodes(op, *workload.gen_inputs())

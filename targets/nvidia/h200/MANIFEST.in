@@ -1,0 +1,2 @@
+# setuptools-scm adds every git-tracked file to the sdist by default.
+prune tests

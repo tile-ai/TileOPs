@@ -8,10 +8,10 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import WARP_LANES
 from tileops._kernels.kernel_base import Kernel
 from tileops.contracts.sampling import ChainSpeculativeSamplingFwdInterface, SamplingCall
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import WARP_LANES
 from tileops_nvidia_h200.philox import draw, uniform_of
 from tileops_nvidia_h200.sampling.row_tiles import (
     descent_plan,

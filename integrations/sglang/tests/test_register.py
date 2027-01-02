@@ -4,13 +4,17 @@ from types import SimpleNamespace
 
 import pytest
 import sglang
+import torch
 from sglang.srt.model_executor.cuda_graph_config import Backend, CudaGraphConfig, PhaseConfig
+from sglang.srt.model_executor.model_runner_components.weight_updater import (
+    _unsupported_derived_weight_cache_error,
+)
 from sglang.srt.models.registry import ModelRegistry
 
 import tileops_sglang
 from tileops_sglang import _refuse_request
-from tileops_sglang.models.deepseek_v4 import DeepseekV4ForCausalLM
-from tileops_sglang.models.qwen3_5 import Qwen3_5ForConditionalGeneration, _check_server_args
+from tileops_sglang.models.deepseek_v4_flash import DeepseekV4ForCausalLM
+from tileops_sglang.models.qwen3_8 import Qwen3_5ForConditionalGeneration, _check_server_args
 
 
 def test_register_puts_the_tileops_models_in_the_registry():
@@ -81,7 +85,11 @@ def _manager(architecture):
 
 @pytest.mark.parametrize(
     "request_, named",
-    [({"input_embeds": [[0.0]]}, "input embeddings"), ({"bidir_prefix_len": 4}, "causal")],
+    [
+        ({"input_embeds": [[0.0]]}, "input embeddings"),
+        ({"positional_embed_overrides": object()}, "input embeddings"),
+        ({"bidir_prefix_len": 4}, "causal"),
+    ],
 )
 def test_a_request_the_model_would_compute_wrongly_is_refused(request_, named):
     plain = {"input_embeds": None, "bidir_prefix_len": None}
@@ -102,3 +110,22 @@ def test_deepseek_refuses_logprobs_from_a_position_on(start):
     _refuse_request(_manager("Qwen3_5ForConditionalGeneration"), request, [1, 2])
     with pytest.raises(ValueError, match="prompt tokens"):
         _refuse_request(served, request, [1, 2])
+
+
+@pytest.mark.parametrize("readout", ["token_indices_to_pool", "multi_item_delimiter_indices"])
+def test_deepseek_refuses_logits_at_prompt_positions(readout):
+    served = _manager("DeepseekV4ForCausalLM")
+    asked = SimpleNamespace(**{readout: [0]})
+    _refuse_request(served, SimpleNamespace(**{readout: None}), [1, 2])
+    _refuse_request(_manager("Qwen3_5ForConditionalGeneration"), asked, [1, 2])
+    with pytest.raises(ValueError, match="positions"):
+        _refuse_request(served, asked, [1, 2])
+
+
+@pytest.mark.parametrize("adapter", [Qwen3_5ForConditionalGeneration, DeepseekV4ForCausalLM])
+def test_sglang_refuses_to_update_the_weights(adapter):
+    """A load binds new tensors, and decode graphs captured before it keep the old ones'
+    addresses."""
+    served = adapter.__new__(adapter)
+    torch.nn.Module.__init__(served)
+    assert "does not update" in _unsupported_derived_weight_cache_error(served)

@@ -5,7 +5,6 @@ from collections.abc import Callable
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLAGGEMS_TAG,
     TORCH_COMPILE_TAG,
@@ -29,7 +28,8 @@ from tileops.pool import (
     MaxPool3dIndicesFwdOp,
     MeanPoolingFwdOp,
 )
-from workloads.pool import MeanPoolingWorkload
+from tileops.validation import api as bench
+from tileops.validation.workloads.pool import MeanPoolingWorkload
 
 # Which library serves an op, and the pooling kind and rank its adapter needs. An op absent
 # here has none: no library covers 1D, adaptive pooling, or 3D max-pool indices. Every row

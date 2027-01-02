@@ -58,7 +58,7 @@ FP8LightningIndexQueryFwdOp:
   # weights times that scale in float32.
   family: attention
   status: implemented
-  ref_api: workloads.attention.fp8_lightning_index_query.index_query
+  ref_api: tileops.validation.workloads.attention.fp8_lightning_index_query.index_query
   signature:
     forall: {S: Dim, H: Dim, D: Dim, P: Dim, Rh: Dim, W: "DType[bfloat16 | float32]"}
     inputs:
@@ -107,7 +107,7 @@ GatedPoolCompressFwdOp:
   # Distinct state_slots are the caller's obligation.
   family: attention
   status: implemented
-  ref_api: workloads.attention.gated_pool_compress.gated_pool_compress
+  ref_api: tileops.validation.workloads.attention.gated_pool_compress.gated_pool_compress
   signature:
     forall: {N: Dim, T_q: Dim, NS: Dim, D: Dim, T: "DType[bfloat16 | float32]", seq_lens: "Seq[Int]", positions: "Seq[Int]"}
     params:

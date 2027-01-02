@@ -12,11 +12,11 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import WARP_LANES
 from tileops._kernels.kernel_base import Entry
 from tileops.contracts.norm import (
     BatchNormCall,
 )
+from tileops_nvidia_h200.constants import WARP_LANES
 from tileops_nvidia_h200.norm._config import (
     fold_chains,
     make_raw_sums_hold,

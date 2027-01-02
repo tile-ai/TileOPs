@@ -9,8 +9,8 @@ from tests.workload_test_base import add_kernel, check
 from tileops._ops.elementwise._base import ELEMENTWISE
 from tileops._utils import forget_device_properties
 from tileops.backend import BUILTIN
-from workloads.device import run_device, run_device_available
-from workloads.elementwise import ElementwiseWorkload
+from tileops.validation.workloads.device import run_device, run_device_available
+from tileops.validation.workloads.elementwise import ElementwiseWorkload
 
 pytestmark = [
     pytest.mark.in_tree_kernels,
@@ -53,12 +53,17 @@ def test_construction_succeeds_where_the_device_cannot_be_queried() -> None:
 @pytest.mark.smoke
 def test_a_bool_call_takes_the_key_preferred_over_the_general_one(monkeypatch):
     """The bool sibling wins the bool call and builds in the storage it names."""
+    from tileops._kernels.kernel_base import Kernel
     from tileops._ops.elementwise import BitwiseAndFwdOp
-    from tileops_nvidia_h200.elementwise.bitwise import BitwiseAndBoolStorageFwdKernel
+    from tileops.contracts.elementwise import BinaryElementwiseFwdInterface
 
-    class NativeBoolAnd(BitwiseAndBoolStorageFwdKernel):
+    class NativeBoolAnd(Kernel, BinaryElementwiseFwdInterface):
         # Preferred over the bool key it stands in for, and so over the general one too.
         preferred_over = frozenset({"bitwise_and_bool"})
+
+        @classmethod
+        def refusal(cls, call):
+            return None if call.dtype == torch.bool else "serves bool"
 
         @classmethod
         def entry_for(cls, call):
@@ -78,16 +83,3 @@ def test_a_bool_call_takes_the_key_preferred_over_the_general_one(monkeypatch):
     ((built,),) = [tuple(op._entries_built(ELEMENTWISE).values())]
     assert isinstance(built, NativeBoolAnd)
     assert built.ctor_dtype == torch.bool, "the op imposed a storage dtype"
-
-
-@pytest.mark.smoke
-def test_an_integral_call_takes_the_key_that_states_it_serves_integers():
-    """The float program and the integral answer are two keys with disjoint regions."""
-    from tileops._ops.elementwise import FloorFwdOp
-
-    op = FloorFwdOp(target=BUILTIN)
-    ints = torch.arange(1, 65, device=run_device(), dtype=torch.int32)
-    floats = torch.randn(64, device=run_device(), dtype=torch.float32)
-
-    check(ElementwiseWorkload("FloorFwdOp", (ints,)), op, ints)
-    check(ElementwiseWorkload("FloorFwdOp", (floats,)), op, floats)

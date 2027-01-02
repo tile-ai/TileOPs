@@ -174,7 +174,10 @@ def detect_regressions(bench_ops: dict, history_runs: list[dict]) -> list[dict]:
     """
     out = []
     for op, cfg, lat, curr_spread, readings in _verdict_inputs(bench_ops, history_runs):
-        base = sorted(readings, key=lambda r: r.ms)[(len(readings) - 1) // 2]
+        ordered = sorted(readings, key=lambda r: r.ms)
+        middle = ordered[(len(ordered) - 1) // 2 : len(ordered) // 2 + 1]
+        spreads = [r.spread for r in middle if r.spread is not None]
+        base = _Reading(sum(r.ms for r in middle) / len(middle), max(spreads, default=None))
         if _reportable(lat - base.ms, base, curr_spread):
             out.append(_record(op, cfg, base.ms, lat))
     return out

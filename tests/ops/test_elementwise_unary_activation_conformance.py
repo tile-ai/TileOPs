@@ -8,9 +8,9 @@ import tileops._ops.elementwise as mod
 from tests.run_device import requires_run_device
 from tests.workload_test_base import op_preferring
 from tileops.backend import BUILTIN
-from workloads.device import run_device
-from workloads.elementwise import ElementwiseWorkload
-from workloads.numerics import compare_outputs
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import ElementwiseWorkload
+from tileops.validation.workloads.numerics import compare_outputs
 
 _INPLACE_PARAM_FREE_OPS = (
     "ReLUFwdOp",

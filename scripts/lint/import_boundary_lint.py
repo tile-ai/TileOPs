@@ -11,9 +11,13 @@
   ``tilelang`` or more of ``tileops._kernels`` than ``call_spec``, ``constants`` and
   ``kernel_base``: an interface is implemented from its contract alone. An import under
   ``if TYPE_CHECKING:`` is exempt.
-- ``benchmarks/``, ``workloads/``, ``src/tileops/models/`` or ``integrations/`` imports
-  ``tileops._kernels``, ``tileops._ops`` or a kernel package; they reach ops through the
-  public op interface.
+- ``benchmarks/``, ``src/tileops/validation/``, ``src/tileops/models/``, ``integrations/`` or
+  ``tests/models/references/`` imports ``tileops._kernels``, ``tileops._ops`` or a kernel
+  package; they reach ops through the public op interface.
+- ``tests/`` imports a kernel package: what a package's kernels do is tested in the package's
+  own ``targets/<vendor>/<device>/tests/``, which the rules for ``targets/`` do not cover.
+- ``src/tileops/`` outside ``validation/`` imports ``tileops.validation``: running an op needs
+  nothing of it.
 - ``src/tileops/`` or ``targets/`` imports an inference engine (``sglang``, ``vllm``) or its
   TileOPs plugin (``tileops_sglang``, ``tileops_vllm``); engine code lives in
   ``integrations/<engine>/``.
@@ -23,7 +27,7 @@
 
 Every import is read, at any nesting depth; ``from tileops import _ops`` counts as an import
 of ``tileops._ops``. Exempt: ``lint: import-boundary allow: <reason>`` on a line of the
-import statement. Default scan: ``src/tileops/``, ``targets/``, ``benchmarks/``, ``workloads/``,
+import statement. Default scan: ``src/tileops/``, ``targets/``, ``benchmarks/``,
 ``scripts/``, ``tests/``, ``integrations/``.
 """
 
@@ -32,9 +36,9 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from common import REPO_ROOT, allow_marker, kernel_packages, lint_files, relative
+from common import KERNEL_TESTS, REPO_ROOT, allow_marker, kernel_packages, lint_files, relative
 
-SCANNED = ("src/tileops", "targets", "benchmarks", "workloads", "scripts", "tests", "integrations")
+SCANNED = ("src/tileops", "targets", "benchmarks", "scripts", "tests", "integrations")
 
 _ALLOW = allow_marker("import-boundary")
 _SRC = "src"
@@ -51,7 +55,13 @@ _LAYER_RULES = (
         "kernels sit below ops — move the shared name down into contracts or the manifest",
     ),
     (
-        ("benchmarks/", "workloads/", "src/tileops/models/", "integrations/"),
+        (
+            "benchmarks/",
+            "src/tileops/validation/",
+            "src/tileops/models/",
+            "integrations/",
+            "tests/models/references/",
+        ),
         ("tileops._kernels", "tileops._ops"),
         "use the public op interface — an internal import ties this to one implementation",
     ),
@@ -61,9 +71,14 @@ _LAYER_RULES = (
         "the core names no kernel package — a package registers its kernels",
     ),
     (
-        ("benchmarks/", "workloads/", "integrations/"),
+        ("benchmarks/", "integrations/", "tests/models/references/"),
         _KERNEL_PACKAGES,
         "use the public op interface — an internal import ties this to one implementation",
+    ),
+    (
+        ("tests/",),
+        _KERNEL_PACKAGES,
+        "test the kernels of a package in the package's own tests/",
     ),
     (
         ("src/tileops/", "targets/"),
@@ -79,6 +94,7 @@ _CONTRACT_MODULES = {"call_spec", "constants", "kernel_base"}
 _CORE = (
     "tileops._kernels",
     "tileops._perf",
+    "tileops.authoring",
     "tileops.backend",
     "tileops.contracts",
     "tileops.manifest",
@@ -164,6 +180,8 @@ def source_findings(source: str, rel: str, root: Path = REPO_ROOT) -> list[tuple
     against.
     """
     tree = ast.parse(source)
+    if rel.startswith(tuple(f"{tests}/" for tests in KERNEL_TESTS)):
+        return []
     lines = source.splitlines()
     type_only = _type_checking_imports(tree)
     out = []
@@ -192,6 +210,12 @@ def _layer_message(rel: str, module: str, symbol: str | None, type_only: bool) -
         for prefix in banned:
             if _within(full, prefix) or _within(module, prefix):
                 return f"imports {prefix} — {why}"
+    if (
+        rel.startswith("src/tileops/")
+        and not rel.startswith("src/tileops/validation/")
+        and _within(full, "tileops.validation")
+    ):
+        return "imports tileops.validation — running an op needs nothing of the validation code"
     if (
         rel.startswith("targets/")
         and not type_only

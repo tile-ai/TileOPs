@@ -704,6 +704,13 @@ def _softcap(call: CallView) -> bool:
     return bool(call.indices.get("softcap"))
 
 
+def _sink_flops(heads: int, rows: int) -> int:
+    """The attention sinks' part of the softmax over *rows* query rows that see some key: each
+    subtracts the maximum, exponentiates and adds to the denominator. A row that sees none is
+    zero and needs no normalization."""
+    return 3 * heads * rows
+
+
 def gqa_dense_fwd_roofline(call: CallView) -> tuple[int, int]:
     """Dense GQA forward: the attention arithmetic of the visible scores; each tensor moves
     the part some visible score needs."""
@@ -718,6 +725,8 @@ def gqa_dense_fwd_roofline(call: CallView) -> tuple[int, int]:
     flops = indices["B"] * attention_flops(
         indices["H"], scores, rows, indices["D"], indices["D"], _softcap(call)
     )
+    if call.present("sinks"):
+        flops += indices["B"] * _sink_flops(indices["H"], rows)
     span = _visible_key_span(
         indices["S_q"],
         indices["S_kv"],
@@ -751,9 +760,7 @@ def _gqa_fwd_flops(call: CallView, kv_lens: list) -> tuple[int, int]:
     )
     flops = attention_flops(indices["H"], scores, rows, indices["D"], indices["D"], _softcap(call))
     if call.present("sinks"):
-        # Per visible query row: subtract the max, exponentiate, add to the denominator.
-        # A row with no visible KV is identically zero and needs no normalization.
-        flops += 3 * indices["H"] * rows
+        flops += _sink_flops(indices["H"], rows)
     return flops, rows
 
 
@@ -1732,6 +1739,13 @@ def _conv_state_token(call: CallView, slots: str) -> int:
     return call.bytes("conv_state") // (states * indices["L"])
 
 
+def _conv_flops(call: CallView, tokens: int) -> int:
+    """2 per tap and output value of *tokens* tokens, and SiLU's 5 per output value."""
+    indices = call.indices
+    activation = 5 if indices["activation"] == "silu" else 0
+    return tokens * indices["D"] * (2 * indices["W"] + activation)
+
+
 def causal_conv1d_writes(call: CallView) -> dict[str, int]:
     """The (W - 1) * dilation state tokens each sequence leaves."""
     indices = call.indices
@@ -1740,14 +1754,14 @@ def causal_conv1d_writes(call: CallView) -> dict[str, int]:
 
 
 def causal_conv1d_roofline(call: CallView) -> tuple[int, int]:
-    """2 per tap and output value. A sequence with an initial state reads its
+    """``_conv_flops`` of every token. A sequence with an initial state reads its
     (W - 1) * dilation state tokens; every sequence writes as many. Every other tensor moves
     once."""
-    indices = call.indices
-    flops = 2 * indices["D"] * indices["Tt"] * indices["W"]
     written = causal_conv1d_writes(call)["conv_state"]
     moved = sum(call.bytes(t) for t in call.tensors if t != "conv_state") + written
-    return flops, moved + (written if call.present("has_initial_state") else 0)
+    if call.present("has_initial_state"):
+        moved += written // call.indices["B"] * sum(call.metadata_values("has_initial_state"))
+    return _conv_flops(call, call.indices["Tt"]), moved
 
 
 def causal_conv1d_update_writes(call: CallView) -> dict[str, int]:
@@ -1761,12 +1775,11 @@ def causal_conv1d_update_writes(call: CallView) -> dict[str, int]:
 
 
 def causal_conv1d_update_roofline(call: CallView) -> tuple[int, int]:
-    """2 per tap and output value. Each sequence reads its (W - 1) * dilation state tokens
+    """``_conv_flops`` of every new token. Each sequence reads its (W - 1) * dilation state tokens
     and writes those ``causal_conv1d_update_writes`` counts. Every other tensor moves once."""
     indices = call.indices
     rows = indices["Tt"] if call.present("query_start_loc") else indices["B"]
-    flops = 2 * rows * indices["D"] * indices["W"]
     read = indices["B"] * (indices["W"] - 1) * indices["dilation"]
     moved = sum(call.bytes(t) for t in call.tensors if t != "conv_state")
     moved += read * _conv_state_token(call, "conv_state_indices")
-    return flops, moved + causal_conv1d_update_writes(call)["conv_state"]
+    return _conv_flops(call, rows), moved + causal_conv1d_update_writes(call)["conv_state"]

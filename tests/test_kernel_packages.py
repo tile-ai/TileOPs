@@ -1,7 +1,6 @@
 """Kernel packages: how one registers, when its kernels load, and which package serves a call."""
 
 import contextlib
-import importlib
 import os
 import subprocess
 import sys
@@ -29,8 +28,8 @@ from tileops.backend import (
     register_kernels,
     set_default_target,
 )
+from tileops.contracts.moe import MGroupedGEMMCall, MGroupedGEMMFwdInterface
 from tileops.contracts.norm import RMSNormCall, RMSNormFwdInterface
-from tileops.manifest import load_manifest
 
 pytestmark = [
     pytest.mark.smoke,
@@ -217,6 +216,64 @@ def test_kernels_registered_for_a_composite_are_refused() -> None:
         FusedMoEExpertsFwdOp(target="acme")
 
 
+@pytest.mark.usefixtures("default_kernel")
+def test_an_op_names_every_package_whose_kernels_it_built() -> None:
+    """A call the named package does not take runs the default one, which is then listed too."""
+    _package({"fill": _kernel(2, refusal=_serves(32))})
+    op = RMSNormFwdOp((32,), target="acme")
+    assert op.serving_packages() == set()
+    _result(op, 32)
+    _result(op, 32)
+    assert op.serving_packages() == {"acme"}
+    wide = RMSNormFwdOp((N,), target="acme")
+    _result(wide)
+    assert (wide.serving_target, wide.serving_packages()) == ("acme", {"nvidia-h200"})
+
+
+def test_a_class_both_packages_register_counts_for_the_one_asked_first(monkeypatch) -> None:
+    shared = _kernel(2)
+    add_kernel(monkeypatch, RMSNormFwdOp, "fill", shared)
+    _package({"fill": shared})
+    op = RMSNormFwdOp((N,), target="acme")
+    _result(op)
+    assert op.serving_packages() == {"acme"}
+
+
+def test_a_whole_op_target_is_added_to_the_packages_that_prepared_its_inputs(monkeypatch) -> None:
+    """A method such as ``repack`` runs a default kernel before the target serves the call."""
+    register_kernel_builder(
+        op="RMSNormFwdOp",
+        target="whole",
+        build_kernel=lambda *inputs, **params: lambda x, weight: torch.full_like(x, 3),
+    )
+    add_kernel(monkeypatch, RMSNormFwdOp, "fill", _kernel(1))
+    op = RMSNormFwdOp((N,), target="whole")
+    call = RMSNormCall(device=torch.device("cpu"), n=N, dtype=DTYPE)
+    op.kernel_for("rms_norm", lambda: call)
+    assert _result(op) == 3
+    assert op.serving_packages() == {"nvidia-h200", "whole"}
+
+
+def test_a_composite_lists_the_packages_of_the_sub_ops_that_built_kernels() -> None:
+    class Dense(Kernel, MGroupedGEMMFwdInterface):
+        devices = frozenset({"cpu"})
+
+        @classmethod
+        def entry_for(cls, call):
+            return cls, cls
+
+        def forward(self, a, b, layout_metadata, out=None, *, bias=None):
+            raise NotImplementedError
+
+    register_kernels(op="MoEGroupedGEMMFwdOp", package="acme", load=lambda: {"dense": Dense})
+    op = FusedMoEExpertsFwdOp(target="acme")
+    gate_up = op._gate_up()
+    assert op.serving_packages() == set()
+    call = MGroupedGEMMCall(device=torch.device("cpu"))
+    gate_up.kernel_for("grouped_gemm", lambda: call)
+    assert op.serving_packages() == {"acme"}
+
+
 @pytest.mark.parametrize("first", ["tileops", "acme_tileops"])
 def test_an_installed_distribution_is_found_by_its_entry_point(tmp_path, first) -> None:
     """A package outside this repository, whichever of the two is imported first."""
@@ -326,24 +383,6 @@ def test_importing_every_op_imports_no_kernel() -> None:
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
-@pytest.mark.parametrize(
-    "mode", ["torch.device('meta')", "FakeTensorMode()", "torch.inference_mode()"]
-)
-def test_every_family_loads_in_the_mode_a_model_is_built_in(mode) -> None:
-    """An op's constructor imports its kernels, so their modules compute nothing that a default
-    device or a mode changes."""
-    code = (
-        "import importlib, torch\n"
-        "from torch._subclasses.fake_tensor import FakeTensorMode\n"
-        "from tileops.manifest import load_manifest\n"
-        "families = sorted({entry['family'] for entry in load_manifest().values()})\n"
-        f"with {mode}:\n"
-        "    for family in families:\n"
-        "        importlib.import_module(f'tileops_nvidia_h200.{family}.registry')"
-    )
-    subprocess.run([sys.executable, "-c", code], check=True)
-
-
 def test_a_load_that_asks_for_its_own_kernels_is_refused() -> None:
     def load():
         RMSNormFwdOp((N,), target="acme")
@@ -412,15 +451,3 @@ def test_a_kernel_is_built_and_tuned_in_the_context_its_class_names(monkeypatch)
     late.request_tune()
     assert _result(late) == 2
     assert tuned == [1, 1] and entered
-
-
-def test_the_default_package_lists_kernels_for_every_op_with_an_interface() -> None:
-    """And for no other name, which would never be asked for."""
-    manifest = load_manifest()
-    for family in sorted({entry["family"] for entry in manifest.values()}):
-        kernels = importlib.import_module(f"tileops_nvidia_h200.{family}.registry").KERNELS
-        module = importlib.import_module(f"tileops.{family}")
-        ours = {op: getattr(module, op) for op, e in manifest.items() if e["family"] == family}
-        assert set(kernels) == {op for op, op_cls in ours.items() if op_cls.interfaces}, family
-        for op, kernel_types in kernels.items():
-            assert kernel_types and ours[op].kernel_types == kernel_types, op

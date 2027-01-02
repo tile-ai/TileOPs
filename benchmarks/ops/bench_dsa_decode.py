@@ -3,10 +3,10 @@
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import TORCH_COMPILE_TAG, compiled_reference, vllm_op
 from tileops.attention import DSADenseFwdOp
-from workloads.attention.dsa import DSADecodeCall
+from tileops.validation import api as bench
+from tileops.validation.workloads.attention.dsa import DSADecodeCall
 
 
 def _torch_sdpa_dsa(workload: DSADecodeCall):

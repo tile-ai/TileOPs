@@ -12,9 +12,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import MAX_BLOCK_THREADS, WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.moe import FusedTopKCall, FusedTopKFwdInterface
+from tileops_nvidia_h200.constants import MAX_BLOCK_THREADS, WARP_LANES, WARP_SHUFFLE_STAGES
 
 __all__ = ["FusedTopKKernel"]
 

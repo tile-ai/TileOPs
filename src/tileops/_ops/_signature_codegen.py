@@ -34,7 +34,7 @@ from tileops.manifest._expr import (
     SignatureError,
     Substitute,
     callee,
-    fold,
+    fold_text,
     infer_kinds,
     names,
     parse,
@@ -55,7 +55,7 @@ from tileops.manifest._signature import (
     call_scalar_lets,
     complete_point,
     discriminant_axes,
-    expand,
+    fold_shape,
     items,
     kind_env,
     localized,
@@ -459,7 +459,7 @@ class _Construction:
         self.lets = {}
         for n, e in sig.let.items():
             try:
-                self.lets[n] = fold(parse(e), point, f"let {n}")
+                self.lets[n] = fold_text(e, point, f"let {n}")
             except SignatureError:
                 continue
         self.steps = unification({}, self.known, self.lets)
@@ -468,7 +468,7 @@ class _Construction:
         self.rules = {}
         for i, r in enumerate(sig.rules):
             try:
-                node = fold(parse(r), point, f"shape_rules[{i}]")
+                node = fold_text(r, point, f"shape_rules[{i}]")
             except SignatureError:
                 continue
             if names(node) <= self.known and not (
@@ -481,7 +481,7 @@ class _Construction:
             if point.get(f"present({t.name})") is not True:
                 continue
             try:
-                node = fold(expand(sig, t.shape, point), point)
+                node = fold_shape(sig, t.shape, point)
             except SignatureError:
                 continue
             for i, e in enumerate(node.elts):
@@ -923,7 +923,7 @@ class _CallCheck:
         lets, pending = {}, set().union(*(names(rule) for _, rule in rules)) & set(sig.let)
         while pending:
             n = pending.pop()
-            lets[n] = b.lets[n] if n in b.lets else fold(parse(sig.let[n]), self.point)
+            lets[n] = b.lets[n] if n in b.lets else fold_text(sig.let[n], self.point)
             pending |= (names(lets[n]) & scalars & set(sig.let)) - set(lets)
         lets = {n: node for n, node in lets.items() if n in scalars}
         read = set().union(*(names(r) for _, r in rules), *map(names, lets.values())) - set(lets)
@@ -1597,9 +1597,9 @@ def install(cls: type, entry: dict, adts: dict | None = None) -> bool:
     """
     try:
         planned = entry_plan(cls.__name__, entry, load_adts() if adts is None else adts)
+        plan = _SignaturePlan(planned)
     except SignatureError:
         return False
-    plan = _SignaturePlan(planned)
     sig = plan.sig
     cls._signature = plan
     cls._check_construction = _construction_check(plan)

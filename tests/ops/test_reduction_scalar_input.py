@@ -14,9 +14,9 @@ import torch
 from tests.run_device import requires_run_device
 from tileops.manifest import load_adts, load_manifest
 from tileops.manifest._values import convert
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.reduction import reduction_reference, reduction_verification
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.reduction import reduction_reference, reduction_verification
 
 pytestmark = requires_run_device
 

@@ -12,7 +12,7 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import MAX_BLOCK_THREADS, VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
 from tileops.contracts.quantization import (
     INT8QuantPerChannelFwdInterface,
@@ -20,6 +20,7 @@ from tileops.contracts.quantization import (
     SmoothQuantFwdInterface,
 )
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import MAX_BLOCK_THREADS, WARP_LANES
 from tileops_nvidia_h200.quantization.int8_codes import (
     INV_QMAX,
     SCALE_UP,

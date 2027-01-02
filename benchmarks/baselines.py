@@ -23,8 +23,8 @@ from typing import Any
 import pytest
 import torch
 
-from benchmarks.api import TORCH_COMPILE_TAG, Implementation
-from benchmarks.timing import bench_device
+from tileops.validation.api import TORCH_COMPILE_TAG, Implementation
+from tileops.validation.timing import bench_device
 
 __all__ = [
     "DEEPGEMM_TAG",
@@ -53,8 +53,6 @@ __all__ = [
     "optional_baseline",
     "per_axis_values",
     "private_float32_logits",
-    "private_inputs",
-    "private_written",
     "quack_op",
     "vllm_config",
     "vllm_op",
@@ -388,33 +386,6 @@ def backward_of(output: torch.Tensor) -> Any:
     # A Python autograd.Function's node exposes apply() and is not callable; a node
     # built in C++ is callable and has no apply(). Neither offers the other's form.
     return getattr(node, "apply", None) or node
-
-
-def private_inputs(run: Callable, inputs: tuple, *positions: int, **kwargs: Any) -> Implementation:
-    """*run* on *inputs*, with the ones at *positions* replaced by copies it may overwrite.
-
-    The copies are restored from *inputs* before every round, outside the timed call.
-    *kwargs* go to the :class:`Implementation`.
-    """
-    args = list(inputs)
-    owned = [i for i in positions if inputs[i] is not None]
-    for i in owned:
-        # clone() would pack a padded state pool before the timed call.
-        src = inputs[i]
-        args[i] = src.new_empty_strided(src.shape, src.stride()).copy_(src)
-
-    def reset() -> None:
-        for i in owned:
-            args[i].copy_(inputs[i])
-
-    return Implementation(run=run, args=tuple(args), reset=reset, **kwargs)
-
-
-def private_written(run: Callable, case: Any) -> Implementation:
-    """*run* on the case's inputs, with private copies of the ones its call writes."""
-    names = list(case._call.signature.inputs)
-    written = sorted(names.index(name) for name in case._call.written)
-    return private_inputs(run, case.inputs, *written)
 
 
 def vllm_state_lines(pool: torch.Tensor, slots: torch.Tensor):

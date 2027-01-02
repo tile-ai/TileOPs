@@ -15,7 +15,7 @@ import torch
 from tilelang.layout import make_swizzled_layout
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E, WARPGROUP_THREADS, WGMMA_ROWS
+from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.attention import AttentionCall, GQAPagedFwdInterface
 from tileops_nvidia_h200.attention._common import (
@@ -25,6 +25,7 @@ from tileops_nvidia_h200.attention._common import (
 )
 from tileops_nvidia_h200.attention.gqa.fp8_widen import widen_fp8_tile
 from tileops_nvidia_h200.attention.gqa.paged_layout import kv_pool_type, kv_pool_views
+from tileops_nvidia_h200.constants import WARPGROUP_THREADS, WGMMA_ROWS
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
 from tileops_nvidia_h200.tiling import align_up
 

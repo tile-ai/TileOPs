@@ -17,10 +17,11 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import LOG2E, WARP_LANES
+from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.norm import RMSNormGatedCall, RMSNormGatedFwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import WARP_LANES
 from tileops_nvidia_h200.norm._config import group_lanes
 from tileops_nvidia_h200.tiling import align_up
 from tileops_nvidia_h200.warp_reduce import warp_reduce

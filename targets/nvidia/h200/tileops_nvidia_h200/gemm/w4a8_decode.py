@@ -15,16 +15,16 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
+from tileops.contracts.gemm import W4A8_GROUP_SIZE, GEMMW4A8Call, GEMMW4A8FwdInterface
+from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import (
     SHARED_BUFFER_ALIGN_BYTES,
-    VECTOR_ACCESS_BYTES,
     WARP_LANES,
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops._kernels.kernel_base import CompiledProgram, Entry, Kernel
-from tileops.contracts.gemm import W4A8_GROUP_SIZE, GEMMW4A8Call, GEMMW4A8FwdInterface
-from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.gemm.common import flat_view
 from tileops_nvidia_h200.gemm.w4a8_repack import W4A8_LAYOUT
 from tileops_nvidia_h200.tiling import align_up

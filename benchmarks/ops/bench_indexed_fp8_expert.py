@@ -3,7 +3,6 @@
 import pytest
 import torch
 
-from benchmarks import api as bench
 from tileops.elementwise import SiLUAndMulFwdOp
 from tileops.moe import (
     ContiguousLayoutSpec,
@@ -14,6 +13,7 @@ from tileops.moe import (
     MoEPrePermuteWithScalesFwdOp,
 )
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
+from tileops.validation import api as bench
 
 _LAYOUT = ContiguousLayoutSpec.tight_physical_psum()
 

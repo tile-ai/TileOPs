@@ -10,8 +10,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops.contracts.norm import LayerNormCall
+from tileops_nvidia_h200.constants import WARP_LANES
 from tileops_nvidia_h200.norm.rms_norm import _RMSNormRowsKernel
 from tileops_nvidia_h200.streaming_load import cp_async16
 from tileops_nvidia_h200.warp_reduce import warp_reduce

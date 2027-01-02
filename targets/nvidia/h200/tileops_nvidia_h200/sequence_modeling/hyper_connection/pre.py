@@ -17,12 +17,6 @@ from tileops._kernels.build_target import (
     CUDA_COMPILE_FLAGS,
     target_cache,
 )
-from tileops._kernels.constants import (
-    SHARED_BUFFER_ALIGN_BYTES,
-    WARP_LANES,
-    WARPGROUP_THREADS,
-    WGMMA_ROWS,
-)
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops.contracts.sequence_modeling import (
     HyperConnectionPostPreCall,
@@ -31,6 +25,12 @@ from tileops.contracts.sequence_modeling import (
     HyperConnectionPreFwdInterface,
 )
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import (
+    SHARED_BUFFER_ALIGN_BYTES,
+    WARP_LANES,
+    WARPGROUP_THREADS,
+    WGMMA_ROWS,
+)
 from tileops_nvidia_h200.gemm.wgmma import load_a_64x64, wgmma_64xn_k64_rs
 from tileops_nvidia_h200.norm.rms_norm import paired_width, scaled_element, widened_square
 from tileops_nvidia_h200.sequence_modeling.hyper_connection.post import (

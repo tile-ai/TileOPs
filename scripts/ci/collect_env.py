@@ -115,7 +115,7 @@ def collect() -> dict:
     # Run as a script, sys.path[0] is scripts/ci, not the repo root.
     sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
     try:
-        from benchmarks.timing import DRY_RUN_MS, REPEAT_MS
+        from tileops.validation.timing import DRY_RUN_MS, REPEAT_MS
 
         env["warmup_ms"] = DRY_RUN_MS
         env["repeat_ms"] = REPEAT_MS

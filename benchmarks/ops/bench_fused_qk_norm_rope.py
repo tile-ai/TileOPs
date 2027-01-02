@@ -5,18 +5,18 @@ import dataclasses
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     TORCH_COMPILE_TAG,
     VLLM_TAG,
     baseline_module,
     compiled_reference,
-    private_inputs,
     vllm_config,
     vllm_op,
 )
 from tileops.norm import FusedQKNormRoPEFwdOp
-from workloads.norm import fused_qk_norm_rope_heads
+from tileops.validation import api as bench
+from tileops.validation.api import private_inputs
+from tileops.validation.workloads.norm import fused_qk_norm_rope_heads
 
 
 def _vllm(op, inputs):

@@ -9,7 +9,6 @@ import math
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLAGGEMS_TAG,
     TORCH_COMPILE_TAG,
@@ -17,6 +16,7 @@ from benchmarks.baselines import (
     flaggems_group_norm,
 )
 from tileops.norm import InstanceNormFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(InstanceNormFwdOp))

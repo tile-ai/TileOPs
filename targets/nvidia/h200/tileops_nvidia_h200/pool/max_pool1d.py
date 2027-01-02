@@ -6,13 +6,14 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import STATIC_SHARED_BYTES, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops.contracts.pool import (
     MaxPool1dFwdInterface,
     MaxPool1dIndicesFwdInterface,
     MaxPoolCall,
 )
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import STATIC_SHARED_BYTES
 from tileops_nvidia_h200.pool.common import (
     ACCUM_DTYPE,
     EVICT_HINT_MAX_BYTES,
@@ -21,6 +22,7 @@ from tileops_nvidia_h200.pool.common import (
     window_span,
 )
 from tileops_nvidia_h200.streaming_load import load_evict_first, load_evict_last
+from tileops_nvidia_h200.tiling import row_index
 
 __all__ = ["MaxPool1dKernel", "MaxPool1dWithIndicesKernel"]
 
@@ -221,6 +223,8 @@ def _windowed_indices_builder(shape: _Shape, plan: _SignaturePlan):
     rows, l_in, kernel_w, stride_w, pad_w, dilation_w, dtype = shape
     out_l, in_bounds = plan.out_l, plan.always_in_bounds
     total_output = rows * out_l
+    # The type of an element's position in its row, which the kernel emits.
+    position = row_index(l_in)
     evict_last = rows * l_in * getattr(torch, dtype).itemsize <= EVICT_HINT_MAX_BYTES
 
     @tilelang.jit(
@@ -231,19 +235,19 @@ def _windowed_indices_builder(shape: _Shape, plan: _SignaturePlan):
         def scan(x, out, indices, row, ol, idx):
             """Store output ``ol``'s maximum and the tap that won it."""
             max_val = T.alloc_var(T.float32)
-            max_idx = T.alloc_var(T.int32)
+            max_idx = T.alloc_var(position)
             # -1 until a NaN is seen, so it is also the flag saying one was.
-            nan_idx = T.alloc_var(T.int32)
+            nan_idx = T.alloc_var(position)
             max_val = T.cast(_NEG_INF, ACCUM_DTYPE)
             nan_idx = -1
             if in_bounds:
                 # Why an expression and not a variable: a variable is opaque to the range
                 # analysis, and every tap would load under a bounds check it rules out.
-                iw0 = ol * stride_w - pad_w
+                iw0 = T.cast(ol, position) * stride_w - pad_w
                 max_idx = iw0
             else:
-                iw0 = T.alloc_var(T.int32)
-                iw0 = ol * stride_w - pad_w
+                iw0 = T.alloc_var(position)
+                iw0 = T.cast(ol, position) * stride_w - pad_w
                 # The first tap the row holds, which is what PyTorch reports for a window
                 # whose every in-row tap is -inf.
                 max_idx = iw0 + dilation_w * T.ceildiv(T.max(-iw0, 0), dilation_w)

@@ -12,6 +12,9 @@
 # --deps pypi   the venv sees nothing else, tileops alone is named, and `pip check` must pass, so
 #               the wheels' declared dependencies are what a user would resolve.
 #
+# An example kernel package is then installed beside them and validated from an empty directory,
+# as its author would do it.
+#
 # A skipped packaging case fails the run: its family would go untested while the run reads
 # green. The work dir holds freeze.txt, env.json and packaging.xml.
 set -euo pipefail
@@ -81,8 +84,8 @@ VPY="${VENV}/bin/python"
 pip_install=("${VPY}" -m pip install --disable-pip-version-check --index-url "${PYPI_INDEX}")
 
 echo "=== Install test tools ==="
-# Explicit, so the venv never runs a pytest it inherited; workloads/ imports einops.
-"${pip_install[@]}" -c "${CONSTRAINTS}" pytest pytest-timeout einops packaging
+# Explicit, so the venv never runs a pytest it inherited.
+"${pip_install[@]}" -c "${CONSTRAINTS}" pytest pytest-timeout packaging
 
 echo "=== Install $(basename "${WHEEL}") ==="
 if [ "${DEPS}" = "image" ]; then
@@ -219,7 +222,7 @@ echo "=== pytest -m packaging ==="
 TEST_DIR="${WORK_DIR}/tests-copy"
 rm -rf "${TEST_DIR}"
 mkdir -p "${TEST_DIR}"
-cp -r "${REPO_ROOT}/tests" "${REPO_ROOT}/workloads" "${TEST_DIR}/"
+cp -r "${REPO_ROOT}/tests" "${TEST_DIR}/"
 cp "${REPO_ROOT}/pyproject.toml" "${REPO_ROOT}/conftest.py" "${TEST_DIR}/"
 cd "${TEST_DIR}"
 REPORT="${WORK_DIR}/packaging.xml"
@@ -241,3 +244,16 @@ if skipped:
 cases = len(list(report.iter("testcase")))
 print(f"{cases} packaging cases ran, none skipped")
 PY
+
+echo "=== Validate a kernel package from outside the repository ==="
+EXAMPLE_DIR="${WORK_DIR}/example-package"
+rm -rf "${EXAMPLE_DIR}"
+cp -r "${REPO_ROOT}/tests/example_kernel_package" "${EXAMPLE_DIR}"
+if [ "${DEPS}" = "image" ]; then
+  "${pip_install[@]}" --no-deps "${EXAMPLE_DIR}"
+else
+  "${pip_install[@]}" --find-links "${DIST_DIR}" "${WHEEL}[validation]" "${EXAMPLE_DIR}"
+fi
+mkdir -p "${WORK_DIR}/empty"
+cd "${WORK_DIR}/empty"
+"${VPY}" -m tileops.validation --target acme-cuda --junit-xml="${WORK_DIR}/validation.xml"

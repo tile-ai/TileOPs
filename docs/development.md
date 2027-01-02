@@ -21,7 +21,7 @@ If CUDA and TileLang are already installed system-wide and the build fails while
 PIP_NO_BUILD_ISOLATION=1 pip install -e . -e ./targets/nvidia/h200 --group dev -c constraints.txt
 ```
 
-The `dev` dependency group (pip 25.1 or later) adds the linters, pre-commit, pytest and its plugins, the references tests import (einops, flash-linear-attention, safetensors, transformers) and ninja for the PrivateUse1 test backend. The `bench` dependency group adds the baseline libraries the benchmarks compare against — see [Benchmarks](#benchmarks).
+The `dev` dependency group (pip 25.1 or later) adds the linters, pre-commit, pytest and its plugins, the references tests import (flash-linear-attention, safetensors, transformers) and ninja for the PrivateUse1 test backend. The `bench` dependency group adds the baseline libraries the benchmarks compare against — see [Benchmarks](#benchmarks).
 
 ## Dev Docker image
 
@@ -34,7 +34,7 @@ docker run --rm -it --gpus all \
 
 # inside the container
 pip install -e . -e ./targets/nvidia/h200 --no-deps
-python -m pytest -q tests -m smoke
+python -m pytest -q -m smoke
 ```
 
 `--no-deps` is deliberate: the image already carries the pinned stack, and letting pip resolve dependencies would replace it.
@@ -69,12 +69,12 @@ Install packages in the SGLang and vLLM images with `uv pip install`: plain pip 
 
 Tests are tiered by marker. Pick the tier by how much you need to cover, not by how long you can wait:
 
-| Command                                                   | Covers                                  |
-| --------------------------------------------------------- | --------------------------------------- |
-| `python -m pytest -q tests -m smoke`                      | Fast critical path. What every PR runs. |
-| `python -m pytest -q tests -m "smoke or full"`            | Standard correctness coverage.          |
-| `python -m pytest -q tests -m "smoke or full or nightly"` | Exhaustive and long-running cases.      |
-| `python -m pytest -q tests`                               | Everything, including unmarked tests.   |
+| Command                                             | Covers                                  |
+| --------------------------------------------------- | --------------------------------------- |
+| `python -m pytest -q -m smoke`                      | Fast critical path. What every PR runs. |
+| `python -m pytest -q -m "smoke or full"`            | Standard correctness coverage.          |
+| `python -m pytest -q -m "smoke or full or nightly"` | Exhaustive and long-running cases.      |
+| `python -m pytest -q`                               | Everything, including unmarked tests.   |
 
 Narrow to one file or case the usual way — `python -m pytest -q tests/ops/test_gemm.py -k tuned`.
 
@@ -88,7 +88,7 @@ python -m pytest -q benchmarks/tests                  # benchmark base-class con
 CI runs on SM90, so it skips every test marked `sm80`, `sm86` or `sm89`: those guard paths a device of that architecture selects. On such a device, run its group across tiers, for example on SM89:
 
 ```bash
-python -m pytest -q tests -m sm89
+python -m pytest -q -m sm89
 ```
 
 A test that needs CUDA carries `cuda_only("cuda-generator")`, `cuda_only("cuda-graph")`, `cuda_only("cuda-kernel")` or `cuda_only("cuda-reference")`, according to what requires CUDA. Run the portable infrastructure tests and CUDA exclusion checks without a GPU using the PrivateUse1 backend (requires a host C++ compiler):
@@ -96,27 +96,27 @@ A test that needs CUDA carries `cuda_only("cuda-generator")`, `cuda_only("cuda-g
 ```bash
 python -m pytest -q -p tests.privateuse1 --tileops-device=tileops_test tests benchmarks/tests --ignore=tests/ops
 python -m pytest -q -p tests.privateuse1.target --tileops-device=tileops_test --tileops-target=tileops_test \
-  -m smoke tests/ops tests/test_privateuse1.py
+  -m smoke tests/ops targets/nvidia/h200/tests tests/test_privateuse1.py
 python -m pytest -q -p tests.privateuse1 --tileops-device=tileops_test --tileops-cuda-only-must-fail tests --ignore=tests/ops
 python -m pytest -q -p tests.privateuse1.target --tileops-device=tileops_test --tileops-target=tileops_test \
-  --tileops-cuda-only-must-fail tests/ops
+  --tileops-cuda-only-must-fail tests/ops targets/nvidia/h200/tests
 ```
 
-The second command runs the `tests/ops` smoke tests under the `tileops_test` target, whose kernel for each op computes that op's reference on the test device. The last two run only the `cuda_only` tests. Unexpected passes, skips, fixture failures and errors unrelated to the required CUDA capability fail the check. Under the target, a test whose op call the target refuses is reported unvalidated rather than failed. Set `OMP_NUM_THREADS=1` when running these with `-n`: each worker otherwise starts a thread per core.
+The second command runs the smoke tests of `tests/ops` and the H200 package under the `tileops_test` target, whose kernel for each op computes that op's reference on the test device. The last two run only the `cuda_only` tests. Unexpected passes, skips, fixture failures and errors unrelated to the required CUDA capability fail the check. Under the target, a test whose op call the target refuses is reported unvalidated rather than failed. Set `OMP_NUM_THREADS=1` when running these with `-n`: each worker otherwise starts a thread per core.
 
 The `packaging` marker is separate from the tiers: its cases run against an installed wheel rather than a source checkout.
 
 ### CUDA Graph validation
 
-[`tests/cuda_graph_contract.py`](../tests/cuda_graph_contract.py) lists the ops with qualified
+[`check_cuda_graph_coverage.py`](../scripts/ci/check_cuda_graph_coverage.py) lists the ops with qualified
 calls. Each `cuda_graph(op=...)` test defines its supported shapes, dtypes and options; the
 qualification does not extend to untested specializations or other ops. A test captures
-through the file's `CapturedGraph`, which warms each call up on copies of its inputs and
+through `CapturedGraph` of [`tests/cuda_graph_contract.py`](../tests/cuda_graph_contract.py), which warms each call up on copies of its inputs and
 refuses to replay until the test has changed every input it does not hold; `check_replay`
 captures, renews, replays and checks one call. Run them on H200:
 
 ```bash
-python -m pytest -q tests/ops -m cuda_graph
+python -m pytest -q tests/ops targets/nvidia/h200/tests -m cuda_graph
 ```
 
 - Warm up with the intended options and any requested tuning before capture.

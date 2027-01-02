@@ -8,15 +8,15 @@ e2m1 amax floor, ``6 * 2 ** -126``, which is the op's.
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     TILEKERNELS_TAG,
     TORCH_COMPILE_TAG,
     baseline_module,
     compiled_reference,
-    private_inputs,
 )
 from tileops.quantization import FP4QuantPerGroupFwdOp
+from tileops.validation import api as bench
+from tileops.validation.api import private_inputs
 
 
 @pytest.mark.parametrize("case", bench.cases(FP4QuantPerGroupFwdOp))

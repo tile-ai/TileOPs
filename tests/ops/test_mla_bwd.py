@@ -5,12 +5,12 @@ import torch
 
 from tests.workload_test_base import FixtureBase, check
 from tileops.attention import MLADenseBwdOp, MLAVarlenBwdOp, MLAVarlenFwdOp
-from workloads.attention.mla import (
+from tileops.validation.workloads.attention.mla import (
     MLADenseBwdWorkload,
     MLAVarlenBwdWorkload,
     mla_varlen_inputs,
 )
-from workloads.numerics import reference_tolerance
+from tileops.validation.workloads.numerics import reference_tolerance
 
 # Both MLA backward kernels are SM90 only.
 pytestmark = pytest.mark.sm90

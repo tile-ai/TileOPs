@@ -6,7 +6,6 @@ ops are benchmarked in ``bench_fused_gated.py``, beside flashinfer's kernels.
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     TORCH_COMPILE_TAG,
     compiled_reference,
@@ -75,6 +74,7 @@ from tileops.elementwise import (
     TruncFwdOp,
     WhereFwdOp,
 )
+from tileops.validation import api as bench
 
 
 def _bench(op_cls, case: bench.Case):

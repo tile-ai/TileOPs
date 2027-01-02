@@ -6,8 +6,8 @@ import weakref
 import pytest
 import torch
 
-from workloads.attention.dsa import DSAPagedCall
-from workloads.numerics import (
+from tileops.validation.workloads.attention.dsa import DSAPagedCall
+from tileops.validation.workloads.numerics import (
     Custom,
     Exact,
     NegativeControl,
@@ -19,7 +19,7 @@ from workloads.numerics import (
     verify,
     zeroed_input,
 )
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.workload_base import manifest_call
 
 pytestmark = pytest.mark.smoke
 
@@ -357,8 +357,11 @@ def test_broadcast_input_views_restore_shared_storage():
 def test_inference_decode_keeps_its_strict_output_and_state_bound(family, wrong_output):
     from types import SimpleNamespace
 
-    from workloads.linear_attention.deltanet import DeltaNetFwdCall, DeltaNetFwdWorkload
-    from workloads.linear_attention.gla import GLAFwdCall, GLAFwdWorkload
+    from tileops.validation.workloads.linear_attention.deltanet import (
+        DeltaNetFwdCall,
+        DeltaNetFwdWorkload,
+    )
+    from tileops.validation.workloads.linear_attention.gla import GLAFwdCall, GLAFwdWorkload
 
     dtype = torch.bfloat16
 
@@ -383,8 +386,12 @@ def test_inference_decode_keeps_its_strict_output_and_state_bound(family, wrong_
 
 @pytest.mark.parametrize("family", ["gla", "deltanet"])
 def test_decode_rounding_allowance_stops_at_one_adjacent_value(family):
-    from workloads.linear_attention.deltanet import inference_verification as delta_policy
-    from workloads.linear_attention.gla import inference_verification as gla_policy
+    from tileops.validation.workloads.linear_attention.deltanet import (
+        inference_verification as delta_policy,
+    )
+    from tileops.validation.workloads.linear_attention.gla import (
+        inference_verification as gla_policy,
+    )
 
     dtype = torch.bfloat16
 
@@ -400,7 +407,7 @@ def test_decode_rounding_allowance_stops_at_one_adjacent_value(family):
 
 
 def test_batch_norm_rejects_correct_output_without_running_stat_updates():
-    from workloads.norm import BatchNormFwdWorkload, batch_norm_forward_result
+    from tileops.validation.workloads.norm import BatchNormFwdWorkload, batch_norm_forward_result
 
     workload = BatchNormFwdWorkload(2, 2, (2,), torch.float32, True)
     inputs = (torch.ones(2, 2, 2), torch.zeros(2), torch.ones(2), torch.ones(2), torch.zeros(2))
@@ -422,14 +429,19 @@ def test_check_refuses_a_kernel_in_place_of_the_op_path():
     import types
 
     from tests.workload_test_base import check
+    from tileops._kernels.kernel_base import Kernel
     from tileops._ops.elementwise import ReLUFwdOp
-    from tileops_nvidia_h200.elementwise.activations import ReLUFwdKernel
 
     def reference(x):
         raise AssertionError("the reference ran")
 
     workload = types.SimpleNamespace(ref_program=reference, verification=lambda *inputs: Exact())
-    kernel = ReLUFwdKernel.__new__(ReLUFwdKernel)
+
+    class AnyKernel(Kernel):
+        def forward(self, x):
+            return x
+
+    kernel = AnyKernel.__new__(AnyKernel)
     for op, runs in ((kernel, None), (ReLUFwdOp(), kernel), (ReLUFwdOp(), kernel.forward)):
         with pytest.raises(AssertionError, match="runs="):
             check(workload, op, torch.ones(1), runs=runs)
@@ -471,7 +483,7 @@ def test_grouped_routing_on_a_near_tied_boundary(selection, topk_group, ids, acc
 
 def _grouped_topk_workload(num_experts, num_groups, topk_group, top_k, biased):
     """The ``FusedTopKWorkload`` of one token's sigmoid grouped routing, on the CPU."""
-    from workloads.moe import FusedTopKWorkload
+    from tileops.validation.workloads.moe import FusedTopKWorkload
 
     call = manifest_call(
         "FusedTopKFwdOp",

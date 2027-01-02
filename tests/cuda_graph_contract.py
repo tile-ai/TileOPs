@@ -1,5 +1,4 @@
-"""Ops with H200 CUDA Graph evidence, and the capture and replay their evidence shares; marked
-tests define the qualified calls."""
+"""The capture and replay the CUDA Graph tests share."""
 
 from collections.abc import Callable, Collection, Iterator, Sequence
 from typing import Any
@@ -7,62 +6,7 @@ from typing import Any
 import torch
 
 from tests.workload_test_base import _by_signature, check
-from workloads.workload_base import with_written_inputs
-
-QUALIFIED_OPS = frozenset(
-    {
-        "ArgmaxFwdOp",
-        "BMMFwdOp",
-        "BlockIndexPrepareFwdOp",
-        "BMMW8A16FwdOp",
-        "CausalConv1dFwdOp",
-        "CausalConv1dUpdateFwdOp",
-        "Conv1dFwdOp",
-        "DSADenseFwdOp",
-        "EmbeddingFwdOp",
-        "FP4QuantPerGroupFwdOp",
-        "FP8LightningIndexerFwdOp",
-        "FP8LightningIndexQueryFwdOp",
-        "FP8QuantPerTokenGroupFwdOp",
-        "FusedAddRMSNormFwdOp",
-        "FusedMoEExpertsFwdOp",
-        "FusedQKNormRoPEFwdOp",
-        "FusedRMSNormRoPEFwdOp",
-        "FusedTopKFwdOp",
-        "GatedPoolCompressFwdOp",
-        "GDNFwdOp",
-        "GEMMFP8FwdOp",
-        "GEMMFwdOp",
-        "GEMMW4A8FwdOp",
-        "GQAPagedFwdOp",
-        "GQAVarlenFwdOp",
-        "HadamardTransformFwdOp",
-        "HyperConnectionHeadFwdOp",
-        "HyperConnectionPostFwdOp",
-        "HyperConnectionPostPreFwdOp",
-        "HyperConnectionPreFwdOp",
-        "IndexedExpertDownFP8FwdOp",
-        "IndexedExpertGateUpFP8FwdOp",
-        "KDAFwdOp",
-        "MergeAttentionStatesFwdOp",
-        "MoEGroupedGEMMMXFP4FwdOp",
-        "MoEPostPermuteFwdOp",
-        "MoEPrePermuteWithScalesFwdOp",
-        "MulFwdOp",
-        "NGramHashFwdOp",
-        "PagedKVCacheGatherFwdOp",
-        "PagedKVCacheWriteFwdOp",
-        "ReLUFwdOp",
-        "ReLUIndexScoresFwdOp",
-        "RMSNormFwdOp",
-        "RMSNormGatedFwdOp",
-        "RoPECosSinFwdOp",
-        "RoPEFwdOp",
-        "SigmoidFwdOp",
-        "SiLUAndMulFwdOp",
-        "TopKSelectFwdOp",
-    }
-)
+from tileops.validation.workloads.workload_base import with_written_inputs
 
 
 class CapturedGraph:

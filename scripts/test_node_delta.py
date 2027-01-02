@@ -106,8 +106,17 @@ def _base_tree(root: Path, base: str, dest: Path) -> str:
 
 
 def _changed_test_files(root: Path, commit: str) -> list[str]:
-    """Return test modules under tests/ that differ between *commit* and the working tree."""
-    result = _git("diff", "--name-only", "--diff-filter=ACMR", commit, "--", "tests/", cwd=root)
+    """Return test modules of the suites that differ between *commit* and the working tree."""
+    result = _git(
+        "diff",
+        "--name-only",
+        "--no-renames",
+        commit,
+        "--",
+        "tests/",
+        "targets/*/*/tests/*",
+        cwd=root,
+    )
     if result.returncode != 0:
         return []
     return [
@@ -167,22 +176,28 @@ def main() -> None:
     total_base = 0
     total_head = 0
     for f in sorted(files):
-        if f not in head_counts and f not in head_errors:
-            continue  # file does not exist on HEAD (deleted)
+        if not any(f in found for found in (base_counts, base_errors, head_counts, head_errors)):
+            continue  # on neither side
         base_str = (
             "error" if f in base_errors else "new" if f not in base_counts else str(base_counts[f])
         )
-        head_str = "error" if f in head_errors else str(head_counts[f])
+        head_str = (
+            "error"
+            if f in head_errors
+            else "deleted"
+            if f not in head_counts
+            else str(head_counts[f])
+        )
         if f in base_errors or f in head_errors:
             delta_str = "?"
         elif f not in base_counts:
             delta_str = "(new)"
             total_head += head_counts[f]
         else:
-            delta = head_counts[f] - base_counts[f]
+            delta = head_counts.get(f, 0) - base_counts[f]
             delta_str = f"+{delta}" if delta > 0 else str(delta)
             total_base += base_counts[f]
-            total_head += head_counts[f]
+            total_head += head_counts.get(f, 0)
         rows.append((f, base_str, head_str, delta_str))
 
     if not rows:
@@ -191,17 +206,17 @@ def main() -> None:
 
     print(f"Base: {args.base} (merge base {commit[:9]})\n")
     col_file = max(4, *(len(r[0]) for r in rows))
-    header = f"{'File':<{col_file}}  {'Base':>6}  {'HEAD':>6}  {'Delta':>7}"
+    header = f"{'File':<{col_file}}  {'Base':>6}  {'HEAD':>7}  {'Delta':>7}"
     sep = "-" * len(header)
     print(header)
     print(sep)
     for path, base_str, head_str, delta_str in rows:
-        print(f"{path:<{col_file}}  {base_str:>6}  {head_str:>6}  {delta_str:>7}")
+        print(f"{path:<{col_file}}  {base_str:>6}  {head_str:>7}  {delta_str:>7}")
 
     total_delta = total_head - total_base
     print(sep)
     sign = "+" if total_delta > 0 else ""
-    print(f"{'TOTAL':<{col_file}}  {total_base:>6}  {total_head:>6}  {sign + str(total_delta):>7}")
+    print(f"{'TOTAL':<{col_file}}  {total_base:>6}  {total_head:>7}  {sign + str(total_delta):>7}")
 
     if total_base > 0:
         pct = (total_delta / total_base) * 100

@@ -4,10 +4,10 @@ FP8QuantPerTokenGroupFwdOp."""
 
 import pytest
 
-from benchmarks import api as bench
 from tileops.elementwise import SiLUAndMulFwdOp
 from tileops.moe import MoEGroupedGateUpFP8FwdOp, MoEGroupedGEMMFP8FwdOp
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(MoEGroupedGateUpFP8FwdOp))

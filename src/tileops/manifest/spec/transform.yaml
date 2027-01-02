@@ -9,7 +9,7 @@ HadamardTransformFwdOp:
   # of its `hadamard_transform_{12,20,28,40}N`, which match the product from m = 4 up.
   family: transform
   status: implemented
-  ref_api: workloads.transform.HadamardTransformWorkload.ref_program
+  ref_api: tileops.validation.workloads.transform.HadamardTransformWorkload.ref_program
   signature:
     forall: {B: Shape, n: Dim, T: "DType[float16 | bfloat16]"}
     params:

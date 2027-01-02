@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from tests.workload_test_base import _by_signature, check
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.workload_base import manifest_call
 
 # Rows of random states on each side of the pool; slot -1 addresses the last row before it.
 _GUARD_ROWS = 2

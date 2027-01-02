@@ -224,7 +224,7 @@ jobs:
           allow_fast_path="true"
           skip_gpu_smoke="false"
           scope="full-smoke"
-          pytest_targets="tests"
+          pytest_targets="tests targets/nvidia/h200/tests"
           full_tier_targets=""
           reason="GPU smoke will run."
 
@@ -268,7 +268,7 @@ jobs:
             full_targets_list=()
             for path in "${changed_files[@]}"; do
               case "$path" in
-                tests/*/test_*.py|tests/test_*.py)
+                tests/*/test_*.py|tests/test_*.py|targets/*/*/tests/test_*.py)
                   if [[ -e "$path" && -z "${seen_full_targets[$path]:-}" ]]; then
                     full_targets_list+=("$path")
                     seen_full_targets["$path"]=1
@@ -342,7 +342,7 @@ jobs:
                   reason="Manifest contract changed in $path; the recount and parity tests judge it."
                   break
                   ;;
-                tests/ops/test_*.py|tests/ops/*/test_*.py)
+                tests/ops/test_*.py|tests/ops/*/test_*.py|targets/*/*/tests/test_*.py)
                   add_target "$path"
                   if [[ "$scope" == "skip" ]]; then
                     scope="targeted"
@@ -359,7 +359,7 @@ jobs:
             if [[ "$scope" == "targeted" ]]; then
               if [[ "${#selected_targets[@]}" -eq 0 ]]; then
                 scope="full-smoke"
-                pytest_targets="tests"
+                pytest_targets="tests targets/nvidia/h200/tests"
                 reason="No mapped tests were collected; falling back to full smoke."
               else
                 pytest_targets="${selected_targets[*]}"

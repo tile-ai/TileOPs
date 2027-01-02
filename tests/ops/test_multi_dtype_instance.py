@@ -3,14 +3,16 @@
 import pytest
 import torch
 
+from tests.workload_test_base import failing_at
+from tileops import elementwise
 from tileops._ops.norm.layer_norm import LayerNormFwdOp
 from tileops._ops.norm.rms_norm import RMSNormFwdOp
 from tileops._ops.reduction.reduce import SumFwdOp
 from tileops.manifest import load_manifest
-from workloads.device import run_device
-from workloads.elementwise import ElementwiseWorkload
-from workloads.numerics import compare_outputs
-from workloads.reduction import reduction_verification
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import ElementwiseWorkload
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.reduction import reduction_verification
 
 _DTYPES = (torch.float16, torch.bfloat16)
 
@@ -76,7 +78,7 @@ def test_moe_post_permute_serves_two_dtypes_from_one_instance():
 @pytest.mark.smoke
 def test_mamba2_serves_two_dtypes_from_one_instance():
     from tileops._ops.mamba.mamba2_fwd import Mamba2FwdOp
-    from workloads.mamba import mamba2_fwd_ref, mamba2_verification
+    from tileops.validation.workloads.mamba import mamba2_fwd_ref, mamba2_verification
 
     batch, seqlen, heads, groups, chunk_len, d_state = 1, 128, 2, 1, 64, 64
     op = Mamba2FwdOp(chunk_len)
@@ -229,3 +231,62 @@ def test_enumeration_still_sees_the_family():
         "BitwiseNotFwdOp",
     ):
         assert expected in _SINGLE_TENSOR_OPS, f"{expected} dropped out of the sweep"
+
+
+@pytest.mark.parametrize(
+    "ops",
+    [
+        pytest.param(
+            {
+                "SubFwdOp": torch.sub,
+                "MulFwdOp": torch.mul,
+                "MaximumFwdOp": torch.maximum,
+                "MinimumFwdOp": torch.minimum,
+            },
+            marks=pytest.mark.smoke,
+            id="arithmetic",
+        ),
+        pytest.param(
+            {
+                "NeFwdOp": torch.ne,
+                "GtFwdOp": torch.gt,
+                "LtFwdOp": torch.lt,
+                "GeFwdOp": torch.ge,
+                "LeFwdOp": torch.le,
+            },
+            marks=pytest.mark.full,
+            id="comparison",
+        ),
+        pytest.param(
+            {
+                "BitwiseAndFwdOp": torch.bitwise_and,
+                "BitwiseOrFwdOp": torch.bitwise_or,
+                "BitwiseXorFwdOp": torch.bitwise_xor,
+                "LogicalOrFwdOp": torch.logical_or,
+            },
+            marks=pytest.mark.full,
+            id="bits-and-logic",
+        ),
+        pytest.param({"RoundFwdOp": torch.round}, marks=pytest.mark.full, id="unary"),
+    ],
+)
+def test_integer_dtypes_match_torch_over_their_whole_range(ops) -> None:
+    """Every integer width, its extremes included: a result past the range wraps, and uint8
+    compares unsigned."""
+    for name, reference in ops.items():
+        op = getattr(elementwise, name)()
+        for dtype in (torch.int8, torch.uint8, torch.int16, torch.int64):
+            info = torch.iinfo(dtype)
+            inputs = [
+                torch.randint(info.min, info.max, (4099,), dtype=dtype, device=run_device())
+                for _ in range(1 if name == "RoundFwdOp" else 2)
+            ]
+            edges = [info.min, info.max, 0, 1]
+            inputs[0][:16] = torch.tensor(edges * 4, dtype=dtype, device=run_device())
+            inputs[-1][:16] = torch.tensor(
+                [e for e in edges for _ in range(4)], dtype=dtype, device=run_device()
+            )
+            with failing_at((name, dtype)):
+                compare_outputs(
+                    op(*inputs), reference(*inputs), ElementwiseWorkload(name, ()).verification()
+                )

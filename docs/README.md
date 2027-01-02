@@ -12,17 +12,17 @@ Design-first, spec-driven documentation for TileOPs. [`src/tileops/manifest/`](.
 - [development.md](development.md) — install from source, the dev Docker image, test tiers, lint, benchmarks, packaging checks.
 - [releasing.md](releasing.md) — how to cut a release.
 - [code-style.md](code-style.md) — code rules a reader applies by hand; the mechanical ones are `pre-commit` hooks.
+- [kernel-package.md](kernel-package.md) — writing and validating a kernel package in another repository.
 - [stability.md](stability.md) — public modules, compatibility promise, support scope, writing an op outside TileOPs.
 
 ## Design
 
-| Document                                                  | Scope                                                                                                                                                      |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [manifest.md](design/manifest.md)                         | `src/tileops/manifest/` spec: signature, workloads, roofline fields, composition.                                                                          |
-| [ops-design.md](design/ops-design.md)                     | Op interface design decisions.                                                                                                                             |
-| [ops-design-reference.md](design/ops-design-reference.md) | Op interface reference: kernel contracts, family bases, naming, generated code.                                                                            |
-| [op-slot-rules.md](design/op-slot-rules.md)               | Per-slot rules for an op file: rule, example, common mistakes.                                                                                             |
-| [roofline.md](design/roofline.md)                         | `src/tileops/manifest/` `roofline` field spec: performance model, authoring, and per-consumer contracts (validator, benchmark, roofline tool, op codegen). |
+| Document                                    | Scope                                                                                                                                                      |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [manifest.md](design/manifest.md)           | `src/tileops/manifest/` spec: signature, workloads, roofline fields, composition.                                                                          |
+| [ops-design.md](design/ops-design.md)       | Op interface decisions: kernel selection, packages and targets, call protocol, compile boundary.                                                           |
+| [op-slot-rules.md](design/op-slot-rules.md) | How to write an op: the rule for each part of an op file, family bases, naming.                                                                            |
+| [roofline.md](design/roofline.md)           | `src/tileops/manifest/` `roofline` field spec: performance model, authoring, and per-consumer contracts (validator, benchmark, roofline tool, op codegen). |
 
 ## Process
 

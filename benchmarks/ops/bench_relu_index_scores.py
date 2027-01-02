@@ -2,8 +2,8 @@
 
 import pytest
 
-from benchmarks import api as bench
 from tileops.attention import ReLUIndexScoresFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(ReLUIndexScoresFwdOp))

@@ -6,25 +6,12 @@ import pytest
 import torch
 from fla.ops.gla import chunk_gla, fused_recurrent_gla
 
-from tests.tuning_stubs import sweep_tests
 from tests.workload_test_base import FixtureBase, check
-from tileops.backend import BUILTIN, TensorSpec
+from tileops.backend import TensorSpec
 from tileops.backend import _registry as registry
-from tileops.contracts.linear_attention import GLACall
 from tileops.linear_attention import GLAChunkBwdOp, GLAChunkFwdOp, GLAFwdOp, GLARecurrentFwdOp
-from tileops_nvidia_h200.linear_attention.gla import recurrent as gla_recurrent
-from tileops_nvidia_h200.linear_attention.gla.chunk_bwd import GLAChunkBwdKernel
-from tileops_nvidia_h200.linear_attention.gla.chunk_fwd import GLAChunkFwdKernel
-from tileops_nvidia_h200.linear_attention.gla.dense_decode import GLADenseDecodeFwdKernel
-from tileops_nvidia_h200.linear_attention.gla.dense_prefill_partitioned import (
-    GLADensePrefillPartitionedKernel,
-)
-from tileops_nvidia_h200.linear_attention.gla.dense_prefill_subchunk import (
-    GLADensePrefillSubchunkKernel,
-)
-from tileops_nvidia_h200.linear_attention.gla.recurrent import GLADecodeFP32Kernel, GLADecodeKernel
-from workloads.device import run_device, run_device_is_cuda
-from workloads.linear_attention.gla import (
+from tileops.validation.workloads.device import run_device, run_device_is_cuda
+from tileops.validation.workloads.linear_attention.gla import (
     GLAChunkwiseCall,
     GLADecodeWorkload,
     GLAFwdWorkload,
@@ -37,8 +24,8 @@ from workloads.linear_attention.gla import (
     gla_recurrent_bwd_torch,
     inference_verification,
 )
-from workloads.numerics import compare_outputs
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 def _chunkwise_call(op_cls, dtype, B, T, H, K, V, BC, scale, **params) -> GLAChunkwiseCall:
@@ -427,52 +414,6 @@ def test_gla_chunk_fwd_feeds_bwd(dtype: torch.dtype) -> None:
     check(workload, bwd_op, do, dfinal_state, q, k, v, g, h)
 
 
-def _transpose_view(tensor: torch.Tensor) -> torch.Tensor:
-    view = tensor.transpose(0, 1).contiguous().transpose(0, 1)
-    assert not view.is_contiguous()
-    return view
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-@pytest.mark.parametrize(("dtype", "seeded"), [(torch.float16, True), (torch.bfloat16, False)])
-def test_gla_chunk_accepts_strided_inputs(dtype: torch.dtype, seeded: bool) -> None:
-    torch.manual_seed(42)
-    shape = (2, 128, 2, 64)
-    state_shape = (2, 2, 64, 64)
-    device = run_device()
-    q, k, v, do = (torch.randn(shape, device=device, dtype=dtype) * 0.1 for _ in range(4))
-    g = -torch.rand(shape, device=device, dtype=dtype)
-    initial = torch.randn(state_shape, device=device) * 0.1 if seeded else None
-    dfinal = torch.randn(state_shape, device=device) * 0.1
-
-    fwd = GLAChunkFwdOp(target=BUILTIN)
-    bwd = GLAChunkBwdOp(has_initial_state=seeded, target=BUILTIN)
-    packed = fwd(q, k, v, g, initial)
-    views = tuple(_transpose_view(tensor) for tensor in (q, k, v, g))
-    initial_view = _transpose_view(initial) if initial is not None else None
-    torch.testing.assert_close(fwd(*views, initial_view), packed, atol=0, rtol=0)
-
-    backward = (do, dfinal, q, k, v, g, packed[2])
-    views = tuple(_transpose_view(tensor) for tensor in backward)
-    torch.testing.assert_close(bwd(*views), bwd(*backward), atol=0, rtol=0)
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-def test_gla_refuses_extents_its_gemms_do_not_tile() -> None:
-    """dim_v=72 splits into 18-column state tiles, which no 8-column MMA tile covers."""
-    B, T, H, K, V = 1, 64, 2, 64, 72
-    q, k, g = (torch.randn(B, T, H, K, device=run_device(), dtype=torch.float16) for _ in range(3))
-    v, do = (torch.randn(B, T, H, V, device=run_device(), dtype=torch.float16) for _ in range(2))
-    with pytest.raises(ValueError, match="dim_v=72"):
-        GLAChunkFwdOp(chunk_size=64)(q, k, v, g)
-    h = torch.zeros(B, 2, H, K, V, device=run_device())
-    dht = torch.zeros(B, H, K, V, device=run_device())
-    with pytest.raises(ValueError, match="dim_v=72"):
-        GLAChunkBwdOp(chunk_size=64)(do, dht, q, k, v, g, h)
-
-
 @pytest.mark.sm89
 @pytest.mark.smoke
 def test_gla_bwd_in_99_kb_of_shared_memory() -> None:
@@ -488,51 +429,6 @@ def test_gla_bwd_in_99_kb_of_shared_memory() -> None:
     _, h = gla_fwd_chunked_torch(q, k, v, g, BC, scale=K**-0.5, with_chunk_states=True)
     workload = _chunkwise_call(GLAChunkBwdOp, torch.float32, B, T, H, K, V, BC, K**-0.5)
     check(workload, GLAChunkBwdOp(chunk_size=BC, scale=K**-0.5), do, dht, q, k, v, g, h)
-
-
-@pytest.mark.sm89
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "chunk_size,dim_v,dtype",
-    [
-        (64, 128, torch.float32),
-        (32, 96, torch.float32),
-        (32, 192, torch.float16),
-    ],
-)
-def test_gla_bwd_refuses_what_99_kb_cannot_hold(
-    chunk_size: int, dim_v: int, dtype: torch.dtype
-) -> None:
-    """Reject both ordinary and compact layouts exceeding 99 KiB before building a kernel."""
-    B, T, H, K, V = 1, 128, 2, 128, dim_v
-    device = run_device()
-    q, k = (torch.randn(B, T, H, K, device=device, dtype=dtype) for _ in range(2))
-    g = -torch.rand(B, T, H, K, device=device, dtype=dtype)
-    v, do = (torch.randn(B, T, H, V, device=device, dtype=dtype) for _ in range(2))
-    h = torch.zeros(B, T // chunk_size + 1, H, K, V, device=device)
-    dht = torch.zeros(B, H, K, V, device=device)
-    op = GLAChunkBwdOp(chunk_size=chunk_size)
-    with pytest.raises(ValueError, match="bytes of shared memory per block"):
-        op(do, dht, q, k, v, g, h)
-    for interface in GLAChunkBwdOp.interfaces:
-        assert not op._entries_built(interface)
-
-
-def _skip_unless_kernel_serves(kernel_cls: type, workload: GLAFwdWorkload) -> None:
-    """Skip when *kernel_cls* declares that it does not serve *workload*'s call on the run device."""
-    call = GLACall(
-        batch=workload.batch,
-        seq_len=workload.seq_len,
-        heads=workload.heads,
-        dim_k=workload.dim_k,
-        dim_v=workload.dim_v,
-        dtype=workload.dtype,
-        device=torch.device(run_device()),
-    )
-    reason = kernel_cls.unavailable(call) or kernel_cls.refusal(call)
-    if reason is not None:
-        pytest.skip(f"{kernel_cls.__name__}: {reason}")
 
 
 # The public GLA inference contract and its in-tree dense-prefill path.
@@ -617,38 +513,18 @@ def test_gla_fwd_roofline_counts_packed_states(seeded: bool) -> None:
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "dtype, seq_len, dim",
+    "dtype,dim,scale,states",
     [
-        pytest.param(torch.float16, 128, 64, marks=pytest.mark.smoke, id="fp16-128-64"),
-        pytest.param(torch.bfloat16, 128, 64, marks=pytest.mark.smoke, id="bf16-128-64"),
-        pytest.param(torch.bfloat16, 128, 128, marks=pytest.mark.full, id="bf16-128-128"),
-        pytest.param(torch.bfloat16, 1024, 64, marks=pytest.mark.full, id="bf16-1024-64"),
+        pytest.param(torch.bfloat16, 64, None, [True], marks=pytest.mark.smoke),
+        pytest.param(torch.float16, 128, None, [True, False], marks=pytest.mark.smoke),
+        pytest.param(torch.bfloat16, 64, 0.3, [True, False], marks=pytest.mark.full),
+        pytest.param(torch.float16, 128, 0.3, [True, False], marks=pytest.mark.full),
     ],
 )
-def test_gla_dense_prefill_matches_fla(dtype: torch.dtype, seq_len: int, dim: int) -> None:
-    torch.manual_seed(2160)
-    workload = GLAFwdWorkload(2, seq_len, 4, dim, dim, dtype, has_initial_state=True)
-    _skip_unless_kernel_serves(GLADensePrefillSubchunkKernel, workload)
-    inputs = workload.gen_inputs()
-    op = GLAFwdOp()
-    check(workload, op, *inputs)
-    check(workload, op, *inputs[:4])
-    inputs[3].mul_(3.0)
-    check(workload, op, *inputs)
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "dtype,dim,scale",
-    [
-        pytest.param(torch.bfloat16, 64, None, marks=pytest.mark.smoke),
-        pytest.param(torch.float16, 128, None, marks=pytest.mark.smoke),
-        pytest.param(torch.bfloat16, 64, 0.3, marks=pytest.mark.full),
-        pytest.param(torch.float16, 128, 0.3, marks=pytest.mark.full),
-    ],
-)
-def test_gla_packed_varlen_matches_fla(dtype: torch.dtype, dim: int, scale: float | None) -> None:
-    """Sequence lengths from one token up, with the state and the host offsets each absent.
+def test_gla_packed_varlen_matches_fla(
+    dtype: torch.dtype, dim: int, scale: float | None, states: list[bool]
+) -> None:
+    """Sequence lengths from one token up, with the state and the host offsets passed or absent.
 
     Two heads is the fewest at which a per-sequence state walk oversubscribes the device at
     width 128 and not at width 64, so the float16 case runs the partitioned walk and the
@@ -670,7 +546,8 @@ def test_gla_packed_varlen_matches_fla(dtype: torch.dtype, dim: int, scale: floa
         torch.randn(len(lengths), heads, dim, dim, device=run_device(), dtype=torch.float32) * 0.1
     )
     op = GLAFwdOp(scale)
-    for state, host in ((seeded, cu_seqlens.cpu()), (None, None)):
+    for passed in states:
+        state, host = (seeded, cu_seqlens.cpu()) if passed else (None, None)
         o, final_state = op(q, k, v, g, state, cu_seqlens, host)
         ref_o, ref_state = chunk_gla(
             q,
@@ -683,27 +560,6 @@ def test_gla_packed_varlen_matches_fla(dtype: torch.dtype, dim: int, scale: floa
             cu_seqlens=cu_seqlens,
         )
         compare_outputs((o, final_state), (ref_o, ref_state), inference_verification(dtype))
-
-
-@pytest.mark.sm89
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_gla_packed_varlen_refuses_offsets_99_kb_cannot_hold() -> None:
-    """SM89 gives a block 99 KB of opt-in shared memory, and the prefill programs hold every
-    sequence's offset, so 16384 sequences at head dim 128 are refused before anything is built."""
-    sequences, heads, dim = 16384, 2, 128
-    device = run_device()
-    q, k, v = (
-        torch.randn(1, 2 * sequences, heads, dim, device=device, dtype=torch.float16)
-        for _ in range(3)
-    )
-    g = -torch.rand(1, 2 * sequences, heads, dim, device=device, dtype=torch.float16)
-    cu_seqlens = torch.arange(0, 2 * sequences + 1, 2, dtype=torch.int64, device=device)
-    op = GLAFwdOp()
-    with pytest.raises(ValueError, match="shared memory per block for 16384 sequences"):
-        op(q, k, v, g, None, cu_seqlens)
-    for interface in GLAFwdOp.interfaces:
-        assert not op._entries_built(interface)
 
 
 @pytest.mark.smoke
@@ -745,85 +601,6 @@ def test_gla_prefill_rows_shorter_than_a_whole_chunk_match_fla() -> None:
     workload = GLAFwdWorkload(2, 100, 4, 64, 64, torch.bfloat16, has_initial_state=True)
     op = GLAFwdOp()
     check(workload, op, *workload.gen_inputs())
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "dtype,has_initial_state,gate_scale",
-    [(torch.bfloat16, True, 1.0), (torch.float16, False, 3.0)],
-)
-def test_gla_long_prefill_uses_partitioned_kernel(
-    dtype: torch.dtype, has_initial_state: bool, gate_scale: float
-) -> None:
-    torch.manual_seed(2160)
-    workload = GLAFwdWorkload(2, 16384, 4, 64, 64, dtype, has_initial_state)
-    _skip_unless_kernel_serves(GLADensePrefillPartitionedKernel, workload)
-    inputs = workload.gen_inputs()
-    inputs[3].mul_(gate_scale)
-    op = GLAFwdOp()
-    check(workload, op, *inputs)
-    assert [type(kernel) for kernel in op.iter_kernels()] == [GLADensePrefillPartitionedKernel]
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-# tune_launch warns "Autotune config ... failed" per candidate and "Autotune of ... ran no
-# candidate" when none builds, then keeps the default; either warning fails the test.
-@pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")
-def test_partitioned_gla_offers_no_search_space_it_cannot_build() -> None:
-    """Tuned mode serves a long prefill with the partitioned kernel's own schedule: it offers no
-    launch keys of the chunked kernel it would inherit."""
-    torch.manual_seed(2160)
-    workload = GLAFwdWorkload(2, 16384, 4, 64, 64, torch.bfloat16, has_initial_state=True)
-    _skip_unless_kernel_serves(GLADensePrefillPartitionedKernel, workload)
-    op = GLAFwdOp()
-    op.request_tune()
-    check(workload, op, *workload.gen_inputs())
-    assert [type(kernel) for kernel in op.iter_kernels()] == [GLADensePrefillPartitionedKernel]
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "dtype,dim,has_initial_state,scale",
-    [
-        pytest.param(torch.float16, 128, True, None, marks=pytest.mark.smoke),
-        pytest.param(torch.bfloat16, 64, False, None, marks=pytest.mark.smoke),
-        pytest.param(torch.bfloat16, 64, True, 0.3, marks=pytest.mark.full),
-    ],
-)
-def test_gla_dense_decode_matches_fla(
-    dtype: torch.dtype, dim: int, has_initial_state: bool, scale: float | None
-) -> None:
-    torch.manual_seed(2174)
-    workload = GLAFwdWorkload(2, 1, 4, dim, dim, dtype, has_initial_state, scale)
-    _skip_unless_kernel_serves(GLADenseDecodeFwdKernel, workload)
-    inputs = workload.gen_inputs()
-    op = GLAFwdOp(scale)
-    # The workload checks FP32 state at 3e-7 and permits one output rounding unit.
-    check(workload, op, *inputs)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_gla_dense_decode_steps_match_one_recurrence() -> None:
-    """Feeding each step's final_state back matches one recurrence over all the steps."""
-    torch.manual_seed(2174)
-    steps = 8
-    workload = GLAFwdWorkload(2, steps, 4, 64, 64, torch.bfloat16, has_initial_state=True)
-    _skip_unless_kernel_serves(
-        GLADenseDecodeFwdKernel, GLAFwdWorkload(2, 1, 4, 64, 64, torch.bfloat16)
-    )
-    q, k, v, g, state = workload.gen_inputs()
-    ref_o, ref_state = workload.ref_program(q, k, v, g, state)
-    op = GLAFwdOp()
-    outputs = []
-    for t in range(steps):
-        o, state = op(*(x[:, t : t + 1] for x in (q, k, v, g)), state)
-        outputs.append(o)
-    compare_outputs(
-        (torch.cat(outputs, dim=1), state), (ref_o, ref_state), workload.verification(q)
-    )
 
 
 class GLADecodeFixture(FixtureBase):
@@ -912,17 +689,6 @@ def test_gla_decode(
     check(workload, op, *workload.gen_inputs())
 
 
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
-def test_gla_decode_accepts_strided_inputs(dtype: torch.dtype) -> None:
-    torch.manual_seed(42)
-    inputs = GLADecodeWorkload(2, 2, 64, 64, dtype).gen_inputs()
-    views = tuple(_transpose_view(tensor) for tensor in inputs)
-    op = GLARecurrentFwdOp(target=BUILTIN)
-    torch.testing.assert_close(op(*views), op(*inputs), atol=0, rtol=0)
-
-
 @GLADecodeSliceFixture
 def test_gla_decode_value_slice(
     batch: int, heads: int, dim_k: int, dim_v: int, dtype: torch.dtype
@@ -1003,75 +769,41 @@ def test_gla_decode_vs_fla(
     compare_outputs((o_tile, s_tile), (o_fla, s_fla.to(dtype)), decode_verification(dtype))
 
 
+def _transpose_view(tensor: torch.Tensor) -> torch.Tensor:
+    view = tensor.transpose(0, 1).contiguous().transpose(0, 1)
+    assert not view.is_contiguous()
+    return view
+
+
 @pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_a_decode_sweep_where_no_candidate_compiles_publishes_nothing(monkeypatch) -> None:
-    """A tuning sweep that times no candidate leaves the untuned decode serving."""
+@pytest.mark.parametrize(("dtype", "seeded"), [(torch.float16, True), (torch.bfloat16, False)])
+def test_gla_chunk_accepts_strided_inputs(dtype: torch.dtype, seeded: bool) -> None:
     torch.manual_seed(42)
-    workload = GLADecodeWorkload(1, 2, 64, 64, torch.float32)
-    op = GLARecurrentFwdOp()
-    op(*workload.gen_inputs())
-    (kernel,) = op.iter_kernels()
-    assert type(kernel) is GLADecodeFP32Kernel
-    untuned = op.kernel_config
-
-    def raising(*args, **kwargs):
-        raise RuntimeError("the build failed")
-
-    monkeypatch.setattr(gla_recurrent, "_gla_decode_fp32_tl", raising)
-    with pytest.warns(RuntimeWarning, match="no successful autotune candidate"):
-        op.request_tune()
-
-    assert op.kernel_config == untuned
-    check(workload, op, *workload.gen_inputs())
-
-
-def _served_decode(dtype: torch.dtype) -> GLARecurrentFwdOp:
-    """The decode op after one call at a small shape."""
-    op = GLARecurrentFwdOp()
-    op(*GLADecodeWorkload(1, 2, 64, 64, dtype).gen_inputs())
-    return op
-
-
-def _chunk_inputs() -> tuple:
-    """``(q, k, v, g, do)`` of one fp16 row of two 64-token chunks over two heads."""
-    B, T, H, K, V = 1, 128, 2, 64, 64
+    shape = (2, 128, 2, 64)
+    state_shape = (2, 2, 64, 64)
     device = run_device()
-    q, k = (torch.randn(B, T, H, K, device=device, dtype=torch.float16) * 0.1 for _ in range(2))
-    v, do = (torch.randn(B, T, H, V, device=device, dtype=torch.float16) * 0.1 for _ in range(2))
-    g = -torch.rand(B, T, H, K, device=device, dtype=torch.float16)
-    return q, k, v, g, do
+    q, k, v, do = (torch.randn(shape, device=device, dtype=dtype) * 0.1 for _ in range(4))
+    g = -torch.rand(shape, device=device, dtype=dtype)
+    initial = torch.randn(state_shape, device=device) * 0.1 if seeded else None
+    dfinal = torch.randn(state_shape, device=device) * 0.1
+
+    fwd = GLAChunkFwdOp()
+    bwd = GLAChunkBwdOp(has_initial_state=seeded)
+    packed = fwd(q, k, v, g, initial)
+    views = tuple(_transpose_view(tensor) for tensor in (q, k, v, g))
+    initial_view = _transpose_view(initial) if initial is not None else None
+    torch.testing.assert_close(fwd(*views, initial_view), packed, atol=0, rtol=0)
+
+    backward = (do, dfinal, q, k, v, g, packed[2])
+    views = tuple(_transpose_view(tensor) for tensor in backward)
+    torch.testing.assert_close(bwd(*views), bwd(*backward), atol=0, rtol=0)
 
 
-def _served_chunk_fwd() -> GLAChunkFwdOp:
-    """The chunked forward op after one call."""
-    q, k, v, g, _ = _chunk_inputs()
-    op = GLAChunkFwdOp(chunk_size=64, scale=0.125)
-    op(q, k, v, g)
-    return op
-
-
-def _served_chunk_bwd() -> GLAChunkBwdOp:
-    """The chunked backward op after one call, on the reference forward's chunk states."""
-    q, k, v, g, do = _chunk_inputs()
-    _, h = gla_fwd_chunked_torch(q, k, v, g, 64, scale=0.125, with_chunk_states=True)
-    dht = torch.zeros(1, 2, 64, 64, device=q.device, dtype=torch.float32)
-    op = GLAChunkBwdOp(chunk_size=64, scale=0.125)
-    op(do, dht, q, k, v, g, h)
-    return op
-
-
-# Calls whose kernel runs its own tuning loop: the kernel the op serves the call with, and the
-# op after serving it once.
-_TUNING_LOOPS = [
-    pytest.param(GLADecodeKernel, lambda: _served_decode(torch.bfloat16), id="gla-decode"),
-    pytest.param(GLADecodeFP32Kernel, lambda: _served_decode(torch.float32), id="gla-decode-fp32"),
-    pytest.param(GLAChunkFwdKernel, _served_chunk_fwd, id="gla-chunk-fwd"),
-    pytest.param(GLAChunkBwdKernel, _served_chunk_bwd, id="gla-chunk-bwd"),
-]
-
-
-(
-    test_a_linear_attention_sweep_keeps_the_lowest_busy_reading,
-    test_a_linear_attention_sweep_fails_when_no_reading_can_be_taken,
-) = sweep_tests(_TUNING_LOOPS)
+@pytest.mark.smoke
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_gla_decode_accepts_strided_inputs(dtype: torch.dtype) -> None:
+    torch.manual_seed(42)
+    inputs = GLADecodeWorkload(2, 2, 64, 64, dtype).gen_inputs()
+    views = tuple(_transpose_view(tensor) for tensor in inputs)
+    op = GLARecurrentFwdOp()
+    torch.testing.assert_close(op(*views), op(*inputs), atol=0, rtol=0)

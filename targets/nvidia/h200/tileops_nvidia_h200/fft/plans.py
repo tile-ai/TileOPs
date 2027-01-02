@@ -11,7 +11,7 @@ import math
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
+from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops_nvidia_h200.fft._passes import (
     _factor_passes,
     _factor_radix,

@@ -7,7 +7,7 @@ from tileops.contracts.gemm import (
     GroupedGEMMCall,
     GroupedGEMMFwdInterface,
 )
-from tileops_nvidia_h200.gemm.grouped.entry import grouped_gemm_entry
+from tileops_nvidia_h200.gemm.grouped.general import grouped_gemm_entry
 from tileops_nvidia_h200.gemm.persistent.heuristics import GEMMType
 from tileops_nvidia_h200.gemm.persistent.template import GEMMTemplate
 from tileops_nvidia_h200.gemm.persistent.wrapper import TemplateKernel

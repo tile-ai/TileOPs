@@ -3,7 +3,6 @@
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLASHINFER_TAG,
     TORCH_COMPILE_TAG,
@@ -11,10 +10,11 @@ from benchmarks.baselines import (
     compiled_reference,
     flashinfer_op,
     private_float32_logits,
-    private_inputs,
     vllm_op,
 )
 from tileops.sampling import TopKTopPMaskFwdOp
+from tileops.validation import api as bench
+from tileops.validation.api import private_inputs
 
 
 @pytest.mark.parametrize("case", bench.cases(TopKTopPMaskFwdOp))

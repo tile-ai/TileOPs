@@ -3,15 +3,10 @@ and vLLM's multimodal embedding merge."""
 
 import pytest
 
-from benchmarks import api as bench
-from benchmarks.baselines import (
-    TORCH_COMPILE_TAG,
-    VLLM_TAG,
-    compiled_reference,
-    private_inputs,
-    vllm_op,
-)
+from benchmarks.baselines import TORCH_COMPILE_TAG, VLLM_TAG, compiled_reference, vllm_op
 from tileops.indexing import MaskedScatterFwdOp
+from tileops.validation import api as bench
+from tileops.validation.api import private_inputs
 
 
 @pytest.mark.parametrize("case", bench.cases(MaskedScatterFwdOp))

@@ -11,12 +11,23 @@ from tileops.contracts.gemm import (
     GroupedGEMMCall,
     GroupedGEMMFwdInterface,
 )
-from tileops_nvidia_h200.gemm.grouped.entry import grouped_gemm_entry
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
 
 __all__ = [
     "GroupedGEMMKernel",
+    "grouped_gemm_entry",
 ]
+
+
+def grouped_gemm_entry(cls: type, call: GroupedGEMMCall) -> Entry:
+    """The entry for a grouped-GEMM candidate: all take the same construction arguments."""
+    args = (call.numel, call.num_experts, call.n, call.k, call.dtype)
+    options = {
+        "transpose_a": call.transpose_a,
+        "transpose_b": call.transpose_b,
+        "device_index": call.device_index,
+    }
+    return (*args, *options.values()), lambda: cls(*args, **options)
 
 
 @target_cache(maxsize=32)

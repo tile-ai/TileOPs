@@ -3,30 +3,11 @@
 import pytest
 import torch
 
-from tests.ops.layer_norm_helpers import (
-    assert_raw_sums_fail,
-    check_held_launch,
-    far_case,
-    outlier_case,
-    outlier_rows,
-    warp_leads,
-)
-from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring, smoke_first
+from tests.workload_test_base import FixtureBase, check, misaligned
 from tileops._ops.norm.ada_layer_norm import AdaLayerNormFwdOp
 from tileops._ops.norm.ada_layer_norm_zero import AdaLayerNormZeroFwdOp
-from tileops._utils import device_facts
-from tileops.backend import BUILTIN
-from tileops_nvidia_h200.norm.ada_layer_norm import AdaLayerNormKernel, AdaLayerNormZeroKernel
-from tileops_nvidia_h200.norm.layer_norm_held import (
-    AdaLayerNormHeldKernel,
-    AdaLayerNormZeroHeldKernel,
-)
-from workloads.norm import (
-    AdaLayerNormFarFromZeroWorkload,
-    AdaLayerNormOutlierLeadWorkload,
+from tileops.validation.workloads.norm import (
     AdaLayerNormWorkload,
-    AdaLayerNormZeroFarFromZeroWorkload,
-    AdaLayerNormZeroOutlierLeadWorkload,
     AdaLayerNormZeroWorkload,
 )
 
@@ -63,7 +44,6 @@ def test_ada_layer_norm_op(m: int, n: int, dtype: torch.dtype) -> None:
     check(workload, op, *workload.gen_inputs())
 
 
-@pytest.mark.in_tree_kernels
 @pytest.mark.smoke
 @pytest.mark.parametrize("zero", [False, True], ids=["ada", "ada-zero"])
 @pytest.mark.parametrize(
@@ -75,149 +55,8 @@ def test_ada_layer_norm_kernel_handles_natural_unaligned_shape(
 ) -> None:
     m, n = 16, 1152
     workload = (AdaLayerNormZeroWorkload if zero else AdaLayerNormWorkload)(m, n, dtype)
-    op = (AdaLayerNormZeroFwdOp if zero else AdaLayerNormFwdOp)(eps=workload.eps, target=BUILTIN)
+    op = (AdaLayerNormZeroFwdOp if zero else AdaLayerNormFwdOp)(eps=workload.eps)
     check(workload, op, *workload.gen_inputs())
-
-
-def _gated(gated, case):
-    """*case*, a `far_case` or `outlier_case`, for the gated variant or not."""
-    variant = "ada-zero" if gated else "ada"
-    return pytest.param(gated, *case.values, marks=case.marks, id=f"{variant}-{case.id}")
-
-
-def _far_case(gated, rows, n, kernel, dtype, row, mark):
-    return _gated(gated, far_case(rows, n, kernel, dtype, row, mark))
-
-
-# (rows, or rows an SM when a float, n, kernel): "held" holds a row in registers, padded
-# (1152) and aligned (4096); "fragment" serves rows that queue past a thread's registers,
-# aligned (16384) and padded (16000). The gated variant shares the statistics: one case a
-# kernel and width.
-_ADA_FAR_CASES = smoke_first(
-    [
-        *[
-            _far_case(False, 4, n, "held", dtype, row, pytest.mark.smoke)
-            for n, dtype, row in [
-                (1152, torch.float32, "huge"),
-                (1152, torch.bfloat16, "huge"),
-            ]
-        ],
-        *[
-            _far_case(False, 4, n, "held", dtype, row, pytest.mark.full)
-            for n, dtype, row in [
-                (1152, torch.float32, "constant"),
-                (1152, torch.float32, "noisy"),
-                (4096, torch.float32, "noisy"),
-                (4096, torch.bfloat16, "huge"),
-            ]
-        ],
-        _far_case(True, 4, 1152, "held", torch.float32, "huge", pytest.mark.full),
-        _far_case(True, 4, 4096, "held", torch.float32, "noisy", pytest.mark.smoke),
-        _far_case(False, 4, 4096, "held", torch.float32, "constant", pytest.mark.full),
-        *[
-            _far_case(False, 2.0, n, "fragment", dtype, row, pytest.mark.full)
-            for n, dtype, row in [
-                (16384, torch.float32, "constant"),
-                (16384, torch.float32, "noisy"),
-                (16384, torch.float32, "huge"),
-                (16384, torch.bfloat16, "huge"),
-                (16000, torch.float32, "noisy"),
-                (16000, torch.float32, "huge"),
-            ]
-        ],
-        _far_case(True, 2.0, 16384, "fragment", torch.float32, "constant", pytest.mark.full),
-        _far_case(True, 2.0, 16000, "fragment", torch.float32, "huge", pytest.mark.full),
-        _far_case(False, 4, 1152, "held", torch.float32, "wide_spread", pytest.mark.full),
-        _far_case(True, 2.0, 16000, "fragment", torch.float32, "wide_spread", pytest.mark.full),
-    ],
-)
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("gated, rows, n, kernel, dtype, row", _ADA_FAR_CASES)
-def test_ada_layer_norm_normalizes_rows_far_from_zero(gated, rows, n, kernel, dtype, row) -> None:
-    m = outlier_rows(rows)
-    workload_cls = AdaLayerNormZeroFarFromZeroWorkload if gated else AdaLayerNormFarFromZeroWorkload
-    workload = workload_cls(m, n, dtype, row=row)
-    op = (AdaLayerNormZeroFwdOp if gated else AdaLayerNormFwdOp)()
-    check(workload, op, *workload.gen_inputs())
-    (built,) = op.iter_kernels()
-    held = AdaLayerNormZeroHeldKernel if gated else AdaLayerNormHeldKernel
-    assert isinstance(built, held) == (kernel == "held")
-
-
-def _outlier_case(gated, rows, n, kernel, leads, mark):
-    return _gated(gated, outlier_case(rows, n, kernel, leads, mark))
-
-
-# (rows, n, kernel, leads), as `test_layer_norm_normalizes_rows_with_an_outlier_lead` reads
-# them; "fragment" serves rows queued past a thread's registers, aligned (16384) and padded
-# (16000). The gated variant takes the held kernel alone and queued, where it reads its gate
-# late.
-_ADA_OUTLIER_CASES = [
-    *[_outlier_case(gated, 4, 4096, "split", "row", pytest.mark.smoke) for gated in (False, True)],
-    *[
-        _outlier_case(False, rows, n, kernel, leads, pytest.mark.full)
-        for rows, n, kernel, leads in [
-            (1, 262144, "split", "warps"),
-            (2.0, 6144, "queued", "row"),
-            (2.0, 16384, "fragment", "row"),
-            (2.0, 16000, "fragment", "row"),
-        ]
-    ],
-    _outlier_case(True, 2.0, 6144, "queued", "row", pytest.mark.full),
-]
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("gated, rows, n, kernel, leads", _ADA_OUTLIER_CASES)
-def test_ada_layer_norm_normalizes_rows_with_an_outlier_lead(gated, rows, n, kernel, leads) -> None:
-    m, dtype = outlier_rows(rows), torch.float32
-    held = AdaLayerNormZeroHeldKernel if gated else AdaLayerNormHeldKernel
-    check_held_launch(held, kernel, m, n, dtype)
-    positions = (0,) if leads == "row" else warp_leads(held, m, n, dtype)
-    workload_cls = AdaLayerNormZeroOutlierLeadWorkload if gated else AdaLayerNormOutlierLeadWorkload
-    workload = workload_cls(m, n, dtype, leads=positions)
-    op = (AdaLayerNormZeroFwdOp if gated else AdaLayerNormFwdOp)()
-    inputs = workload.gen_inputs()
-    assert_raw_sums_fail(inputs[0])
-    check(workload, op, *inputs)
-    (built,) = op.iter_kernels()
-    assert isinstance(built, held) == (kernel != "fragment")
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "gated",
-    [pytest.param(False, marks=pytest.mark.smoke), pytest.param(True, marks=pytest.mark.full)],
-    ids=["ada", "ada-zero"],
-)
-def test_ada_layer_norm_fragment_prefetches_rows_with_an_outlier_lead(gated) -> None:
-    # The held kernel serves 3000-wide fp32 rows; the fragment kernel, made to take them,
-    # prefetches the modulation of a padded row that fits shared memory.
-    class Queued(AdaLayerNormZeroHeldKernel if gated else AdaLayerNormHeldKernel):
-        @classmethod
-        def _queued_past_registers(cls, *args) -> bool:
-            return True
-
-    op_cls = AdaLayerNormZeroFwdOp if gated else AdaLayerNormFwdOp
-    fragment = AdaLayerNormZeroKernel if gated else AdaLayerNormKernel
-
-    class Prefetched(fragment):
-        general = False
-        preferred_over = frozenset(op_cls.kernel_types)
-        _held = Queued
-
-    op = op_preferring(op_cls, "ada_layer_norm_prefetched", Prefetched)
-    n = 3000
-    workload_cls = AdaLayerNormZeroOutlierLeadWorkload if gated else AdaLayerNormOutlierLeadWorkload
-    workload = workload_cls(2 * device_facts().sm_count, n, torch.float32, leads=(0,))
-    inputs = workload.gen_inputs()
-    assert_raw_sums_fail(inputs[0])
-    check(workload, op, *inputs)
-    (built,) = op.iter_kernels()
-    assert isinstance(built, Prefetched)
-    assert built.use_cp_async
 
 
 @pytest.mark.smoke
@@ -252,6 +91,8 @@ def test_ada_layer_norm_under_tuning(tune: bool) -> None:
     op = AdaLayerNormFwdOp(eps=workload.eps)
     if tune:
         op.request_tune()
+        # The first call tunes and returns the untuned result; the check reads the tuned one.
+        op(*workload.gen_inputs())
     check(workload, op, *workload.gen_inputs())
 
 
@@ -261,6 +102,8 @@ def test_ada_layer_norm_zero_under_tuning(tune: bool) -> None:
     op = AdaLayerNormZeroFwdOp(eps=workload.eps)
     if tune:
         op.request_tune()
+        # The first call tunes and returns the untuned result; the check reads the tuned one.
+        op(*workload.gen_inputs())
     check(workload, op, *workload.gen_inputs())
 
 

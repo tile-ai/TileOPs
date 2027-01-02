@@ -15,7 +15,8 @@ import tilelang
 import tilelang.language as T
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E, MAX_BLOCK_THREADS, WARP_LANES, WARP_SHUFFLE_STAGES
+from tileops._kernels.constants import LOG2E
+from tileops_nvidia_h200.constants import MAX_BLOCK_THREADS, WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops_nvidia_h200.linear_attention.prefill_common import L2NORM_EPS, softplus
 from tileops_nvidia_h200.state_pool import state_pool_type, state_row
 

@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-import workloads.device
-from tests import conftest
-from tests.conftest import (
+import tileops.validation.workloads.device
+from tests import plugin
+from tests.plugin import (
     _DROPPED,
     UnservedError,
     _cuda_only_errors,
@@ -79,8 +79,8 @@ def test_an_in_tree_kernel_in_tests_ops_is_marked_in_tree_kernels():
 @pytest.fixture
 def checking_claims_off_cuda(monkeypatch):
     """A cpu run with ``--tileops-cuda-only-must-fail``."""
-    monkeypatch.setattr(conftest, "_cuda_only_must_fail", True)
-    monkeypatch.setattr(workloads.device, "_device", "cpu")
+    monkeypatch.setattr(plugin, "_cuda_only_must_fail", True)
+    monkeypatch.setattr(tileops.validation.workloads.device, "_device", "cpu")
 
 
 def test_checking_the_claims_keeps_only_cuda_only_tests_each_expected_to_fail(
@@ -233,7 +233,7 @@ def test_a_refusal_the_shared_verifier_renames_is_still_the_test_target_s():
 @pytest.fixture
 def run_target_backend(monkeypatch):
     """A run under ``--tileops-target backend``."""
-    monkeypatch.setattr(conftest, "_run_target", "backend")
+    monkeypatch.setattr(plugin, "_run_target", "backend")
 
 
 def _not_served(target: str) -> OpNotServedError:
@@ -261,12 +261,12 @@ def test_an_op_another_target_does_not_serve_fails(run_target_backend):
 
 
 def test_the_run_s_target_is_the_one_the_root_conftest_pins():
-    assert conftest._run_target == default_target()
+    assert plugin._run_target == default_target()
 
 
 def test_a_renamed_refusal_in_a_detect_run_fails(monkeypatch):
     """The renamed error carries no target, so it must not match a run with none pinned."""
-    monkeypatch.setattr(conftest, "_run_target", None)
+    monkeypatch.setattr(plugin, "_run_target", None)
     original = _not_served("acme")
     try:
         raise type(original)(f"SigmoidFwdOp: {original}") from original
@@ -297,8 +297,8 @@ def test_an_unvalidated_cuda_only_test_is_not_a_failed_claim(checking_claims_off
 @pytest.fixture
 def run_on_sm90(monkeypatch):
     """A run on a compute capability 9.0 device, with no architecture-marked skip recorded."""
-    monkeypatch.setattr(conftest, "_run_capability", lambda: (9, 0))
-    monkeypatch.setattr(conftest, "_arch_skipped", defaultdict(list))
+    monkeypatch.setattr(plugin, "_run_capability", lambda: (9, 0))
+    monkeypatch.setattr(plugin, "_arch_skipped", defaultdict(list))
 
 
 def _finish(*reports: pytest.TestReport) -> None:

@@ -1,13 +1,11 @@
-import re
-
 import pytest
 import torch
 
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import FixtureBase, check
 from tileops.attention import FP8LightningIndexerFwdOp
-from workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkload
-from workloads.device import run_device
+from tileops.validation.workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkload
+from tileops.validation.workloads.device import run_device
 
 
 @pytest.mark.smoke
@@ -180,24 +178,6 @@ def test_indexer_signed_external_key_scales(queries, keys, heads, index_dim, gro
     check(workload, FP8LightningIndexerFwdOp(), q, k, weights, starts, ends, scales)
 
 
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.sm90
-def test_indexer_loads_windows_and_weights_unguarded() -> None:
-    """The warp-specialized program builds without TileLang's bounds check, whose clamped
-    window and weight indices need none: no window bound or head weight is loaded into a
-    variable of its own under a bounds test, the form the check lowers such a load to. One
-    query, whose block's keys split over many CTAs."""
-    workload = FP8LightningIndexerWorkload(1, 1, 64, 128, 16384, 1)
-    op = FP8LightningIndexerFwdOp()
-    check(workload, op, *workload.gen_weight_boundary_inputs())
-    (kernel,) = op._entries_built("fp8_lightning_indexer").values()
-    source = kernel.program(kernel._compile).get_kernel_source()
-    assert "CuSeqLenKS[" in source and "Weights[" in source
-    assert not re.search(r"=\s*(CuSeqLenKS|CuSeqLenKE|Weights)\[", source)
-
-
-@pytest.mark.in_tree_kernels
 @pytest.mark.sm90
 @pytest.mark.parametrize(
     "groups",
@@ -207,8 +187,6 @@ def test_indexer_loads_windows_and_weights_unguarded() -> None:
     ],
 )
 def test_indexer_assumes_nonnegative_external_scales(groups) -> None:
-    from tileops.backend import BUILTIN
-
     workload = FP8LightningIndexerWorkload(1, 8, 64, 128, 128, groups)
     q, k, weights, starts, ends, scales = workload.gen_weight_boundary_inputs()
     q.fill_(1)
@@ -216,7 +194,7 @@ def test_indexer_assumes_nonnegative_external_scales(groups) -> None:
     weights.fill_(1)
     scales.fill_(0.5)
     scales[:, 1::2] = 0
-    op = FP8LightningIndexerFwdOp(assume_nonnegative_scale=True, target=BUILTIN)
+    op = FP8LightningIndexerFwdOp(assume_nonnegative_scale=True)
     check(workload, op, q, k, weights, starts, ends, scales)
 
 

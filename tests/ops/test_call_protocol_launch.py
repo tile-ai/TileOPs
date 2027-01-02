@@ -7,16 +7,12 @@ stream and the outputs belong to each call.
 import pytest
 import torch
 
-from tests.workload_test_base import check
 from tileops._ops.elementwise import SiLUFwdOp
-from tileops.backend import BUILTIN
-from tileops.gemm import GEMMFwdOp
-from workloads.device import run_device
-from workloads.elementwise import UnaryActivationCase
-from workloads.gemm import GEMMWorkload
-from workloads.numerics import compare_outputs
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import UnaryActivationCase
+from tileops.validation.workloads.numerics import compare_outputs
 
-pytestmark = [pytest.mark.smoke, pytest.mark.in_tree_kernels]
+pytestmark = pytest.mark.smoke
 
 _N = 4096
 
@@ -26,7 +22,7 @@ _CASE = UnaryActivationCase(_N, torch.bfloat16, "SiLUFwdOp")
 
 def _warm_silu(*values: float) -> tuple:
     """A warmed SiLU op, and an input of length ``_N`` per value in *values*."""
-    op = SiLUFwdOp(target=BUILTIN)
+    op = SiLUFwdOp()
     op(torch.zeros(_N, dtype=torch.bfloat16, device=run_device()))
     return op, *(torch.full((_N,), v, dtype=torch.bfloat16, device=run_device()) for v in values)
 
@@ -44,6 +40,7 @@ def test_a_warm_call_on_a_misaligned_slice_of_the_same_layout_is_correct():
     _verify(op(shifted), shifted)
 
 
+@pytest.mark.in_tree_kernels
 def test_a_warm_call_runs_on_the_current_stream():
     """The stream is the caller's on each launch: work queued before the call on a side
     stream is ordered before the kernel."""
@@ -64,32 +61,3 @@ def test_outputs_kept_alive_are_not_reused_by_later_calls():
     outputs = [op(x) for x in inputs]
     for x, y in zip(inputs, outputs, strict=True):
         _verify(y, x)
-
-
-@pytest.mark.sm90
-def test_a_published_decomposition_serves_the_next_call_and_its_capture():
-    """A configuration naming another decomposition is launched from its own programs on
-    the next call, and a graph captured afterwards replays them. The decomposition,
-    ``simple``, is one the SM90 GEMM kernel builds."""
-    workload = GEMMWorkload(256, 256, 512, torch.bfloat16, False, True)
-    a, b = workload.gen_inputs()
-    op = GEMMFwdOp(trans_b=True, target=BUILTIN)
-    op(a, b)
-    (kernel,) = op.iter_kernels()
-    warmed = kernel._generation  # held, so no new program takes the id of one of its own
-    warm = set(map(id, warmed.programs.values()))
-    simple = {"simple": True, "block_m": 64, "block_n": 64, "block_k": 64, "num_stages": 2}
-    kernel.config = {**kernel.config, **simple}
-    published = kernel._generation
-    check(workload, op, a, b)
-    # The call compiled its launch into the published generation, from nothing held before.
-    launched = set(map(id, published.programs.values()))
-    assert launched and not launched & warm
-    torch.cuda.synchronize()
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        y = op(a, b)
-    a.copy_(torch.randn_like(a))
-    graph.replay()
-    torch.cuda.synchronize()
-    compare_outputs(y, workload.ref_program(a, b), workload.verification(a, b))

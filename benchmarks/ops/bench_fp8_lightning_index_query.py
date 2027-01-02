@@ -6,9 +6,9 @@ roundings kept; none of the libraries in ``benchmarks.baselines`` computes this 
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import TORCH_COMPILE_TAG, compiled_reference
 from tileops.attention import FP8LightningIndexQueryFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(FP8LightningIndexQueryFwdOp))

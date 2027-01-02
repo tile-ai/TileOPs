@@ -1,8 +1,11 @@
 """Verdict logic of scripts/validate_roofline_bytes.py (roofline.md §4.5)."""
 
+import json
+
 import pytest
 
 from scripts import validate_roofline_bytes as audit
+from tileops.manifest import load_manifest
 
 pytestmark = pytest.mark.smoke
 
@@ -127,3 +130,28 @@ class TestExitCode:
         """Green is an allowlist: a run whose rows carry a spelling this file does
         not know has not been judged, whatever that spelling was meant to say."""
         assert audit.exit_code({"PASS": 2, "EXEMPTED": 1}) == 1
+
+
+def test_the_audited_calls_take_each_form_of_an_argument():
+    """Clamp takes each bound as a tensor, a scalar or neither: six forms over its rows."""
+    entry = load_manifest()["ClampFwdOp"]
+    picked = audit._pick_workloads("ClampFwdOp", entry)
+    forms = {str(audit._call("ClampFwdOp", entry, r, json.loads(c)).members) for r, c in picked}
+    assert len(picked) == len(forms) == 6
+
+
+def test_the_audited_calls_take_each_layout_a_formula_prices_apart():
+    """The expert GEMM's rows are counted by its layout's constructor and packing, and its
+    first rows are all masked."""
+    name = "MoEGroupedGEMMFP8FwdOp"
+    entry = load_manifest()[name]
+
+    def layouts(cases):
+        return {
+            repr(audit._mode(audit._call(name, entry, r, c).params["layout"])) for r, c in cases
+        }
+
+    every = [(r, c) for r in entry["workloads"] for c in r.get("dtype_cases") or [{}]]
+    picked = [(r, json.loads(c)) for r, c in audit._pick_workloads(name, entry)]
+    assert len(layouts(every[:6])) == 1
+    assert layouts(picked) == layouts(every)

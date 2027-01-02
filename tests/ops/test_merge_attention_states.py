@@ -7,7 +7,7 @@ from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
 from tileops.attention import MergeAttentionStatesFwdOp
-from workloads.attention.merge_states import MergeAttentionStatesWorkload
+from tileops.validation.workloads.attention.merge_states import MergeAttentionStatesWorkload
 
 
 @pytest.mark.parametrize(

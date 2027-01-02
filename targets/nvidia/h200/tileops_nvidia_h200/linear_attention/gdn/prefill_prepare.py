@@ -16,7 +16,7 @@ from tileops_nvidia_h200.linear_attention.prefill_common import (
     step_size,
     token_tensor,
 )
-from tileops_nvidia_h200.state_pool import state_pool_type, state_row
+from tileops_nvidia_h200.state_pool import history_argument, state_pool_type, state_row
 
 
 @target_cache(maxsize=32)
@@ -560,7 +560,7 @@ def correct_initial_states(
         slots = (
             ()
             if state_indices is None
-            else (state_indices, state_indices if history is None else history.view(torch.uint8))
+            else (state_indices, history_argument(state_indices, history))
         )
         program(
             raw_h0,

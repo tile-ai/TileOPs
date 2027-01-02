@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import torch
 
-from tileops._kernels.constants import MAX_GRID_YZ_BLOCKS
+from tileops_nvidia_h200.constants import MAX_GRID_YZ_BLOCKS
 
 
 def flat(t):

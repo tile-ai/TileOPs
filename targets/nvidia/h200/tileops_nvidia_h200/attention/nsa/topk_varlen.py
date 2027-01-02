@@ -6,9 +6,10 @@ import torch
 from tilelang import language as T
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import LOG2E, WARP_LANES
+from tileops._kernels.constants import LOG2E
 from tileops._kernels.kernel_base import Kernel
 from tileops.contracts.attention import NSACall, NSATopKFwdInterface
+from tileops_nvidia_h200.constants import WARP_LANES
 
 
 @target_cache(maxsize=32)

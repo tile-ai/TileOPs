@@ -93,7 +93,7 @@ LayerNormFwdOp:
 AdaLayerNormFwdOp:
   family: norm
   status: implemented
-  ref_api: workloads.norm.AdaLayerNormWorkload.ref_program
+  ref_api: tileops.validation.workloads.norm.AdaLayerNormWorkload.ref_program
   signature:
     forall: {B: Shape, N: Dim, T: "DType[float32 | float16 | bfloat16]"}
     params:
@@ -116,7 +116,7 @@ AdaLayerNormFwdOp:
 AdaLayerNormZeroFwdOp:
   family: norm
   status: implemented
-  ref_api: workloads.norm.AdaLayerNormZeroWorkload.ref_program
+  ref_api: tileops.validation.workloads.norm.AdaLayerNormZeroWorkload.ref_program
   signature:
     forall: {B: Shape, N: Dim, T: "DType[float32 | float16 | bfloat16]"}
     params:
@@ -450,7 +450,7 @@ FusedRMSNormRoPEFwdOp:
   # (FP8QuantPerTokenGroupFwdOp, use_ue8m0). Each stage rounds to bfloat16.
   family: norm
   status: implemented
-  ref_api: workloads.norm.fused_rms_norm_rope
+  ref_api: tileops.validation.workloads.norm.fused_rms_norm_rope
   signature:
     forall: {S: Dim, H: Dim, D: Dim, P: Dim, Rh: Dim}
     params:
@@ -490,7 +490,7 @@ RMSNormGatedFwdOp:
   # to x's dtype.
   family: norm
   status: implemented
-  ref_api: workloads.norm.rms_norm_gated
+  ref_api: tileops.validation.workloads.norm.rms_norm_gated
   signature:
     forall: {B: Shape, N: Dim, T: "DType[float16 | bfloat16 | float32]", W: "DType[float16 | bfloat16 | float32]", Wb: "DType[float16 | bfloat16 | float32]", Z: "DType[float16 | bfloat16 | float32]"}
     params:

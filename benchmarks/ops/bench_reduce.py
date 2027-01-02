@@ -13,7 +13,6 @@ from collections.abc import Callable
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     FLAGGEMS_TAG,
     TORCH_COMPILE_TAG,
@@ -31,6 +30,7 @@ from tileops.reduction import (
     VarFwdOp,
     VarMeanFwdOp,
 )
+from tileops.validation import api as bench
 
 
 def _bench(op_cls: type, case: bench.Case, flaggems_fn: Callable | None = None) -> None:

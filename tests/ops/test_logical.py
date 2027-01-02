@@ -8,9 +8,8 @@ import torch
 
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.elementwise import LogicalAndFwdOp, LogicalNotFwdOp, LogicalOrFwdOp
-from tileops_nvidia_h200.elementwise._base import UnaryKernel
-from workloads.device import run_device
-from workloads.elementwise import LogicalCase, LogicalNotWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import LogicalCase, LogicalNotWorkload
 
 
 class LogicalOpFixture(FixtureBase):
@@ -144,21 +143,6 @@ def test_logical_not(n_total: int, dtype: torch.dtype) -> None:
     workload = LogicalNotWorkload(n_total, dtype)
     op = LogicalNotFwdOp()
     check(workload, op, *workload.gen_inputs())
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("dtype,tail", [(torch.bool, 0), (torch.bool, 3), (torch.int8, 0)])
-def test_logical_not_near_one_wave(tail: int, dtype: torch.dtype) -> None:
-    """Bool vector loads, a partial block and the int8 fallback match torch."""
-    props = torch.cuda.get_device_properties(run_device())
-    resident = props.multi_processor_count * props.max_threads_per_multi_processor
-    run = 256 * 64
-    n_total = 20 * resident // run * run
-    if not UnaryKernel.fits_l2_budget(n_total, 2, props.L2_cache_size):
-        pytest.skip("twenty elements per resident thread exceed three quarters of this L2")
-    workload = LogicalNotWorkload(n_total + tail, dtype)
-    check(workload, LogicalNotFwdOp(), *workload.gen_inputs())
 
 
 # The integral and bool dtypes of the binary logical ops; the float ones are covered above.

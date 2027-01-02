@@ -7,9 +7,9 @@ compiled. cumprod has no flag_gems entry point in 5.0.2.
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import FLAGGEMS_TAG, TORCH_COMPILE_TAG, compiled_reference, flaggems_op
 from tileops.reduction import CumprodFwdOp, CumsumFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(CumsumFwdOp))

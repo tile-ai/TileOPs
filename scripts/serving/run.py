@@ -441,8 +441,9 @@ def _terminated(*_) -> None:
 def run_target(
     name: str, model_root: Path, output_dir: Path, run_id: str, commit: str, history: list[dict]
 ) -> dict:
-    """Run target *name* on its checkpoint under *model_root*, writing ``result.json``, ``run.log`` and the server logs to
-    *output_dir*. A failure ends the run, not the caller: it is the result's ``run.error``."""
+    """Run target *name* on its checkpoint under *model_root*, writing ``result.json``, ``run.log``
+    and the server logs to *output_dir*. A failure ends the run, not the caller: it is the
+    result's ``run.error``."""
     output_dir.mkdir(parents=True, exist_ok=True)
     run = Run(name, model_root, output_dir, run_id, commit)
     run.save()

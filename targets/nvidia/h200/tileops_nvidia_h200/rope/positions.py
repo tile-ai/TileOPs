@@ -16,18 +16,14 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import (
-    MAX_BLOCK_THREADS,
-    MAX_GRID_YZ_BLOCKS,
-    VECTOR_ACCESS_BYTES,
-    WARP_LANES,
-)
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
 from tileops.contracts.rope import (
     RoPECall,
     RoPENeoxPositionIdsFwdInterface,
     RoPENonNeoxFwdInterface,
 )
+from tileops_nvidia_h200.constants import MAX_BLOCK_THREADS, MAX_GRID_YZ_BLOCKS, WARP_LANES
 
 __all__ = [
     "RoPENeoxPositionIdsKernel",

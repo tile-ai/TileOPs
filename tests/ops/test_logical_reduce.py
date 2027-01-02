@@ -13,9 +13,13 @@ from tileops._ops.reduction import (
     CountNonzeroFwdOp,
 )
 from tileops.backend import BUILTIN
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.reduction import LogicalReduceCase, reduction_reference, reduction_verification
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.reduction import (
+    LogicalReduceCase,
+    reduction_reference,
+    reduction_verification,
+)
 
 
 class LogicalReduceBasicFixture(FixtureBase):
@@ -142,24 +146,20 @@ def test_logical_reduce_edge_axes_in_own_layout(op_kind: str, dtype: torch.dtype
 
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
-    "op_kind, dtype, tune",
+    "op_kind, dtype",
     [
-        pytest.param("all", torch.bool, False, marks=pytest.mark.smoke),
-        pytest.param("count_nonzero", torch.float16, False, marks=pytest.mark.smoke),
-        pytest.param("any", torch.bool, True, marks=pytest.mark.full),
+        pytest.param("all", torch.bool, marks=pytest.mark.smoke),
+        pytest.param("count_nonzero", torch.float16, marks=pytest.mark.smoke),
+        pytest.param("any", torch.bool, marks=pytest.mark.full),
     ],
 )
-def test_logical_reduce_edge_axes_fused_dispatch(
-    op_kind: str, dtype: torch.dtype, tune: bool
-) -> None:
+def test_logical_reduce_edge_axes_fused_dispatch(op_kind: str, dtype: torch.dtype) -> None:
     from tileops._utils import device_facts
 
     if device_facts().calibration is None:
         pytest.skip("fused edge logical reduce is selected only on a calibrated board")
 
     op = _OPS[op_kind](dim=[0, 2], target=BUILTIN)
-    if tune:
-        op.request_tune()
     x = _edge_input(op_kind, dtype, 128)
     y = op(x)
     compare_outputs(y, _reference(op_kind, x, (0, 2)), reduction_verification(y.dtype))

@@ -5,8 +5,9 @@ from typing import ClassVar
 
 import tilelang.language as T
 
-from tileops._kernels.constants import VECTOR_ACCESS_BYTES, WARP_LANES, WARP_SHUFFLE_STAGES
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
+from tileops_nvidia_h200.constants import WARP_LANES, WARP_SHUFFLE_STAGES
 from tileops_nvidia_h200.streaming_load import load16, load16_evict_first
 from tileops_nvidia_h200.tiling import int32_index_refusal
 from tileops_nvidia_h200.warp_reduce import warp_reduce

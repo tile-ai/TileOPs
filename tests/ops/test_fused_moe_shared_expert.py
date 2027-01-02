@@ -3,31 +3,13 @@
 import pytest
 import torch
 
-from tests.ops.gemm_template_helpers import (
-    FAIL_ON_SKIPPED_CANDIDATE,
-    assert_swept,
-    count_tuning_readings,
-)
-from tests.workload_test_base import add_kernel, check
+from tests.ops.fused_moe_shared_expert_helpers import shared_expert_workload
+from tests.workload_test_base import check
 from tileops._ops.moe import FusedMoESharedExpertFwdOp, SharedExpertMLPFwdOp
 from tileops._ops.moe.fused_moe import FusedMoEFwdOp
-from tileops.contracts.gemm import GEMMCall
-from tileops_nvidia_h200.gemm.dense import GEMMTMAKernel
-from tileops_nvidia_h200.moe.shared_expert_mlp import SharedExpertMLPKernel
-from workloads.device import run_device
-from workloads.moe import FusedMoESharedExpertWorkload, SharedExpertMLPWorkload
-from workloads.workload_base import manifest_call
-
-
-def _workload(T, E, K, H, F, S=None, **params) -> FusedMoESharedExpertWorkload:
-    """One bfloat16 ``FusedMoESharedExpertFwdOp`` call, with the shared expert's weights when
-    *S* is given; *params* are its other manifest parameters."""
-    if S is not None:
-        params.update(S=S, some=["shared_w_gate_up", "shared_w_down"])
-    call = manifest_call(
-        "FusedMoESharedExpertFwdOp", {"D": "bfloat16"}, T=T, E=E, H=H, F=F, top_k=K, **params
-    )
-    return FusedMoESharedExpertWorkload(call)
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.moe import FusedMoESharedExpertWorkload, SharedExpertMLPWorkload
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 @pytest.mark.smoke
@@ -41,7 +23,6 @@ def test_the_shared_expert_matches_its_reference(dtype):
 
 
 @pytest.mark.sm90
-@pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "tokens, hidden, ffn, dtype",
     [
@@ -63,102 +44,14 @@ def test_the_shared_expert_matches_its_reference(dtype):
         ),
     ],
 )
-def test_the_shared_expert_runs_the_dense_template_past_its_threshold(tokens, hidden, ffn, dtype):
-    """A shared expert past ``template_min_m`` runs its gate/up GEMM, and its down GEMM when
-    the expert is at least as wide as the model, on the SM90 dense template."""
+def test_shared_expert_matches_the_reference_at_many_tokens(tokens, hidden, ffn, dtype):
+    """Many tokens through experts wider and narrower than the model match the reference,
+    with token counts and widths that are not powers of two among them."""
     workload = SharedExpertMLPWorkload(
         manifest_call("SharedExpertMLPFwdOp", {"D": dtype}, T=tokens, H=hidden, S=ffn)
     )
     op = SharedExpertMLPFwdOp()
     check(workload, op, *workload.gen_inputs())
-
-
-@pytest.mark.sm90
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "tokens, tune",
-    [
-        pytest.param(1024, False, marks=pytest.mark.smoke, id="untuned"),
-        pytest.param(1024, True, marks=pytest.mark.full, id="tuned"),
-        # Gate/up runs unfused, so every candidate also launches SiLU-and-multiply on its tile.
-        pytest.param(4096, True, marks=pytest.mark.nightly, id="separate-tuned"),
-    ],
-)
-@FAIL_ON_SKIPPED_CANDIDATE
-def test_the_shared_expert_runs_the_dense_template_past_its_threshold_tuned(
-    monkeypatch, tokens, tune
-):
-    """Untuned, a shared expert whose GEMMs both run on the dense template times no candidate;
-    in tuned mode it times every tile both take and publishes one, whose output still meets the
-    reference."""
-    readings = count_tuning_readings(monkeypatch)
-    workload = SharedExpertMLPWorkload(
-        manifest_call("SharedExpertMLPFwdOp", {"D": "bfloat16"}, T=tokens, H=256, S=512)
-    )
-    op = SharedExpertMLPFwdOp()
-    if tune:
-        op.request_tune()
-    check(workload, op, *workload.gen_inputs())
-    (kernel,) = op.iter_kernels()
-    assert_swept(kernel, readings, tune)
-
-
-@pytest.mark.sm90
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-def test_a_published_threshold_decomposes_the_next_call_again():
-    """``template_min_m`` decides which GEMMs the expert runs, so publishing it decomposes the
-    next call from the new value."""
-    workload = SharedExpertMLPWorkload(
-        manifest_call("SharedExpertMLPFwdOp", {"D": "bfloat16"}, T=1024, H=256, S=512)
-    )
-    op = SharedExpertMLPFwdOp()
-    inputs = workload.gen_inputs()
-    check(workload, op, *inputs)
-    (kernel,) = op.iter_kernels()
-    (templated,) = kernel._generation.programs.values()
-    kernel.config = {**kernel.config, "template_min_m": 2048}
-    check(workload, op, *inputs)
-    decomposed = [p for p in kernel._generation.programs.values() if isinstance(p, tuple)]
-    assert [type(k) for k in decomposed[0][:2]] != [type(k) for k in templated[:2]]
-
-
-@pytest.mark.sm90
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "tokens, hidden, ffn",
-    [
-        # The selector serves the down GEMM with the stream tile.
-        pytest.param(70, 8456, 1048, marks=pytest.mark.smoke, id="stream"),
-        # The selector serves the down GEMM with a two-tile fill cluster, which a 128-row
-        # tile cannot launch.
-        pytest.param(100, 2048, 1024, marks=pytest.mark.full, id="fill-cluster"),
-    ],
-)
-def test_a_published_tile_runs_as_the_basic_gemm_it_states(tokens, hidden, ffn):
-    """A published GEMM tile naming no structure runs each dense GEMM as that basic tile, also
-    one the selector serves with a config outside the basic schema on a 132-SM H200."""
-    workload = SharedExpertMLPWorkload(
-        manifest_call("SharedExpertMLPFwdOp", {"D": "bfloat16"}, T=tokens, H=hidden, S=ffn)
-    )
-    op = SharedExpertMLPFwdOp()
-    inputs = workload.gen_inputs()
-    check(workload, op, *inputs)
-    (kernel,) = op.iter_kernels()
-    (selected,) = [p for p in kernel._generation.programs.values() if isinstance(p, tuple)]
-    call = GEMMCall(
-        m=tokens, n=hidden, k=ffn, dtype=torch.bfloat16, trans_b=True, device=run_device()
-    )
-    basic_keys = GEMMTMAKernel._MODAL_CONFIG.keys()
-    if call.calibration == "h200" and call.sm_count == 132:
-        assert selected[1].config.keys() != basic_keys
-    tile = {"block_m": 128, "block_n": 64, "block_k": 64, "num_stages": 4}
-    kernel.config = {**kernel.config, **tile}
-    check(workload, op, *inputs)
-    (published,) = [p for p in kernel._generation.programs.values() if isinstance(p, tuple)]
-    for gemm in published[:2]:
-        assert gemm.config.keys() == basic_keys
-        assert {key: gemm.config[key] for key in tile} == tile
 
 
 @pytest.mark.sm90
@@ -186,7 +79,7 @@ def test_the_shared_expert_splits_k_at_32_tokens(hidden, ffn):
 def test_fused_moe_shared_expert_basic(num_tokens):
     """Both halves meet the reference, and the routed half is FusedMoE's output."""
     K = 2
-    workload = _workload(num_tokens, 8, K, 64, 32, S=16)
+    workload = shared_expert_workload(num_tokens, 8, K, 64, 32, S=16)
     inputs = workload.gen_inputs()
     op = FusedMoESharedExpertFwdOp(**workload.arguments())
     check(workload, op, *inputs)
@@ -199,7 +92,7 @@ def test_fused_moe_shared_expert_basic(num_tokens):
 def test_fused_moe_shared_expert_none():
     """Without the shared weights, shared_out is None."""
     T, E, K, H, F = 16, 4, 2, 32, 16
-    workload = _workload(T, E, K, H, F)
+    workload = shared_expert_workload(T, E, K, H, F)
     shared_out, routed_out = FusedMoESharedExpertFwdOp(top_k=K)(*workload.gen_inputs())
 
     assert shared_out is None
@@ -220,7 +113,7 @@ def test_the_shared_expert_refuses_a_non_silu_activation():
     would disagree, so a call passing the shared weights is refused."""
     T, E, H, F, S = 4, 4, 128, 128, 128
     op = FusedMoESharedExpertFwdOp(2, activation="gelu_and_mul")
-    hidden, gating, w_gate_up, w_down, *_ = _workload(T, E, 2, H, F).gen_inputs()
+    hidden, gating, w_gate_up, w_down, *_ = shared_expert_workload(T, E, 2, H, F).gen_inputs()
     args = (
         hidden,
         gating,
@@ -240,7 +133,7 @@ def test_fused_moe_shared_expert_tp():
     depend on the rank."""
     K = 2
     for tp_rank in range(2):
-        workload = _workload(32, 8, K, 64, 32, S=16, tp_size=2, tp_rank=tp_rank)
+        workload = shared_expert_workload(32, 8, K, 64, 32, S=16, tp_size=2, tp_rank=tp_rank)
         inputs = workload.gen_inputs()
         op = FusedMoESharedExpertFwdOp(**workload.arguments())
         check(workload, op, *inputs)
@@ -255,7 +148,7 @@ def test_fused_moe_shared_expert_tp_rejects_local_shards():
     complete weight disagrees on the shared width and is refused."""
     T, E, K, H, F, F_s, tp_size = 32, 8, 2, 64, 32, 16, 2
     op = FusedMoESharedExpertFwdOp(top_k=K, tp_size=tp_size, tp_rank=0)
-    hidden, gating, w_gate_up, w_down, *_ = _workload(T, E, K, H, F).gen_inputs()
+    hidden, gating, w_gate_up, w_down, *_ = shared_expert_workload(T, E, K, H, F).gen_inputs()
 
     def weight(*shape):
         return torch.randn(*shape, dtype=torch.bfloat16, device=run_device())
@@ -267,27 +160,6 @@ def test_fused_moe_shared_expert_tp_rejects_local_shards():
     ):
         with pytest.raises(ValueError, match="shared_w"):
             op(hidden, gating, w_gate_up, w_down, shared_w_gate_up=gate_up, shared_w_down=down)
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.smoke
-def test_a_replaced_shared_expert_kernel_is_the_one_built(monkeypatch):
-    """An implementation registered for the shared half's sub-op is the one built."""
-    built = []
-
-    class Replacement(SharedExpertMLPKernel):
-        preferred_over = frozenset({"shared_expert_mlp"})
-
-        def __init__(self, **kwargs):
-            built.append(kwargs)
-            super().__init__(**kwargs)
-
-    T, E, K, H, F, F_s = 32, 8, 2, 64, 32, 16
-    add_kernel(monkeypatch, SharedExpertMLPFwdOp, "shared_expert_mlp_replacement", Replacement)
-    op = FusedMoESharedExpertFwdOp(top_k=K)
-
-    op(*_workload(T, E, K, H, F, S=F_s).gen_inputs())
-    assert built, "the replacement was never constructed"
 
 
 @pytest.mark.smoke

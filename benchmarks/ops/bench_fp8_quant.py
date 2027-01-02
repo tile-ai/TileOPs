@@ -8,17 +8,17 @@ eps as the amax floor.
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import (
     TILEKERNELS_TAG,
     TORCH_COMPILE_TAG,
     VLLM_TAG,
     baseline_module,
     compiled_reference,
-    private_inputs,
     vllm_op,
 )
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
+from tileops.validation import api as bench
+from tileops.validation.api import private_inputs
 
 
 @pytest.mark.parametrize("case", bench.cases(FP8QuantPerTokenGroupFwdOp))

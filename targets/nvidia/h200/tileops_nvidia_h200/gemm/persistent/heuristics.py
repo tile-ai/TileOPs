@@ -9,7 +9,7 @@ import enum
 import functools
 import math
 
-from tileops._kernels.constants import (
+from tileops_nvidia_h200.constants import (
     BLOCK_SHARED_BYTES_OPT_IN,
     SHARED_BUFFER_ALIGN_BYTES,
     WGMMA_ROWS,

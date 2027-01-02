@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from typing import Any
@@ -7,8 +8,8 @@ from typing import Any
 import pytest
 import torch
 
-from workloads.numerics import Request, compare_outputs, verify
-from workloads.workload_base import FixtureBase, WorkloadBase
+from tileops.validation.workloads.numerics import Request, compare_outputs, verify
+from tileops.validation.workloads.workload_base import FixtureBase, WorkloadBase
 
 # Canonical import hub: tests import fixture types from here, not workloads.
 __all__ = [
@@ -104,6 +105,16 @@ def op_preferring(op_cls, name: str, kernel_cls, *args, **kwargs):
     with pytest.MonkeyPatch.context() as patch:
         add_kernel(patch, op_cls, name, kernel_cls)
         return op_cls(*args, **kwargs)
+
+
+@contextlib.contextmanager
+def failing_at(case: object):
+    """Name *case* in a failure, for a test that loops over the inputs of one program."""
+    try:
+        yield
+    except Exception as exc:
+        exc.add_note(f"at {case}")
+        raise
 
 
 def smoke_first(cases: list) -> list:

@@ -70,7 +70,7 @@ FP4QuantPerGroupFwdOp:
   # produced. As DeepSeek-V4-Flash fp4_act_quant.
   family: quantization
   status: implemented
-  ref_api: workloads.quantization.quantize.fp4_quant_per_group
+  ref_api: tileops.validation.workloads.quantization.quantize.fp4_quant_per_group
   signature:
     forall: {S: Shape, N: Dim}
     params:
@@ -210,7 +210,7 @@ SmoothQuantFwdOp:
   # q = quantize_per_row(x / smooth): per-channel smoothing, then symmetric INT8 per row.
   family: quantization
   status: implemented
-  ref_api: workloads.quantization.quantize.smooth_quant
+  ref_api: tileops.validation.workloads.quantization.quantize.smooth_quant
   signature:
     forall: {M: Dim, K: Dim, T: "DType[float16 | bfloat16]"}
     inputs:
@@ -236,7 +236,7 @@ SmoothQuantFwdOp:
 INT8DequantPerTensorFwdOp:
   family: quantization
   status: implemented
-  ref_api: workloads.quantization.int8_dequant.int8_dequant_per_tensor
+  ref_api: tileops.validation.workloads.quantization.int8_dequant.int8_dequant_per_tensor
   signature:
     forall: {M: Dim, K: Dim}
     params:
@@ -261,7 +261,7 @@ INT8DequantPerTensorFwdOp:
 INT8DequantPerChannelFwdOp:
   family: quantization
   status: implemented
-  ref_api: workloads.quantization.int8_dequant.int8_dequant_per_channel
+  ref_api: tileops.validation.workloads.quantization.int8_dequant.int8_dequant_per_channel
   signature:
     forall: {M: Dim, K: Dim}
     params:
@@ -285,7 +285,7 @@ INT8DequantPerChannelFwdOp:
 INT8DequantPerBlockFwdOp:
   family: quantization
   status: implemented
-  ref_api: workloads.quantization.int8_dequant.int8_dequant_per_block
+  ref_api: tileops.validation.workloads.quantization.int8_dequant.int8_dequant_per_block
   signature:
     forall: {M: Dim, K: Dim}
     params:

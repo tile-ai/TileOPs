@@ -21,7 +21,7 @@ class SamplingFromProbsFwdOp(_RowSamplingOp):
     and inputs give the same samples. Which stream a pair selects belongs to the
     implementation, so two implementations need not draw the same samples from one pair.
 
-    The in-tree kernel takes the stream ``workloads/sampling.py`` states: the row's uniform
+    The in-tree kernel takes the stream ``validation/workloads/sampling.py`` states: the row's uniform
     is the first output word of Philox4x32-10 keyed by ``(seed, offset)`` and counted by the
     row index. The counter names no launch fact, so the same pair and inputs give the same
     samples whatever the batch and whatever grid the call takes.

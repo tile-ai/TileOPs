@@ -1,4 +1,9 @@
-"""TileLang JIT factories for elementwise kernels."""
+"""TileLang JIT factories for elementwise kernels.
+
+A builder over a count taken at launch is called with *index*, the offset type
+:func:`~tileops_nvidia_h200.tiling.row_index` gives, and *whole*, which states that its blocks
+cover the count exactly.
+"""
 
 import tilelang
 import tilelang.language as T
@@ -140,8 +145,7 @@ def _unchecked(main, whole):
 
 @target_cache(maxsize=32)
 def make_unary_direct(dtype, op_name, out_dtype):
-    """One element a thread, over a count taken at launch; a program's *index* is the offset
-    type :func:`~tileops_nvidia_h200.tiling.row_index` gives, *whole* states that its blocks cover the count exactly."""
+    """One element a thread, over a count taken at launch."""
 
     @tilelang.jit(out_idx=[1])
     def kernel(threads, index, whole):
@@ -162,9 +166,7 @@ def make_unary_direct(dtype, op_name, out_dtype):
 
 @target_cache(maxsize=32)
 def make_unary_regcopy(dtype, op_name, out_dtype, headers, full_occupancy):
-    """Fragment load, compute, fragment store, over a count taken at launch; a program's
-    *index* is the offset type :func:`~tileops_nvidia_h200.tiling.row_index` gives, *whole* states that its blocks cover
-    the count exactly.
+    """Fragment load, compute, fragment store, over a count taken at launch.
 
     A ``GuardedOpFunc`` body runs its fast form, and the full body only in a thread where
     the guard fails.
@@ -951,9 +953,7 @@ def _row_broadcast_prim(
 
 @target_cache(maxsize=32)
 def make_binary_direct_flat(dtype, op_name, out_dtype, headers):
-    """Same-shape operands, one element a thread, over a count taken at launch; a program's
-    *index* is the offset type :func:`~tileops_nvidia_h200.tiling.row_index` gives, *whole* states that its blocks cover
-    the count exactly."""
+    """Same-shape operands, one element a thread, over a count taken at launch."""
 
     @tilelang.jit(out_idx=[2], compile_flags=_compile_flags(headers))
     def kernel(threads, index, whole):
@@ -978,9 +978,8 @@ def make_binary_direct_flat(dtype, op_name, out_dtype, headers):
 
 @target_cache(maxsize=32)
 def make_binary_register_copy(dtype, op_name, out_dtype, headers):
-    """Same-shape operands: fragment load, compute, fragment store, over a count taken at
-    launch; a program's *index* is the offset type :func:`~tileops_nvidia_h200.tiling.row_index` gives, *whole* states
-    that its blocks cover the count exactly."""
+    """Same-shape operands: fragment load, compute, fragment store, over a count taken
+    at launch."""
 
     @tilelang.jit(out_idx=[2], compile_flags=_compile_flags(headers))
     def kernel(threads, num_per_thread, index, whole):

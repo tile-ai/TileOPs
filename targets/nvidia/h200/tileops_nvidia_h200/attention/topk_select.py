@@ -531,7 +531,7 @@ def _topk_select_kernel(
                                         1,
                                     )
 
-                    # stage 2: tail pass. Round r's histogram, in s_hist[(r + 1) % 2], was counted
+                    # Tail pass. Round r's histogram, in s_hist[(r + 1) % 2], was counted
                     # by the pass before it; its own pass counts round r + 1's in s_hist[r % 2].
                     # Round r takes the 8 bits from bit max(bits - 8 (r + 1), 0) of a key less the
                     # smallest; the round reaching bit 0 is the last, and settles the ties.

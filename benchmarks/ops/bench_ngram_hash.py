@@ -2,9 +2,10 @@
 
 import pytest
 
-from benchmarks import api as bench
-from benchmarks.baselines import TORCH_COMPILE_TAG, compiled_reference, private_written
+from benchmarks.baselines import TORCH_COMPILE_TAG, compiled_reference
 from tileops.sequence_modeling import NGramHashFwdOp
+from tileops.validation import api as bench
+from tileops.validation.api import private_written
 
 
 @pytest.mark.parametrize("case", bench.cases(NGramHashFwdOp))

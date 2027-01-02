@@ -3,9 +3,9 @@
 import pytest
 import torch
 
-from benchmarks import api as bench
 from benchmarks.baselines import vllm_op
 from tileops.attention import DSAPagedFwdOp
+from tileops.validation import api as bench
 
 
 def _physical_rows(case: bench.Case) -> torch.Tensor:

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from workloads.numerics import Exact
+from tileops.validation.workloads.numerics import Exact
 
 pytestmark = pytest.mark.smoke
 
@@ -29,8 +29,8 @@ def test_both_consumers_reject_the_same_wrong_result(consumer, monkeypatch):
         with pytest.raises(AssertionError):
             check(_workload(), AbsFwdOp(), torch.ones(1), runs=lambda x: x + 0.001)
     else:
-        from benchmarks import api
-        from benchmarks._cases import Entry
+        from tileops.validation import api
+        from tileops.validation._cases import Entry
 
         monkeypatch.setattr(
             api, "bench_kernel", lambda *_a, **_k: pytest.fail("timed wrong output")

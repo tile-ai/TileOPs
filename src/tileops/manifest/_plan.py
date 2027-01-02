@@ -24,6 +24,7 @@ from tileops.manifest._expr import (
     argument_errors,
     callee,
     fold,
+    fold_text,
     infer_kinds,
     language_errors,
     member_kind,
@@ -206,7 +207,7 @@ def roofline_plan(
     keys = {"flops", "bytes", "func"}
     if not isinstance(roofline, dict):
         return [f"roofline must be a mapping of {sorted(keys)}"], None
-    errors = [f"roofline: unknown key {k!r}" for k in sorted(set(roofline) - keys)]
+    errors = [f"roofline: unknown key {k!r}" for k in sorted(set(roofline) - keys, key=repr)]
     if ("func" in roofline) == ("flops" in roofline) or (
         "func" in roofline and "bytes" in roofline
     ):
@@ -932,7 +933,7 @@ def _read_errors(sig: Signature, point: dict, b: PlanBranch, env: KindEnv) -> li
     nodes = {
         **{f"tensor {t!r} shape": n for t, n in b.shapes.items()},
         **{f"shape_rules[{i}]": n for i, n in enumerate(b.rules)},
-        **{f"let {n}": fold(parse(e), point, f"let {n}") for n, e in sig.let.items()},
+        **{f"let {n}": fold_text(e, point, f"let {n}") for n, e in sig.let.items()},
     }
     errors = []
     for where, node in nodes.items():

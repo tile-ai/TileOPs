@@ -12,16 +12,16 @@ import torch
 from tests.cuda_graph_contract import CapturedGraph, check_replay
 from tests.workload_test_base import check, misaligned
 from tileops.rope import RoPECosSinFwdOp
-from workloads.device import run_device
-from workloads.numerics import compare_outputs
-from workloads.rope import (
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.rope import (
     RoPECosSinCall,
     RoPECosSinViewCall,
     rope_reference,
     rope_tables,
     rope_verification,
 )
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.workload_base import manifest_call
 
 _SMOKE, _FULL = pytest.mark.smoke, pytest.mark.full
 
@@ -1119,32 +1119,6 @@ def test_rope_cos_sin_int64_offset_at_its_maximum_reads_the_last_row(row) -> Non
         return op(x, cos, sin, cu_seqlens, extreme)
 
     check(workload, op, x, cos, sin, cu_seqlens, nearest, runs=on_extremes)
-
-
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "extreme",
-    [
-        pytest.param(2**63 - 1, marks=_SMOKE, id="max"),
-        pytest.param(-(2**63), marks=_FULL, id="min"),
-        # P - S + 1: the last token alone reads past the tables, so its row P is clamped to P - 1.
-        pytest.param(1, marks=_FULL, id="one-past"),
-    ],
-)
-def test_rope_cos_sin_kernel_int_offset_at_its_extremes_reads_the_end_rows(extreme) -> None:
-    """The op takes an int offset in [0, P - S]; the kernel clamps the row of any other to the
-    nearest table row, and an int64 extreme reaches those rows without a wrapping sum."""
-    row = _dense(1, 37, 4, 72, 36)
-    call = manifest_call("RoPECosSinFwdOp", {"T": "float16", **_F32_TABLES}, **row)
-    workload = RoPECosSinCall(call)
-    x, cos, sin, cu_seqlens, seqlen_offsets = workload.gen_inputs()
-    op = RoPECosSinFwdOp(**workload.arguments())
-    op(x, cos, sin, cu_seqlens, seqlen_offsets)
-    (kernel,) = op.iter_kernels()
-    inputs = (x, cos, sin, cu_seqlens, extreme)
-    got = kernel.forward(*inputs)
-    result = compare_outputs(got, workload.ref_program(*inputs), workload.verification(*inputs))
-    assert result.checked_outputs
 
 
 @pytest.mark.parametrize(

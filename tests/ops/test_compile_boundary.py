@@ -138,32 +138,44 @@ from tileops._ops.sequence_modeling.hyper_connection import (
     HyperConnectionPreFwdOp,
 )
 from tileops._ops.transform import HadamardTransformFwdOp
-from workloads.attention.block_index_prepare import BlockIndexPrepareCall
-from workloads.attention.dsa import DSADecodeWorkload, DSAPagedCall
-from workloads.attention.fp8_lightning_index_query import FP8LightningIndexQueryWorkload
-from workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkload
-from workloads.attention.gqa.bwd import GQABwdWorkload
-from workloads.attention.gqa.dense import GQADenseDecodeWorkload, GQADenseWithLSECall
-from workloads.attention.gqa.paged import GQAPagedFwdWorkload
-from workloads.attention.gqa.varlen import GQAVarlenFwdWorkload
-from workloads.attention.mha import MHADecodePagedWorkload
-from workloads.attention.mla import (
+from tileops.validation.workloads.attention.block_index_prepare import BlockIndexPrepareCall
+from tileops.validation.workloads.attention.dsa import DSADecodeWorkload, DSAPagedCall
+from tileops.validation.workloads.attention.fp8_lightning_index_query import (
+    FP8LightningIndexQueryWorkload,
+)
+from tileops.validation.workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkload
+from tileops.validation.workloads.attention.gqa.bwd import GQABwdWorkload
+from tileops.validation.workloads.attention.gqa.dense import (
+    GQADenseDecodeWorkload,
+    GQADenseWithLSECall,
+)
+from tileops.validation.workloads.attention.gqa.paged import GQAPagedFwdWorkload
+from tileops.validation.workloads.attention.gqa.varlen import GQAVarlenFwdWorkload
+from tileops.validation.workloads.attention.mha import MHADecodePagedWorkload
+from tileops.validation.workloads.attention.mla import (
     MLADecodeWorkload,
     MLADenseBwdWorkload,
     MLAVarlenBwdWorkload,
     MLAVarlenWorkload,
 )
-from workloads.attention.nsa import NSACompressedFwdWorkload, NSAFwdWorkload, NSATopKWorkload
-from workloads.attention.relu_index_scores import ReLUIndexScoresWorkload
-from workloads.device import run_device
-from workloads.moe import IndexedExpertDownFP8Workload, IndexedExpertGateUpFP8Workload
-from workloads.norm import FusedRMSNormRoPEWorkload
-from workloads.quantization.int8_dequant import (
+from tileops.validation.workloads.attention.nsa import (
+    NSACompressedFwdWorkload,
+    NSAFwdWorkload,
+    NSATopKWorkload,
+)
+from tileops.validation.workloads.attention.relu_index_scores import ReLUIndexScoresWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.moe import (
+    IndexedExpertDownFP8Workload,
+    IndexedExpertGateUpFP8Workload,
+)
+from tileops.validation.workloads.norm import FusedRMSNormRoPEWorkload
+from tileops.validation.workloads.quantization.int8_dequant import (
     INT8DequantPerBlockWorkload,
     INT8DequantPerChannelWorkload,
     INT8DequantPerTensorWorkload,
 )
-from workloads.quantization.quantize import (
+from tileops.validation.workloads.quantization.quantize import (
     FP8QuantPerBlockWorkload,
     INT4QuantPerGroupWorkload,
     INT8QuantPerBlockWorkload,
@@ -171,7 +183,7 @@ from workloads.quantization.quantize import (
     INT8QuantPerTensorWorkload,
     SmoothQuantWorkload,
 )
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.workload_base import manifest_call
 
 
 def _randn(*shape: int, dtype: torch.dtype) -> torch.Tensor:
@@ -1154,8 +1166,10 @@ def _detached(inputs, clone: bool = False):
 @pytest.mark.smoke
 @pytest.mark.usefixtures("isolated_dynamo")
 @pytest.mark.parametrize("case", _cases())
-def test_a_cold_op_traces_fullgraph_and_matches_eager(case) -> None:
-    """Cold is the whole contract: a warm op has nothing left for dynamo to trace into."""
+def test_an_op_keeps_its_compile_boundary(case) -> None:
+    """A cold op traces with ``fullgraph=True`` and equals eager, the graph holds only the op's
+    own operator, and the operator's fake reports what the op returns. Both traces take a cold op:
+    a warm one has nothing left for dynamo to trace into."""
     op, inputs, keywords = _built(case)
     # Each call gets its own copies: an op that writes an input (a paged cache, BatchNorm's
     # running statistics) would otherwise hand the second call a different starting state.
@@ -1170,20 +1184,6 @@ def test_a_cold_op_traces_fullgraph_and_matches_eager(case) -> None:
         torch.testing.assert_close(compiled_inputs, eager_inputs)
         torch.testing.assert_close(compiled_keywords, eager_keywords)
 
-
-@pytest.mark.smoke
-@pytest.mark.usefixtures("isolated_dynamo")
-@pytest.mark.parametrize("case", _cases())
-def test_the_fake_reports_what_the_op_returns(case) -> None:
-    """The fake is the op's whole promise to the compiler, so it must be the truth."""
-    op, inputs, keywords = _built(case)
-    assert_fake_matches_eager(op, *_detached(inputs), **_detached(keywords))
-
-
-@pytest.mark.smoke
-@pytest.mark.usefixtures("isolated_dynamo")
-@pytest.mark.parametrize("case", _cases())
-def test_the_traced_graph_holds_only_this_ops_operator(case) -> None:
-    """The node is the op's, so replacing the kernel cannot change the graph."""
-    op, inputs, keywords = _built(case)
-    assert_op_owns_graph_nodes(op, *_detached(inputs), **_detached(keywords))
+    assert_fake_matches_eager(op, *_detached(inputs, True), **_detached(keywords, True))
+    cold, inputs, keywords = _built(case)
+    assert_op_owns_graph_nodes(cold, *_detached(inputs), **_detached(keywords))

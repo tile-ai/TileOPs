@@ -4,8 +4,8 @@ from dataclasses import dataclass
 
 import torch
 
-from tileops._kernels.constants import MAX_BLOCK_THREADS
 from tileops._kernels.kernel_base import Kernel
+from tileops_nvidia_h200.constants import MAX_BLOCK_THREADS
 from tileops_nvidia_h200.elementwise._broadcast import row_tile_leaves_tail, takes_flat_grid
 from tileops_nvidia_h200.elementwise._dtype import BOOL_STORAGE_DTYPE
 

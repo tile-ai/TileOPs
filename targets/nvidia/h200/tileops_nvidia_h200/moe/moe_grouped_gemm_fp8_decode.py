@@ -9,13 +9,13 @@ import torch
 from tilelang.transform import PassConfigKey
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import QUANT_SCALE_BLOCK, WARPGROUP_THREADS
+from tileops._kernels.constants import QUANT_SCALE_BLOCK
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.moe import (
-    FP8_DECODE_ROWS,
     MGroupedGEMMFP8Call,
     MGroupedGEMMFP8FwdInterface,
 )
+from tileops_nvidia_h200.constants import WARPGROUP_THREADS
 from tileops_nvidia_h200.moe.grouped_tasks import GroupedGEMMConfigMixin
 from tileops_nvidia_h200.moe.moe_grouped_gemm_fp8 import fp8_tuning_operands
 
@@ -127,7 +127,9 @@ class MoEGroupedGEMMFP8DecodeKernel(Kernel, MGroupedGEMMFP8FwdInterface):
     supported_archs: list[int] = [90]
     preferred_over = frozenset({"grouped_gemm_fp8"})
     _ROW_TILE = FP8_ROW_TILE
-    _MAX_ROWS = FP8_DECODE_ROWS
+    # Past it, the general kernel's 64-row tiles no longer hold mostly rows no expert of theirs
+    # owns. GLM-5-Next switches its gate/up projection at the same count (staged_gate_up_rows).
+    _MAX_ROWS = 64
     _THREADS = WARPGROUP_THREADS
     _BLOCK_N = (64, 128)
     _NUM_STAGES = (2, 3, 4, 6)

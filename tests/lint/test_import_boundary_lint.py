@@ -63,7 +63,7 @@ REJECTED = [
             "src/tileops/_ops/op.py",
             "src/tileops/models/model.py",
             "benchmarks/ops/bench_x.py",
-            "workloads/workload.py",
+            "src/tileops/validation/workloads/workload.py",
             "integrations/sglang/src/tileops_sglang/plugin.py",
         )
     ),
@@ -122,10 +122,28 @@ REJECTED = [
         id="benchmark-imports-kernel",
     ),
     pytest.param(
-        "workloads/x.py",
+        "src/tileops/validation/workloads/x.py",
         "from tileops._ops._spatial import f\n",
         "public op interface",
         id="workload-imports-op",
+    ),
+    pytest.param(
+        "tests/models/references/x.py",
+        "import tileops_nvidia_h200.norm\n",
+        "public op interface",
+        id="model-reference-imports-kernel-package",
+    ),
+    pytest.param(
+        "tests/ops/test_x.py",
+        "from tileops_nvidia_h200.norm import X\n",
+        "package's own tests/",
+        id="core-test-imports-kernel-package",
+    ),
+    pytest.param(
+        "src/tileops/_ops/x.py",
+        "from tileops import validation\n",
+        "imports tileops.validation",
+        id="op-imports-validation",
     ),
     pytest.param(
         "src/tileops/models/m.py",
@@ -178,7 +196,11 @@ ACCEPTED = [
         "from tileops._kernels.kernel_base import Kernel\nfrom tileops.contracts.pool import X\n",
         id="package-imports-the-core",
     ),
-    pytest.param("tests/test_x.py", "import tileops_nvidia_h200\n", id="tests-reach-kernels"),
+    pytest.param(
+        "targets/nvidia/h200/tests/test_x.py",
+        "from tileops_nvidia_h200.gemm.general import _tile\nfrom tileops._ops.gemm import X\n",
+        id="package-tests-reach-kernels-and-ops",
+    ),
     pytest.param(
         "src/tileops/_kernels/k.py",
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from tileops._ops.moe import X\n",

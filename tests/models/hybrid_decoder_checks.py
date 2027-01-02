@@ -12,9 +12,9 @@ from tests.models.conftest import (
     check_request_after_another,
     check_request_logits_match,
 )
+from tests.models.references.rounding import check_within_rounding
 from tileops.models._components.gated_delta_net import GatedDeltaNetState
-from workloads.device import run_device
-from workloads.models.rounding import check_within_rounding
+from tileops.validation.workloads.device import run_device
 
 # Per request: the lengths of the calls that prefill it, then the decode steps. GDNFwdOp splits
 # each call into 64-token chunks from its first token: 130 is 64 + 64 + 2, 67 is 64 + 3, and 64 is

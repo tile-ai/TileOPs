@@ -16,8 +16,14 @@ import torch
 from tilelang.transform import PassConfigKey
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import (
-    QUANT_SCALE_BLOCK,
+from tileops._kernels.constants import QUANT_SCALE_BLOCK
+from tileops._kernels.kernel_base import Entry, Kernel
+from tileops.contracts.moe import (
+    MGroupedGEMMMXFP4Call,
+    MGroupedGEMMMXFP4FwdInterface,
+)
+from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import (
     SETMAXNREG_GRANULARITY,
     SHARED_BUFFER_ALIGN_BYTES,
     SM90_REGISTERS,
@@ -31,12 +37,6 @@ from tileops._kernels.constants import (
     WARPGROUP_THREADS,
     WGMMA_ROWS,
 )
-from tileops._kernels.kernel_base import Entry, Kernel
-from tileops.contracts.moe import (
-    MGroupedGEMMMXFP4Call,
-    MGroupedGEMMMXFP4FwdInterface,
-)
-from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.gemm.wgmma import registers, wgmma_8bit_64xn
 from tileops_nvidia_h200.moe.grouped_tasks import (
     CURSOR,

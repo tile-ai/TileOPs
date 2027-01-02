@@ -6,8 +6,8 @@ import torch
 from tests.cuda_graph_contract import check_pdl_replay, check_replay
 from tests.workload_test_base import check, smoke_first
 from tileops.norm import RMSNormGatedFwdOp
-from workloads.norm import RMSNormGatedCall, RMSNormGatedTinyGateCall
-from workloads.workload_base import manifest_call
+from tileops.validation.workloads.norm import RMSNormGatedCall, RMSNormGatedTinyGateCall
+from tileops.validation.workloads.workload_base import manifest_call
 
 _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full
@@ -90,7 +90,7 @@ _PATHS = (
     # and store the next group's columns of the same row if its slots were not masked.
     _case([3], 520, _BF16, _FULL, "groups-with-empty-slots", group_size=104),
     # 100 is no multiple of 8: 4-element accesses, 25 on 16 lanes of two, seven slots empty.
-    _case([5], 100, _BF16, _FULL, "vec-4"),
+    _case([5], 100, _BF16 | {"Wb": "bfloat16"}, _FULL, "vec-4", some=("bias", "z")),
     # 10 elements: 2-element accesses, five on 4 lanes of two.
     _case([5], 10, _BF16, _FULL, "vec-2"),
     # 7 elements: 1-element accesses.

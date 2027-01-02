@@ -8,9 +8,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import WARP_MMA_ROWS, WGMMA_ROWS
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.gemm import W4A8RepackCall, W4A8RepackFwdInterface
+from tileops_nvidia_h200.constants import WARP_MMA_ROWS, WGMMA_ROWS
 
 __all__ = [
     "W4A8_LAYOUT",

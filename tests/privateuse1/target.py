@@ -11,7 +11,7 @@ import inspect
 
 import torch
 
-from tests.conftest import UnservedError
+from tests.plugin import UnservedError
 from tests.privateuse1 import DEVICE_TYPE
 from tileops._ops._signature_codegen import leaves
 from tileops.backend import (
@@ -25,7 +25,7 @@ from tileops.manifest._kinds import split_union
 from tileops.manifest._plan import EntryPlan
 from tileops.manifest._values import ADTValue, convert
 from tileops.manifest._workload import TensorSpec, call_from_tensors
-from workloads.calls import call_workload
+from tileops.validation.workloads.calls import call_workload
 
 TARGET = DEVICE_TYPE
 

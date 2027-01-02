@@ -6,7 +6,7 @@ import tilelang.language as T
 import torch
 
 from tileops.trace import trace
-from workloads.device import run_device
+from tileops.validation.workloads.device import run_device
 
 pytestmark = pytest.mark.cuda_only("cuda-kernel")
 

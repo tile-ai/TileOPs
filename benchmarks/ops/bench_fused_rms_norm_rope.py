@@ -4,9 +4,9 @@ composition."""
 
 import pytest
 
-from benchmarks import api as bench
 from benchmarks.baselines import TORCH_COMPILE_TAG, compiled_reference
 from tileops.norm import FusedRMSNormRoPEFwdOp
+from tileops.validation import api as bench
 
 
 @pytest.mark.parametrize("case", bench.cases(FusedRMSNormRoPEFwdOp))

@@ -8,13 +8,14 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import LOG2E, WARP_MMA_ROWS
+from tileops._kernels.constants import LOG2E
+from tileops_nvidia_h200.constants import WARP_MMA_ROWS
 from tileops_nvidia_h200.linear_attention.prefill_common import (
     L2NORM_EPS,
     step_size,
     token_tensor,
 )
-from tileops_nvidia_h200.state_pool import state_pool_type, state_row
+from tileops_nvidia_h200.state_pool import history_argument, state_pool_type, state_row
 
 
 @target_cache(maxsize=32)
@@ -830,7 +831,7 @@ def fused_gdr_fwd(
                 (
                     pool,
                     state_indices,
-                    state_indices if history is None else history.view(torch.uint8),
+                    history_argument(state_indices, history),
                 ),
                 (),
             )

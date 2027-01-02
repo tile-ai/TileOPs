@@ -8,8 +8,8 @@ import torch
 from tests.workload_test_base import FixtureBase, check
 from tileops._ops.elementwise.dropout import DropoutFwdOp
 from tileops.contracts.elementwise import DropoutFwdInterface
-from workloads.device import run_device
-from workloads.elementwise import ElementwiseWorkload
+from tileops.validation.workloads.device import run_device
+from tileops.validation.workloads.elementwise import ElementwiseWorkload
 
 
 class DropoutStatFixture(FixtureBase):
@@ -158,6 +158,16 @@ def test_dropout_deterministic_replay(n_total: int, dtype: torch.dtype, p: float
     y1 = op1(x)
     y2 = op2(x)
     assert torch.equal(y1, y2), "Deterministic replay failed: same seed produced different outputs"
+
+
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
+def test_dropout_takes_a_seed_past_int64() -> None:
+    """The kernel takes the seed's 64 bits as a signed integer."""
+    x = torch.ones(4096, dtype=torch.float16, device=run_device())
+    dropped = DropoutFwdOp(p=0.5, seed=2**63 + 5)(x) == 0
+    assert 0 < dropped.sum() < x.numel()
+    assert not torch.equal(dropped, DropoutFwdOp(p=0.5, seed=5)(x) == 0)
 
 
 @pytest.mark.smoke
