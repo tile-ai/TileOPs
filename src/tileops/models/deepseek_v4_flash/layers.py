@@ -33,9 +33,9 @@ __all__ = [
 
 
 def _key_slots(keys: int) -> int:
-    """``keys`` rounded up to whole 64-slot blocks, the unit ``DSADenseFwdOp``'s kernel takes a
-    query's keys in, so prompts of as many blocks share its programs. The dead slots go after
-    the keys, which then fill the same blocks as without them."""
+    """``keys`` rounded up to whole 64-slot blocks, the unit ``DSADenseFwdOp``'s kernel reads, so
+    prompts of the same block count share a program. The dead slots go after the keys, so the
+    keys fill the same blocks as without them."""
     return -(-keys // 64) * 64
 
 

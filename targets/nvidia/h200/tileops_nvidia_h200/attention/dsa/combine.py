@@ -37,7 +37,7 @@ def _dsa_paged_combine(batch, seq_len, heads, split, sink, dtype, sums, unroll, 
     the weights keep the sums however large the maxes are, as one float32 log-sum-exp would
     not.
 
-    With `any_rows`, a call has any number of tokens a batch row up to `seq_len`.
+    With `any_rows`, each batch row takes any number of tokens up to `seq_len`.
 
     With `unroll`, the loops over the partials unroll so their loads overlap; every output
     element takes the same operations in the same order either way.

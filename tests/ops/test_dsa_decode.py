@@ -393,12 +393,11 @@ def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> N
 def test_dsa_decode_builds_a_program_per_configuration(
     monkeypatch: pytest.MonkeyPatch, heads, heads_kv, dim_tail, topk, is_causal, spreads, programs
 ) -> None:
-    """Calls of any row and key count at a batch of 1 build one program for each way their rows
-    are spread over the SMs, larger batches one also for each row and key count of a batch, and
-    each call's result is its own. Six blocks a row go to six CTAs a row, then three, a
-    pair and one, then a CTA an SM; a key tail keeps a CTA a row. The row counts are one, those on
-    both sides of every change of that spread, one past the SM count, and two batches of several
-    rows."""
+    """At a batch of 1, calls of any row and key count build one program per way their rows
+    spread over the SMs; a larger batch also builds one per row and key count. Each call's result
+    is its own. Six blocks a row go to six CTAs a row, then three, a pair and one, then a CTA an
+    SM; a key tail keeps a CTA a row. The row counts cover one row, both sides of every change of
+    spread, one past the SM count, and two batches of several rows."""
     sms = device_facts().sm_count
     items = heads // 64
 
