@@ -57,14 +57,14 @@ class BatchNormFwdFixture(FixtureBase):
                     id="4-64-spatial6-dtype6-True",
                 ),
                 # N*C*H*W = 2**31, one past INT32_MAX: a flat index over these extents does
-                # not fit a signed 32-bit integer. Costs 60 GiB, the largest case in the suite.
+                # not fit a signed 32-bit integer.
                 pytest.param(
                     8,
                     64,
                     (2048, 2048),
                     torch.float16,
                     False,
-                    marks=pytest.mark.full,
+                    marks=[pytest.mark.full, pytest.mark.large_memory],
                     id="8-64-spatial8-dtype8-False",
                 ),
                 # Non-aligned spatial: H*W=900, a vector narrower than the dtype allows.

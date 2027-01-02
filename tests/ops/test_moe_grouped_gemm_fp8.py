@@ -54,8 +54,18 @@ _ROWS = {row["label"]: row for row in load_workloads(_OP)}
             ("kimi-k2-dec-b64-down", pytest.mark.full, [], (90,)),
             ("ds-v3-ep8-prefill-down", pytest.mark.full, [pytest.mark.in_tree_kernels], (90,)),
             # Tight runs of few rows: the SM90 decode kernel.
-            ("glm5-b1-dec-e288-up", pytest.mark.full, [pytest.mark.in_tree_kernels], (90,)),
-            ("glm5-b1-dec-e288-down", pytest.mark.full, [pytest.mark.in_tree_kernels], (90,)),
+            (
+                "glm5-b1-dec-e288-up",
+                pytest.mark.full,
+                [pytest.mark.in_tree_kernels, pytest.mark.large_memory],
+                (90,),
+            ),
+            (
+                "glm5-b1-dec-e288-down",
+                pytest.mark.full,
+                [pytest.mark.in_tree_kernels, pytest.mark.large_memory],
+                (90,),
+            ),
         ]
         for arch in archs
     ],

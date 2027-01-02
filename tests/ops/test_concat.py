@@ -243,7 +243,7 @@ _WIDE_ROW_BYTES = 2 * 1024 * 2 + 2048 * 4
             lambda l2: 2**21 - 1,
             [1024, _GROUP],
             ("_compile_widen", True),
-            marks=_FULL,
+            marks=[_FULL, pytest.mark.large_memory],
             id="near-32-bit-offsets",
         ),
         # A bfloat16 input of more elements than a 32-bit offset reaches: per-row tiles.
@@ -251,7 +251,7 @@ _WIDE_ROW_BYTES = 2 * 1024 * 2 + 2048 * 4
             lambda l2: 2**21 + 1,
             [1024, _GROUP],
             ("_compile", None),
-            marks=_FULL,
+            marks=[_FULL, pytest.mark.large_memory],
             id="past-32-bit-offsets",
         ),
     ],

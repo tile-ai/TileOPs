@@ -60,7 +60,16 @@ _CASES = (
     ),
     # Column offsets past 2**31 elements in one row, on 16-byte vectors; the last column
     # tile holds one vector.
-    pytest.param([2], 1, 2**31 + 8, "int64", "float16", {}, marks=_FULL, id="widest-row"),
+    pytest.param(
+        [2],
+        1,
+        2**31 + 8,
+        "int64",
+        "float16",
+        {},
+        marks=[_FULL, pytest.mark.large_memory],
+        id="widest-row",
+    ),
 )
 
 

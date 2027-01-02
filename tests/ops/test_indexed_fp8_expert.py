@@ -46,7 +46,7 @@ def _case(op_cls, **row):
     [
         # Routes keep their order and two of them share an expert.
         pytest.param(None, marks=pytest.mark.smoke, id="repeated-expert"),
-        pytest.param("glm5-b1-dec", marks=pytest.mark.full),
+        pytest.param("glm5-b1-dec", marks=[pytest.mark.full, pytest.mark.large_memory]),
     ],
 )
 def test_the_ops_match_the_reference(op_cls, label) -> None:

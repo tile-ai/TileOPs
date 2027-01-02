@@ -1,8 +1,13 @@
 import csv
+import fcntl
 import gc
+import os
 import re
 import subprocess
+import tempfile
 from collections import Counter, defaultdict
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 import torch
@@ -79,8 +84,8 @@ def pytest_runtest_teardown() -> None:
     """Return a worker's cached device blocks to the driver, after its fixtures have torn down."""
     # Eight xdist workers share one GPU in CI, and the caching allocator holds every block a worker
     # ever took until it exits, so the card must fit the sum of eight high-water marks. Releasing
-    # bounds a worker to its current case; it does not bound eight concurrent cases, a few of which
-    # are tens of GiB alone. The threshold is a cost gate, not a limit: zero is equally correct.
+    # bounds a worker to its current case, and ``large_memory`` keeps the largest cases apart. The
+    # threshold is a cost gate, not a limit: zero is equally correct.
     cache_release_bytes = 2 << 30
     if current_accelerator_type() is None:
         return
@@ -88,6 +93,18 @@ def pytest_runtest_teardown() -> None:
         return
     gc.collect()
     torch.accelerator.empty_cache()
+
+
+# Outermost, so that waiting for a turn does not count against the case's timeout.
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item: pytest.Item) -> Iterator[None]:
+    """Run the ``large_memory`` cases of an xdist run one at a time, whichever worker has them."""
+    run = os.environ.get("PYTEST_XDIST_TESTRUNUID")
+    if run is None or item.get_closest_marker("large_memory") is None:
+        return (yield)
+    with open(Path(tempfile.gettempdir()) / f"tileops-large-memory-{run}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return (yield)
 
 
 @pytest.fixture
