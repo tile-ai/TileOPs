@@ -16,10 +16,8 @@ __all__ = ["MoEUnpermuteKernel"]
 
 @target_cache(maxsize=32)
 def _make_unpermute_kernel(
-    num_tokens: int,
     top_k: int,
     hidden_size: int,
-    materialized_rows: int,
     dtype: str,
     out_dtype: str,
     threads: int,
@@ -31,6 +29,7 @@ def _make_unpermute_kernel(
     With *has_residual* the program takes a ``(num_tokens, hidden_size)`` residual after the
     routing weights and adds it to the scaled reduction before the cast.
     """
+    num_tokens, materialized_rows = T.dynamic("num_tokens, materialized_rows")
     numel = num_tokens * top_k
 
     @tilelang.jit(out_idx=[], compile_flags=list(CUDA_BF16_COMPILE_FLAGS))
@@ -101,7 +100,8 @@ def _make_unpermute_kernel(
 class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
     """Weighted inverse-permute kernel for staged PostPermute.
 
-    The SM count of ``device_index`` chooses the low-token launch width.
+    One program serves every number of expert rows, and every number of tokens on the same side
+    of the device's SM count, which bounds the launch width.
     """
 
     supported_archs: list[int] = [80, 86, 89, 90]
@@ -116,14 +116,18 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
 
     @classmethod
     def entry_for(cls, call: PostPermuteCall) -> Entry:
-        """One build per route extents, hidden width, routing scale, residual presence, input
-        and output dtype, and device."""
+        """One build per launch width, routes per token, hidden width, routing scale,
+        residual presence, input and output dtype, and device."""
+        # The largest width that divides the row, whose fragment is laid out over the
+        # threads, at one vector access a thread: up to a block's thread limit with no more
+        # tokens than SMs, up to 256 otherwise so several blocks share an SM.
+        cap = MAX_BLOCK_THREADS if call.num_tokens <= call.sm_count else 256
+        vector = VECTOR_ACCESS_BYTES // call.input_dtype.itemsize
         index = call.device_index
         args = (
-            call.num_tokens,
+            row_threads(call.hidden_size, vector, cap),
             call.top_k,
             call.hidden_size,
-            call.materialized_rows,
             call.epilogue.routed_scaling_factor,
             call.has_residual,
             call.input_dtype,
@@ -133,10 +137,9 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
 
     def __init__(
         self,
-        num_tokens: int,
+        threads: int,
         top_k: int,
         hidden_size: int,
-        materialized_rows: int,
         scaling: float,
         has_residual: bool,
         dtype: torch.dtype,
@@ -145,25 +148,18 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         device_index: int | None = None,
     ):
         super().__init__(device_index=device_index)
-        self.num_tokens = num_tokens
+        self.threads = threads
         self.top_k = top_k
         self.hidden_size = hidden_size
-        self.materialized_rows = materialized_rows
         self.dtype = dtype
         self.out_dtype = out_dtype
-        self.sm_count = self.build_target.sm_count
         self.scaling = scaling
         self.has_residual = has_residual
         self.init_config()
 
     @property
     def default_config(self) -> dict:
-        # The largest width that divides the row, whose fragment is laid out over the
-        # threads, at one vector access a thread: up to a block's thread limit with no more
-        # tokens than SMs, up to 256 otherwise so several blocks share an SM.
-        cap = MAX_BLOCK_THREADS if self.num_tokens <= self.sm_count else 256
-        vector = VECTOR_ACCESS_BYTES // self.dtype.itemsize
-        return {"threads": row_threads(self.hidden_size, vector, cap)}
+        return {"threads": self.threads}
 
     def forward(
         self,
@@ -177,7 +173,7 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
         self._require_devices(expert_output=expert_output, residual=residual)
         if out is None:
             out = torch.empty(
-                (self.num_tokens, self.hidden_size),
+                (topk_weights.shape[0], self.hidden_size),
                 dtype=self.out_dtype,
                 device=expert_output.device,
             )
@@ -192,10 +188,8 @@ class MoEUnpermuteKernel(Kernel, PostPermuteFwdInterface):
     def _compile(self, cfg: dict):
         """The program of config *cfg*."""
         return _make_unpermute_kernel(
-            self.num_tokens,
             self.top_k,
             self.hidden_size,
-            self.materialized_rows,
             self.dtype_str,
             self.dtype_to_str(self.out_dtype),
             cfg["threads"],

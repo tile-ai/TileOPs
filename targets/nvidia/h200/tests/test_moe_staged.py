@@ -15,19 +15,28 @@ from tests.ops.moe_staged_helpers import (
     check_every_defined_row_written,
     gemm_call,
 )
+from tests.run_device import requires_run_device
 from tests.tuning_stubs import FAIL_ON_SKIPPED_CANDIDATE
+from tests.workload_test_base import check
 from tileops._ops.moe import (
     ContiguousLayoutSpec,
     MoEGroupedGEMMFwdOp,
+    MoEPostPermuteFwdOp,
 )
+from tileops._utils import device_facts
+from tileops.backend import BUILTIN
 from tileops.contracts.moe import (
     MGroupedGEMMCall,
 )
+from tileops.validation.workloads.device import run_device
 from tileops.validation.workloads.moe import (
     MoEGroupedGEMMWorkload,
+    MoEPostPermuteWorkload,
 )
 from tileops.validation.workloads.numerics import compare_outputs
+from tileops.validation.workloads.workload_base import manifest_call
 from tileops_nvidia_h200.gemm.persistent.heuristics import GEMMType
+from tileops_nvidia_h200.moe.post_permute import MoEUnpermuteKernel
 
 
 def _specs_of_checked_rows(*args, **kwargs) -> list:
@@ -472,3 +481,35 @@ def test_grouped_gemm_refuses_what_the_template_cannot_run(layout, activation, f
     op = MoEGroupedGEMMFwdOp(spec, **({"activation": activation} if activation else {}))
     with pytest.raises(ValueError, match=reason):
         op.key_for("grouped_gemm", _grouped_call(**facts))
+
+
+@pytest.mark.in_tree_kernels
+@pytest.mark.smoke
+@requires_run_device
+def test_post_permute_compiles_once_per_launch_width(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Token counts up to the device's SMs and past them compile one program each, and each
+    call's result is its own."""
+    compiled = []
+    compile_program = MoEUnpermuteKernel._compile
+
+    def counted(self, config):
+        compiled.append(self)
+        return compile_program(self, config)
+
+    monkeypatch.setattr(MoEUnpermuteKernel, "_compile", counted)
+    sms = device_facts(torch.device(run_device()).index).sm_count
+    op = MoEPostPermuteFwdOp(ContiguousLayoutSpec.tight_physical_psum(), target=BUILTIN)
+    for tokens, programs in ((sms + 1, 1), (sms, 2), (3 * sms, 2), (1, 2)):
+        call = manifest_call(
+            "MoEPostPermuteFwdOp",
+            {"D": "bfloat16"},
+            T=tokens,
+            K=6,
+            H=4096,
+            P=7 * tokens,
+            some=["residual"],
+            layout=TIGHT_MOE_GROUPED_GEMM,
+        )
+        workload = MoEPostPermuteWorkload(call)
+        check(workload, op, *workload.gen_inputs())
+        assert len(compiled) == programs
