@@ -34,10 +34,10 @@ class INT8QuantPerChannelFwdOp(_QuantizeOp):
         r"""Quantize each row of ``w`` against its own absolute maximum.
 
         Args:
-            w: $[N \times K]$, ``float16``, ``bfloat16`` or ``float32``.
+            w: ``[N, K]``, ``float16``, ``bfloat16`` or ``float32``.
 
         Returns:
-            q: $[N \times K]$ ``int8``.
-            scale: $[N]$ ``float32``.
+            q: ``[N, K]`` ``int8``.
+            scale: ``[N]`` ``float32``.
         """
         return self._launch(w)

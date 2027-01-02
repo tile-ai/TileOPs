@@ -46,7 +46,7 @@ class GQADenseBwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             is_causal: Apply the causal mask. Default ``False``, as in ``flash_attn_func``.

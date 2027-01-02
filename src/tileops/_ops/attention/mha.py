@@ -45,7 +45,7 @@ class MHAPagedFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             page_size: Rows per cache page; a positive divisor of ``N_kv``.

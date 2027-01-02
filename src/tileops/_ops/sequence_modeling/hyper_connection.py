@@ -73,7 +73,7 @@ class HyperConnectionPreFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes are taken from each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             rms_eps: Added to the mean square before the root.
@@ -159,16 +159,16 @@ class HyperConnectionPostFwdOp(Op):
         """Mix ``x`` into the residual streams.
 
         Args:
-            x: The block output, $[*S \\times C]$ ``bfloat16``.
-            residual: The ``n`` streams the block read, $[*S \\times n \\times C]$
+            x: The block output, ``[*S, C]`` ``bfloat16``.
+            residual: The ``n`` streams the block read, ``[*S, n, C]``
                 ``bfloat16``.
-            post_layer_mix: Each output stream's weight of ``x``, $[*S \\times n \\times 1]$,
+            post_layer_mix: Each output stream's weight of ``x``, ``[*S, n, 1]``,
                 ``float32`` or ``bfloat16``.
             comb_res_mix: Input stream ``i``'s weight in output stream ``j`` at ``[i, j]``,
-                $[*S \\times n \\times n]$, in ``post_layer_mix``'s dtype.
+                ``[*S, n, n]``, in ``post_layer_mix``'s dtype.
 
         Returns:
-            The ``n`` new streams, $[*S \\times n \\times C]$ ``bfloat16``.
+            The ``n`` new streams, ``[*S, n, C]`` ``bfloat16``.
 
         Example:
             ```python linenums="1"
@@ -212,12 +212,12 @@ class HyperConnectionPostPreFwdOp(Op):
     Calls of one or two tokens equal the three ops bitwise. Longer calls do too, except that a
     ``layer_input`` element can differ by one ``bfloat16`` rounding.
 
-    ``pdl=True`` lets a call of one or two tokens start while earlier kernels on the stream run
-    (programmatic dependent launch, PDL), with bitwise-equal results. Such a call reads ``fn`` at
-    once and waits for the kernel before it before reading any other input, so ``fn`` must
-    hold its value before the call is queued: no kernel queued before the call may still be
-    writing it. Longer calls ignore it. The next kernel on the stream must
-    wait for this one, as ``Op`` states.
+    ``pdl=True`` launches a call of one or two tokens as a programmatic dependent launch (PDL): it
+    may start while earlier kernels on the stream run, with bitwise-equal results. Such a call reads
+    ``fn`` at once and waits for the kernel before it before reading any other input, so ``fn`` must
+    hold its value before the call is queued: no kernel queued before the call may still be writing
+    it. Longer calls ignore it. The next kernel on the stream must wait for this one, as ``Op``
+    states.
     """
 
     launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
@@ -237,7 +237,7 @@ class HyperConnectionPostPreFwdOp(Op):
         target: Target = None,
         pdl: bool = False,
     ) -> None:
-        """Build the op. Shapes are taken from each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             rms_eps: Added to the streams' mean square before the root in the pre step.
@@ -351,7 +351,7 @@ class HyperConnectionHeadFwdOp(Op):
     }
 
     def __init__(self, rms_norm_eps: float, hc_eps: float, *, target: Target = None):
-        """Build the op. Shapes are taken from each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             rms_norm_eps: Added to the mean square of a token's streams before the root.
@@ -373,14 +373,14 @@ class HyperConnectionHeadFwdOp(Op):
         """Collapse each token's streams.
 
         Args:
-            hidden_states: The ``n`` streams, $[*S \\times n \\times C]$ ``bfloat16``.
+            hidden_states: The ``n`` streams, ``[*S, n, C]`` ``bfloat16``.
             hc_fn: The projection giving each stream's weight logit,
-                $[n \\times n C]$ ``float32``.
-            hc_scale: The logits' scale, $[1]$ ``float32``.
-            hc_base: Each stream's logit bias, $[n]$ ``float32``.
+                ``[n, n C]`` ``float32``.
+            hc_scale: The logits' scale, ``[1]`` ``float32``.
+            hc_base: Each stream's logit bias, ``[n]`` ``float32``.
 
         Returns:
-            The collapsed stream, $[*S \\times C]$ ``bfloat16``.
+            The collapsed stream, ``[*S, C]`` ``bfloat16``.
 
         Example:
             ```python linenums="1"

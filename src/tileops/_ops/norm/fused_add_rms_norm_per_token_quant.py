@@ -51,7 +51,7 @@ class FusedAddRMSNormPerTokenQuantFwdOp(Op):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             quant_dtype: Dtype of the codes, ``torch.float8_e4m3fn`` or ``torch.int8``.
@@ -76,7 +76,7 @@ class FusedAddRMSNormPerTokenQuantFwdOp(Op):
         Args:
             input: Input tensor of shape ``(*B, N)``.
             residual: Residual tensor of the same shape as ``input``.
-            weight: Affine scale of shape $[N]$.
+            weight: Affine scale of shape ``[N]``.
 
         Returns:
             q: Codes shaped like ``input``, in ``quant_dtype``.
@@ -84,7 +84,7 @@ class FusedAddRMSNormPerTokenQuantFwdOp(Op):
             residual_out: ``input + residual``, shaped and typed like ``input``.
 
         Raises:
-            ValueError: When dtypes or shapes disagree.
+            ValueError: The dtypes or shapes disagree.
         """
         kernel = self.kernel_for(
             "fused_add_rms_norm_per_token_quant",

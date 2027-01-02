@@ -174,7 +174,7 @@ class CausalConv1dUpdateFwdOp(Op):
         validate_inputs: bool = False,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             activation: ``"silu"`` to apply SiLU to the convolution, or ``None`` for none.

@@ -263,7 +263,7 @@ class RoPEFwdOp(_RotaryEmbeddingOp):
             init_cache: Must be True: the op computes its own cache.
             inplace: Rewrite the rotary columns of ``query`` and ``key`` and return them.
             validate_inputs: Check on the CPU that every position lies in the cache before
-                the kernels run; this synchronizes the device and cannot run inside CUDA
+                the kernels run; this synchronizes the device and cannot run during CUDA
                 Graph capture.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
@@ -322,7 +322,7 @@ class RoPELlama31FwdOp(_RotaryEmbeddingOp):
             high_freq_factor: Bounds the high-frequency band.
             orig_max_position: The context length the bands are measured against.
             validate_inputs: Check on the CPU that every position lies in the cache before
-                the kernels run; this synchronizes the device and cannot run inside CUDA
+                the kernels run; this synchronizes the device and cannot run during CUDA
                 Graph capture.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
@@ -411,7 +411,7 @@ class YaRNFwdOp(_RotaryEmbeddingOp):
             apply_yarn_scaling: Scale the magnitude by YaRN's ``0.1 * ln(scale) + 1``.
             truncate: Round the correction dimensions outward to integers.
             validate_inputs: Check on the CPU that every position lies in the cache before
-                the kernels run; this synchronizes the device and cannot run inside CUDA
+                the kernels run; this synchronizes the device and cannot run during CUDA
                 Graph capture.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
@@ -506,13 +506,13 @@ class LongRoPEFwdOp(_RotaryEmbeddingOp):
             rescale_factors: ``rotary_dim // 2`` divisors of the frequencies, or ``None`` for 1.
             mscale: Magnitude scale of cos and sin, or ``None`` for the default.
             validate_inputs: Check on the CPU that every position lies in the cache before
-                the kernels run; this synchronizes the device and cannot run inside CUDA
+                the kernels run; this synchronizes the device and cannot run during CUDA
                 Graph capture.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
 
         Raises:
-            ValueError: When a rescale factor is zero or NaN.
+            ValueError: A rescale factor is zero or NaN.
         """
         if rescale_factors is not None and any(f == 0 or math.isnan(f) for f in rescale_factors):
             raise ValueError("rescale_factors must be nonzero and not NaN")

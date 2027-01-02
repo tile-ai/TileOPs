@@ -49,7 +49,7 @@ class TopKSelectFwdOp(Op):
         tail_align: int | None = None,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             top_k: Keys selected per query row.

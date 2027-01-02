@@ -103,42 +103,42 @@ class GDNFwdOp(_GatedDeltaRuleFwdOp):
         layouts read packed copies.
 
         Args:
-            q: Queries, $[B \\times S \\times H \\times K]$, ``float16`` or ``bfloat16``.
-            k: Keys, $[B \\times S \\times H \\times K]$, same dtype as ``q``.
-            v: Values, $[B \\times S \\times \\mathit{HV} \\times V]$, same dtype as ``q``.
+            q: Queries, ``[B, S, H, K]``, ``float16`` or ``bfloat16``.
+            k: Keys, ``[B, S, H, K]``, same dtype as ``q``.
+            v: Values, ``[B, S, HV, V]``, same dtype as ``q``.
             g: Log-space decay, or the raw gate under ``use_gate_in_kernel``,
-                $[B \\times S \\times \\mathit{HV}]$, same dtype as ``q``.
+                ``[B, S, HV]``, same dtype as ``q``.
             beta: Post-sigmoid update strength, or raw logits under
-                ``use_beta_sigmoid_in_kernel``, $[B \\times S \\times \\mathit{HV}]$, same dtype
+                ``use_beta_sigmoid_in_kernel``, ``[B, S, HV]``, same dtype
                 as ``q``.
             initial_state: ``float32`` starting state, or ``None``:
-                $[N \\times \\mathit{HV} \\times K \\times V]$, or
-                $[N \\times \\mathit{HV} \\times V \\times K]$ under ``state_v_first``.
-            cu_seqlens: ``int64`` offsets of the packed sequences, $[N + 1]$, or ``None`` for
+                ``[N, HV, K, V]``, or
+                ``[N, HV, V, K]`` under ``state_v_first``.
+            cu_seqlens: ``int64`` offsets of the packed sequences, ``[N + 1]``, or ``None`` for
                 equal-length input. Requires $B = 1$.
             cu_seqlens_cpu: The same offsets on the CPU, or ``None``. Requires ``cu_seqlens``.
-            A_log: ``float32`` decay parameter, $[\\mathit{HV}]$. Required under
+            A_log: ``float32`` decay parameter, ``[HV]``. Required under
                 ``use_gate_in_kernel``.
-            dt_bias: ``float32`` gate bias, $[\\mathit{HV}]$. Required under
+            dt_bias: ``float32`` gate bias, ``[HV]``. Required under
                 ``use_gate_in_kernel``.
             out: Optional contiguous output buffer matching the shape and dtype of ``v``.
                 Must not overlap any input. Returned as the first result.
             state_indices: ``int32`` slots of a state pool, or ``None``. With it,
-                ``initial_state`` is the pool, $[P \\times \\mathit{HV} \\times \\ldots]$, updated in
+                ``initial_state`` is the pool, ``[P, HV, ...]``, updated in
                 place. Single-step decode and SM90 prefill access padded slots
                 directly when the slot stride is a multiple of 16 bytes.
-                $[N]$ gives the slot each sequence starts from and ends in; with
-                ``num_accepted_tokens``, $[N \\times L]$, slot ``t`` taking the state after
+                ``[N]`` gives the slot each sequence starts from and ends in; with
+                ``num_accepted_tokens``, ``[N, L]``, slot ``t`` taking the state after
                 token ``t``. A slot of -1 is never written; a sequence starting
                 from it has unspecified outputs and leaves unspecified states in its other
                 slots.
-            num_accepted_tokens: ``int32`` $[N]$, or ``None``: sequence ``n`` starts from its
+            num_accepted_tokens: ``int32`` ``[N]``, or ``None``: sequence ``n`` starts from its
                 slot ``num_accepted_tokens[n] - 1``.
-            has_initial_state: Optional boolean mask $[N]$ for pooled prefill. False starts
+            has_initial_state: Optional boolean mask ``[N]`` for pooled prefill. False starts
                 from zero and still writes the sequence's final state to its slot.
 
         Returns:
-            o: Output, $[B \\times S \\times \\mathit{HV} \\times V]$, in the dtype of ``q``.
+            o: Output, ``[B, S, HV, V]``, in the dtype of ``q``.
             final_state: ``float32`` state after the last token, in the layout
                 ``initial_state`` takes, or the pool itself with ``state_indices``.
                 $N = B$ unless ``cu_seqlens`` is given.

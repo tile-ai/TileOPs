@@ -105,12 +105,12 @@ class Conv1dFwdOp(_ConvFwdOp):
         """Apply the convolution.
 
         Args:
-            input: Input, $[N \\times C_{in} \\times L]$.
-            weight: Weight, $[C_{out} \\times C_{in}/\\text{groups} \\times k]$.
-            bias: Per-output-channel bias, $[C_{out}]$, or ``None``.
+            input: Input, ``[N, C_in, L]``.
+            weight: Weight, ``[C_out, C_in/groups, k]``.
+            bias: Per-output-channel bias, ``[C_out]``, or ``None``.
 
         Returns:
-            The convolution result, $[N \\times C_{out} \\times L_{out}]$.
+            The convolution result, ``[N, C_out, L_out]``.
         """
         n, c_in, l_in = input.shape
         c_out, c_in_g, kernel_l = weight.shape
@@ -163,12 +163,12 @@ class Conv2dFwdOp(_ConvFwdOp):
         """Apply the convolution.
 
         Args:
-            input: Input, $[N \\times C_{in} \\times H \\times W]$.
-            weight: Weight, $[C_{out} \\times C_{in}/\\text{groups} \\times k_H \\times k_W]$.
-            bias: Per-output-channel bias, $[C_{out}]$, or ``None``.
+            input: Input, ``[N, C_in, H, W]``.
+            weight: Weight, ``[C_out, C_in/groups, k_H, k_W]``.
+            bias: Per-output-channel bias, ``[C_out]``, or ``None``.
 
         Returns:
-            The convolution result, $[N \\times C_{out} \\times H_{out} \\times W_{out}]$.
+            The convolution result, ``[N, C_out, H_out, W_out]``.
         """
         n, c_in, h, w = input.shape
         c_out, c_in_g, kernel_h, kernel_w = weight.shape
@@ -222,14 +222,14 @@ class Conv3dFwdOp(_ConvFwdOp):
         r"""Apply the convolution.
 
         Args:
-            input: Input, $[N \times C_{in} \times D \times H \times W]$.
+            input: Input, ``[N, C_in, D, H, W]``.
             weight: Weight,
-                $[C_{out} \times C_{in}/\text{groups} \times k_D \times k_H \times k_W]$.
-            bias: Per-output-channel bias, $[C_{out}]$, or ``None``.
+                ``[C_out, C_in/groups, k_D, k_H, k_W]``.
+            bias: Per-output-channel bias, ``[C_out]``, or ``None``.
 
         Returns:
             The convolution result,
-                $[N \times C_{out} \times D_{out} \times H_{out} \times W_{out}]$.
+                ``[N, C_out, D_out, H_out, W_out]``.
         """
         n, c_in, d, h, w = input.shape
         c_out, c_in_g, kernel_d, kernel_h, kernel_w = weight.shape

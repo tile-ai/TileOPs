@@ -221,7 +221,7 @@ class Glm5NextForConditionalGeneration(Glm5NextForCausalLM):
             The float32 logits of the last token, ``[1, vocab_size]``.
 
         Raises:
-            ValueError: When pixel values and their grid do not come together, or as the
+            ValueError: Pixel values and their grid do not come together, or as the
                 class describes.
         """
         inputs = {

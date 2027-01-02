@@ -73,17 +73,17 @@ class IndexedExpertMLPFwdOp(Op):
         r"""Run the routed expert MLP and reduce each token's routes.
 
         Args:
-            hidden_states: $[T \times H]$ tokens.
-            w_gate_up: $[E \times 2F \times H]$ stacked gate and up weights.
-            w_down: $[E \times H \times F]$ down weights.
-            topk_weights: $[T \times K]$ float32 routing weights.
-            topk_ids: $[T \times K]$ int32 expert of each route.
-            out: Optional $[T \times H]$ buffer the result is written into. It must not
+            hidden_states: ``[T, H]`` tokens.
+            w_gate_up: ``[E, 2F, H]`` stacked gate and up weights.
+            w_down: ``[E, H, F]`` down weights.
+            topk_weights: ``[T, K]`` float32 routing weights.
+            topk_ids: ``[T, K]`` int32 expert of each route.
+            out: Optional ``[T, H]`` buffer the result is written into. It must not
                 overlap ``topk_weights``, which the reduction reads while it writes ``out``,
                 or a ``ValueError`` is raised before anything runs.
 
         Returns:
-            The $[T \times H]$ weighted and reduced result: ``out`` when given, else a new
+            The ``[T, H]`` weighted and reduced result: ``out`` when given, else a new
                 tensor.
         """
         tokens, top_k = topk_ids.shape

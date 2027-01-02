@@ -140,7 +140,7 @@ class RequestCache:
             The slot.
 
         Raises:
-            RuntimeError: When no slot is free.
+            RuntimeError: No slot is free.
         """
         free = set(range(self.slots)) - self.passed.keys()
         if not free:
@@ -156,7 +156,7 @@ class RequestCache:
             slot: A slot a request holds.
 
         Raises:
-            ValueError: When no request holds ``slot``.
+            ValueError: No request holds ``slot``.
         """
         self.check([slot])
         del self.passed[slot]
@@ -171,7 +171,7 @@ class RequestCache:
             One state per layer.
 
         Raises:
-            ValueError: When no request holds ``slot``.
+            ValueError: No request holds ``slot``.
         """
         self.check([slot])
         return [_at(layer, slot) for layer in self.layers]
@@ -183,7 +183,7 @@ class RequestCache:
             slots: The slots to check.
 
         Raises:
-            ValueError: When a slot holds no request or is given twice.
+            ValueError: A slot holds no request or is given twice.
         """
         for slot in slots:
             if slot not in self.passed:

@@ -56,15 +56,15 @@ class FusedAddLayerNormFwdOp(_LayerNormFamilyOp):
         Args:
             x: Input tensor of shape ``(*leading, N)``.
             residual: Residual tensor of the same shape as ``x``.
-            weight: Affine scale of shape $[N]$.
-            bias: Affine shift of shape $[N]$.
+            weight: Affine scale of shape ``[N]``.
+            bias: Affine shift of shape ``[N]``.
 
         Returns:
             y: The normalized sum, shaped like ``x``.
             residual_out: ``x + residual``, shaped like ``x``.
 
         Raises:
-            ValueError: When dtypes or shapes disagree.
+            ValueError: The dtypes or shapes disagree.
         """
         y, residual_out = self._launch(x.shape[-1], x, residual, weight, bias)
         return y, residual_out

@@ -81,7 +81,7 @@ class DeepseekV4FlashConfig:
             The model config.
 
         Raises:
-            ValueError: On another model type and on any setting this model does not compute:
+            ValueError: The config has another model type or a setting this model does not compute:
                 attention biases, more than one KV head, a gate other than SiLU, a rope scaling
                 other than YaRN, tied embeddings, a dtype other than bfloat16, routed experts
                 other than FP4, and weights other than FP8 e4m3 under UE8M0 128x128 block

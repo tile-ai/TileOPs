@@ -97,18 +97,18 @@ class BatchNormFwdOp(Op):
 
         Args:
             input: Input tensor of shape ``(N, C, *spatial)``.
-            running_mean: Running mean of shape $[C]$, ``torch.float32``, or ``None``; updated
+            running_mean: Running mean of shape ``[C]``, ``torch.float32``, or ``None``; updated
                 in place in training, not ``None`` in inference.
             running_var: Running variance, the same; passed exactly when ``running_mean`` is.
-            weight: Affine scale (gamma) of shape $[C]$, ``torch.float32``, or ``None``.
-            bias: Affine shift (beta) of shape $[C]$, ``torch.float32``, or ``None``.
+            weight: Affine scale (gamma) of shape ``[C]``, ``torch.float32``, or ``None``.
+            bias: Affine shift (beta) of shape ``[C]``, ``torch.float32``, or ``None``.
 
         Returns:
             output: Shaped like ``input``.
-            save_mean: In training, the per-channel batch mean, $[C]$, ``torch.float32``, which
+            save_mean: In training, the per-channel batch mean, ``[C]``, ``torch.float32``, which
                 ``BatchNormBwdOp`` takes; ``None`` without training.
             save_invstd: In training, $1 / \sqrt{\mathrm{Var}[x] + \epsilon}$ (biased variance)
-                per channel, $[C]$, ``torch.float32``; ``None`` without training.
+                per channel, ``[C]``, ``torch.float32``; ``None`` without training.
         """
         if input.numel() == 0:
             # torch leaves the running statistics as they are; an empty channel has no mean.
@@ -200,16 +200,16 @@ class BatchNormBwdOp(Op):
         Args:
             doutput: Upstream gradient of shape ``(N, C, *spatial)``.
             input: Original input tensor of the same shape.
-            save_mean: Per-channel batch mean from the forward pass, $[C]$, ``torch.float32``.
-            save_invstd: Per-channel reciprocal std from the forward pass, $[C]$,
+            save_mean: Per-channel batch mean from the forward pass, ``[C]``, ``torch.float32``.
+            save_invstd: Per-channel reciprocal std from the forward pass, ``[C]``,
                 ``torch.float32``.
-            weight: Affine scale (gamma) of shape $[C]$, ``torch.float32``, or ``None`` for
+            weight: Affine scale (gamma) of shape ``[C]``, ``torch.float32``, or ``None`` for
                 the unit scale of a forward called without one.
 
         Returns:
             dinput: Shaped like ``input``.
-            dweight: $[C]$.
-            dbias: $[C]$.
+            dweight: ``[C]``.
+            dbias: ``[C]``.
         """
         channels = doutput.shape[1]
         if doutput.numel() == 0:

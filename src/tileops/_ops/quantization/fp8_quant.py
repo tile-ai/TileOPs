@@ -80,15 +80,15 @@ class FP8QuantPerTokenGroupFwdOp(Op):
         r"""Quantize ``x`` group by group.
 
         Args:
-            x: $[*S \times K]$, ``float16``, ``bfloat16`` or ``float32``; written in place
+            x: ``[*S, K]``, ``float16``, ``bfloat16`` or ``float32``; written in place
                 under ``inplace``, a strided view included.
-            out_q: $[*S \times K]$ contiguous ``float8_e4m3fn`` buffer the codes are written
+            out_q: ``[*S, K]`` contiguous ``float8_e4m3fn`` buffer the codes are written
                 to, or ``None``.
 
         Returns:
-            q: $[*S \times K]$ ``float8_e4m3fn`` codes (``out_q`` when given); ``None`` with
+            q: ``[*S, K]`` ``float8_e4m3fn`` codes (``out_q`` when given); ``None`` with
                 ``inplace``.
-            scale: $[*S \times K / group\_size]$ in ``scale_dtype``; ``None`` with ``inplace``.
+            scale: ``[*S, K / group_size]`` in ``scale_dtype``; ``None`` with ``inplace``.
             x: ``x`` itself with ``inplace``, else ``None``.
         """
         if not self.inplace:

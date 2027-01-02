@@ -46,8 +46,8 @@ class DeltaNetFwdOp(Op):
             scale: Query scale, or ``None`` for ``K**-0.5`` (K the key head dim).
             use_qk_l2norm_in_kernel: Normalize Q and K internally.
             validate_inputs: Check on the CPU that ``cu_seqlens`` (and
-                ``cu_seqlens_cpu``) start at 0, never decrease and end at ``S``.
-                It synchronizes the device; leave it off under CUDA Graph capture.
+                ``cu_seqlens_cpu``) start at 0, never decrease and end at ``S``; this
+                synchronizes the device and cannot run during CUDA Graph capture.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
@@ -69,21 +69,21 @@ class DeltaNetFwdOp(Op):
         """Run prefill or decode and return ``(o, final_state)``.
 
         Args:
-            q: Queries, $[B \\times S \\times H \\times K]$, ``float16`` or ``bfloat16``.
-            k: Keys, $[B \\times S \\times H \\times K]$, same dtype as ``q``.
-            v: Values, $[B \\times S \\times H \\times V]$, same dtype as ``q``.
-            beta: Update strength, already transformed, $[B \\times S \\times H]$, same dtype
+            q: Queries, ``[B, S, H, K]``, ``float16`` or ``bfloat16``.
+            k: Keys, ``[B, S, H, K]``, same dtype as ``q``.
+            v: Values, ``[B, S, H, V]``, same dtype as ``q``.
+            beta: Update strength, already transformed, ``[B, S, H]``, same dtype
                 as ``q``.
-            initial_state: ``float32`` starting state, $[N \\times H \\times K \\times V]$,
+            initial_state: ``float32`` starting state, ``[N, H, K, V]``,
                 or ``None``.
-            cu_seqlens: ``int64`` offsets of the packed sequences, $[N + 1]$, or ``None`` for
+            cu_seqlens: ``int64`` offsets of the packed sequences, ``[N + 1]``, or ``None`` for
                 equal-length input. Requires $B = 1$.
             cu_seqlens_cpu: The same offsets on the CPU, or ``None``. Requires ``cu_seqlens``.
 
         Returns:
-            o: Output, $[B \\times S \\times H \\times V]$, in the dtype of ``q``.
+            o: Output, ``[B, S, H, V]``, in the dtype of ``q``.
             final_state: ``float32`` state after the last token,
-                $[N \\times H \\times K \\times V]$. $N = B$ unless ``cu_seqlens`` is given.
+                ``[N, H, K, V]``. $N = B$ unless ``cu_seqlens`` is given.
         """
         inputs = tuple(
             tensor.contiguous() if tensor is not None else None

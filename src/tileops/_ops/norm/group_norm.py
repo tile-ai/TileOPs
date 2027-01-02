@@ -72,8 +72,8 @@ class GroupNormFwdOp(Op):
 
         Args:
             input: Input tensor of shape ``(N, C, *spatial)``.
-            weight: Affine scale of shape $[C]$, or ``None``.
-            bias: Affine shift of shape $[C]$, or ``None``.
+            weight: Affine scale of shape ``[C]``, or ``None``.
+            bias: Affine shift of shape ``[C]``, or ``None``.
 
         Returns:
             Normalized tensor of the same shape as ``input``.

@@ -65,14 +65,14 @@ class FusedAddRMSNormFwdOp(Op):
         Args:
             input: Input tensor of shape ``(*leading, N)``.
             residual: Residual tensor of the same shape as ``input``.
-            weight: Affine scale of shape $[N]$.
+            weight: Affine scale of shape ``[N]``.
 
         Returns:
             y: The normalized sum, shaped like ``input``.
             residual_out: ``input + residual``, shaped like ``input``.
 
         Raises:
-            ValueError: When dtypes or shapes disagree.
+            ValueError: The dtypes or shapes disagree.
         """
         n = input.shape[-1]
         # Handed over as the manifest declares it; the layout a kernel wants is its own business.

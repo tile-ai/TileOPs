@@ -46,7 +46,7 @@ class NSATopKVarlenFwdOp(Op):
         validate_inputs: bool = False,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             selected_block_num: Blocks to keep per token and KV head.
@@ -143,7 +143,7 @@ class NSAVarlenFwdOp(Op):
         validate_inputs: bool = False,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             block_size: Tokens per selected block.
@@ -255,7 +255,7 @@ class NSACompressedVarlenFwdOp(Op):
         validate_inputs: bool = False,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             block_size: Compression block size.

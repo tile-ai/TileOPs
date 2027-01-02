@@ -43,7 +43,7 @@ class FusedRMSNormRoPEFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes come with each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             eps: Added to the mean square before the root.

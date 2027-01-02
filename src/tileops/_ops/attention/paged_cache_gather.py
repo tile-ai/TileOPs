@@ -68,12 +68,12 @@ class PagedKVCacheGatherFwdOp(Op):
         """Gather each request's logical cache range into its packed destination rows.
 
         Args:
-            kv_cache: Contiguous cache $[NP \\times PS \\times *E]$, FP16, BF16 or FP8 E4M3.
-            block_table: Physical pages of logical request pages, int32 $[B \\times W]$.
-            cu_seqlens: Packed destination boundaries, int32 $[B + 1]$.
-            seq_starts: Optional first logical cache position of each request, int32 $[B]$.
-            kv_scale: FP32 $[1]$ dequantization multiplier, required exactly for an FP8 cache.
-            out: Required write-only destination $[T_q \\times *E]$, in ``out_dtype`` or the
+            kv_cache: Contiguous cache ``[NP, PS, *E]``, FP16, BF16 or FP8 E4M3.
+            block_table: Physical pages of logical request pages, int32 ``[B, W]``.
+            cu_seqlens: Packed destination boundaries, int32 ``[B + 1]``.
+            seq_starts: Optional first logical cache position of each request, int32 ``[B]``.
+            kv_scale: FP32 ``[1]`` dequantization multiplier, required exactly for an FP8 cache.
+            out: Required write-only destination ``[T_q, *E]``, in ``out_dtype`` or the
                 cache dtype; $T_q$ is ``cu_seqlens[-1]``, which no input shape carries.
 
         Returns:

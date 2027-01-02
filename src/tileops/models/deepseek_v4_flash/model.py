@@ -137,9 +137,9 @@ class DeepseekV4FlashForCausalLM(CausalLM):
             The float32 logits of each chunk's last token, ``[B, vocab_size]``.
 
         Raises:
-            ValueError: Before any state changes, on an empty chunk, any other position,
-                tokens past the end of ``cache``, and a slot or cache ``decode_batch``
-                refuses.
+            ValueError: A chunk is empty, starts at any other position or runs past the end of
+                ``cache``, or a slot or the cache is one ``decode_batch`` refuses. Raised before any
+                state changes.
         """
         self._check_requests([t.numel() for t in ids], positions, slots, cache)
         logits = []
@@ -208,11 +208,11 @@ class DeepseekV4FlashForCausalLM(CausalLM):
             The float32 logits, ``[B, vocab_size]``.
 
         Raises:
-            ValueError: Before any state changes, on no request; ``ids``, ``positions`` and
-                ``slots`` of different lengths; a slot given twice or holding no request; a
-                position other than the number of the request's tokens already run or outside
-                ``cache``; and a cache of another config, longer than the model, or whose
-                ``max_seq_len`` is not a multiple of every compression ratio.
+            ValueError: No request is given; ``ids``, ``positions`` and ``slots`` differ in length;
+                a slot is given twice or holds no request; a position is not the number of the
+                request's tokens already run, or lies outside ``cache``; or the cache has another
+                config, is longer than the model, or has a ``max_seq_len`` that is not a multiple of
+                every compression ratio. Raised before any state changes.
         """
         size = ids.numel()
         self._check_requests([1] * size, positions, slots, cache)

@@ -104,7 +104,7 @@ class Glm5NextConfig:
             The model config.
 
         Raises:
-            ValueError: On another model type and on any setting this model does not compute:
+            ValueError: The config has another model type or a setting this model does not compute:
                 a quantization other than dynamic FP8 e4m3 over 128 x 128 blocks (read from the
                 top-level config, which a bare text config lacks), attention biases, an
                 activation other than SiLU, tied embeddings, a dtype other than bfloat16, no
@@ -269,7 +269,7 @@ class Glm5NextVisionConfig:
             The vision encoder config.
 
         Raises:
-            ValueError: On another model type and on any setting this encoder does not
+            ValueError: The config has another model type or a setting this encoder does not
                 compute: an activation other than SiLU, no attention and MLP biases, and RoPE
                 other than axial.
         """
@@ -332,8 +332,8 @@ class Glm5NextMultimodalConfig:
             The multimodal config.
 
         Raises:
-            ValueError: On what ``Glm5NextConfig.from_hf`` and ``Glm5NextVisionConfig.from_hf``
-                refuse.
+            ValueError: The config has what ``Glm5NextConfig.from_hf`` or
+                ``Glm5NextVisionConfig.from_hf`` refuses.
         """
         check_model_type(config, "glm5_next")
         return cls(

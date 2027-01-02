@@ -54,7 +54,7 @@ class DSADenseFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             dim_tail: Width of the rope tail of ``q`` and ``kv``, after the value dims.
@@ -146,7 +146,7 @@ class DSAPagedFwdOp(Op):
     def __init__(
         self, sm_scale: float | None = None, head_dim_v: int = 512, *, target: Target = None
     ) -> None:
-        """Build the op. Shapes are taken from each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             sm_scale: Scale of the query-key scores; ``None`` means ``q``'s width to the power

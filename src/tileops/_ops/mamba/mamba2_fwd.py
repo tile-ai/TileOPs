@@ -60,7 +60,7 @@ class Mamba2FwdOp(Op):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             chunk_size: Tokens per chunk (default 256).

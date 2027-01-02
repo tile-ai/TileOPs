@@ -121,7 +121,7 @@ class CausalLM(abc.ABC):
             weights: ``(name, tensor)`` pairs, named as stored, in any order.
 
         Raises:
-            ValueError: When a tensor has no place in the model, is given twice, or is needed
+            ValueError: A tensor has no place in the model, is given twice, or is needed
                 and not given.
         """
         self._load_weights(self, weights)
@@ -213,7 +213,7 @@ class CausalLM(abc.ABC):
             The float32 logits of the last token, ``[1, vocab_size]``.
 
         Raises:
-            ValueError: When the batch is not 1, ``S`` is 0, the request would pass
+            ValueError: The batch is not 1, ``S`` is 0, the request would pass
                 ``max_seq_len``, or ``start_pos`` does not continue the request.
         """
         return self._forward(input_ids, start_pos)[-1:]
@@ -269,15 +269,21 @@ class CausalLM(abc.ABC):
 
     @torch.inference_mode()
     def draft(self, next_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
-        """Run the MTP layer over positions ``start_pos`` to ``start_pos + S - 1`` of the last
-        call; return the float32 logits ``[1, vocab_size]`` drafting the token after the last
-        of ``next_ids``.
+        """Draft the next token with the MTP layer over positions of the last call.
 
-        ``next_ids`` (``[1, S]``) holds the token after each position: the request's next
-        tokens, the last one chosen from the logits of the position before it. The MTP layer
-        keeps its own decoding state, so it runs a request's positions in order, from 0, each
-        once, in calls the decoder could run; the positions of a call it does not run before
-        the next call are past.
+        The MTP layer keeps its own decoding state, so it runs a request's positions in order,
+        from 0, each once, in calls the decoder could run; the positions of a call it does not
+        run before the next call are past.
+
+        Args:
+            next_ids: ``[1, S]``, the token after each position: the request's next tokens,
+                the last one chosen from the logits of the position before it.
+            start_pos: First of the positions ``start_pos`` to ``start_pos + S - 1`` of the
+                last call that the MTP layer runs over.
+
+        Returns:
+            ``float32`` logits ``[1, vocab_size]`` drafting the token after the last of
+                ``next_ids``.
         """
         if self._mtp is None:
             raise ValueError("the model was built without its MTP layer (mtp=False)")
@@ -323,10 +329,22 @@ class CausalLM(abc.ABC):
         eos_token_id: int | Sequence[int] | None = None,
         **inputs: Any,
     ) -> list[int]:
-        """Greedily extend one prompt by up to ``max_new_tokens`` tokens; stops after an EOS
-        token (``config.eos_token_id`` unless given) or once prompt and new tokens fill
-        ``max_seq_len``. ``inputs`` are the keywords of the prompt's call to ``forward``, such
-        as a multimodal model's images."""
+        """Greedily extend one prompt.
+
+        Generation stops after an EOS token or once prompt and new tokens fill
+        ``max_seq_len``.
+
+        Args:
+            prompt_ids: The prompt's token ids.
+            max_new_tokens: The most tokens to add.
+            eos_token_id: The token id, or ids, that end generation;
+                ``config.eos_token_id`` when ``None``.
+            **inputs: Keywords of the prompt's call to ``forward``, such as a multimodal
+                model's images.
+
+        Returns:
+            The new tokens.
+        """
         _, logits, budget, eos_ids = self._prefill(prompt_ids, max_new_tokens, eos_token_id, inputs)
         pos = len(prompt_ids)
         out: list[int] = []
@@ -343,9 +361,18 @@ class CausalLM(abc.ABC):
 
     @torch.inference_mode()
     def verify(self, input_ids: torch.Tensor, start_pos: int) -> torch.Tensor:
-        """Continue the request with ``input_ids`` (``[1, S]``, ``S`` up to ``DRAFTS``), the
-        last chosen token and the drafts after it; return the float32 logits of every token,
-        ``[S, vocab_size]``. The next call may start after any of these tokens."""
+        """Continue the request with the last chosen token and the drafts after it.
+
+        The next call may start after any of these tokens.
+
+        Args:
+            input_ids: ``[1, S]``, ``S`` up to ``DRAFTS``: the last chosen token, then the
+                drafts after it.
+            start_pos: Position of the first token of ``input_ids``.
+
+        Returns:
+            ``float32`` logits of every token, ``[S, vocab_size]``.
+        """
         if self._mtp is None:
             raise ValueError("the model was built without its MTP layer (mtp=False)")
         if not start_pos or input_ids.shape[1] > self.DRAFTS:
@@ -364,15 +391,25 @@ class CausalLM(abc.ABC):
         eos_token_id: int | Sequence[int] | None = None,
         **inputs: Any,
     ) -> tuple[list[int], int]:
-        """Greedily extend one prompt as ``generate`` does, drafting each step's next token
-        with the MTP layer and verifying it with the step; return the tokens, which can differ
-        from ``generate``'s as an op's rounding can depend on how many tokens its call has,
-        and how many drafts were accepted.
+        """Greedily extend one prompt as ``generate`` does, drafting with the MTP layer.
 
         A step passes the last chosen token and, unless one token is left, its draft, which the
         MTP layer drafts from the positions the step before accepted. The decoder's choice
         after the token is the next token; when it equals the draft, the decoder's choice after
         the draft follows it.
+
+        Args:
+            prompt_ids: The prompt's token ids.
+            max_new_tokens: The most tokens to add.
+            eos_token_id: The token id, or ids, that end generation;
+                ``config.eos_token_id`` when ``None``.
+            **inputs: Keywords of the prompt's call to ``forward``, such as a multimodal
+                model's images.
+
+        Returns:
+            tokens: The new tokens. They can differ from ``generate``'s, as an op's rounding
+                can depend on how many tokens its call has.
+            accepted: How many drafts were accepted.
         """
         if self._mtp is None:
             raise ValueError("the model was built without its MTP layer (mtp=False)")

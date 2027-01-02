@@ -37,9 +37,10 @@ class RMSNormGatedFwdOp(Op):
     $2^{-64} \exp_2(64 - |z| \log_2 e)$, keeps a gate down to the smallest float32 subnormal and
     is less exact than the reciprocal.
 
-    ``pdl=True`` lets an SM90 call of at most one group per SM start while the previous kernel on
-    the stream runs (programmatic dependent launch, PDL), with bitwise-equal results; other calls
-    ignore it. The next kernel on the stream must wait for this one, as ``Op`` states.
+    ``pdl=True`` launches an SM90 call of at most one group per SM as a programmatic dependent
+    launch (PDL): it may start while the previous kernel on the stream runs, with bitwise-equal
+    results; other calls ignore it. The next kernel on the stream must wait for this one, as
+    ``Op`` states.
     """
 
     launch_parameters: ClassVar[tuple[str, ...]] = ("pdl",)
@@ -57,7 +58,7 @@ class RMSNormGatedFwdOp(Op):
         target: Target = None,
         pdl: bool = False,
     ) -> None:
-        """Build the op. Shapes and dtypes are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             eps: Added to the mean square before the root.

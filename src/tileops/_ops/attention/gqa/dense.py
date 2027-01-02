@@ -188,21 +188,21 @@ class GQADenseFwdOp(_GQADenseFwdOpBase):
         contiguous one before the kernel runs.
 
         Args:
-            q: Queries, $[B \times S_q \times H \times D]$; ``float16``,
+            q: Queries, ``[B, S_q, H, D]``; ``float16``,
                 ``bfloat16``, or ``float8_e4m3fn``.
-            k: Keys, $[B \times S_{kv} \times H_{kv} \times D]$, same dtype
+            k: Keys, ``[B, S_kv, H_kv, D]``, same dtype
                 as ``q``.
-            v: Values, $[B \times S_{kv} \times H_{kv} \times D]$, same
+            v: Values, ``[B, S_kv, H_kv, D]``, same
                 dtype as ``q``.
             q_scale: FP8 dequantization scales for ``q``, one per batch and
-                KV head, $[B \times H_{kv}]$, ``float32``. The three scales
+                KV head, ``[B, H_kv]``, ``float32``. The three scales
                 are required together for FP8 input and invalid otherwise.
             k_scale: Scales for ``k``, one per batch and KV head,
-                $[B \times H_{kv}]$, ``float32``.
+                ``[B, H_kv]``, ``float32``.
             v_scale: Scales for ``v``, one per batch and KV head,
-                $[B \times H_{kv}]$, ``float32``.
+                ``[B, H_kv]``, ``float32``.
             rope_cos: RoPE cosine table indexed by KV position and rotated
-                pair, $[P \times d_r / 2]$ with $P \ge S_{kv}$ and $d_r$ =
+                pair, ``[P, d_r / 2]`` with $P \ge S_{kv}$ and $d_r$ =
                 ``rotary_dim``, in the output dtype. The two tables are
                 required together with ``pos_encoding_mode="rope"`` and
                 invalid otherwise.
@@ -212,7 +212,7 @@ class GQADenseFwdOp(_GQADenseFwdOpBase):
                 batches and query positions. Each contributes no value.
 
         Returns:
-            Attention output, $[B \times S_q \times H \times D]$, laid out
+            Attention output, ``[B, S_q, H, D]``, laid out
                 like ``q`` and contiguous. Its dtype is ``out_dtype`` for FP8 input,
                 and the input dtype otherwise.
 
@@ -286,13 +286,13 @@ class GQADenseWithLSEFwdOp(_GQADenseFwdOpBase):
         r"""Run dense GQA attention and return its output with each row's log-sum-exp.
 
         Args:
-            q: Queries, $[B \times S_q \times H \times D]$; ``float16`` or ``bfloat16``.
-            k: Keys, $[B \times S_{kv} \times H_{kv} \times D]$, same dtype as ``q``.
-            v: Values, $[B \times S_{kv} \times H_{kv} \times D]$, same dtype as ``q``.
+            q: Queries, ``[B, S_q, H, D]``; ``float16`` or ``bfloat16``.
+            k: Keys, ``[B, S_kv, H_kv, D]``, same dtype as ``q``.
+            v: Values, ``[B, S_kv, H_kv, D]``, same dtype as ``q``.
 
         Returns:
-            o: Attention output, $[B \times S_q \times H \times D]$, in the input dtype.
-            lse: ``float32`` log-sum-exp, $[B \times H \times S_q]$, ``-inf`` for a row that
+            o: Attention output, ``[B, S_q, H, D]``, in the input dtype.
+            lse: ``float32`` log-sum-exp, ``[B, H, S_q]``, ``-inf`` for a row that
                 sees no key.
 
         Raises:

@@ -49,8 +49,8 @@ class EmbeddingFwdOp(Op):
             norm_type: The p of the norm ``max_norm`` bounds.
             scale_grad_by_freq: Scale the gradient by index frequency; no effect forward.
             sparse: Return a sparse gradient; no effect forward.
-            validate_inputs: Check on every call that each index lies in ``[0, V)``, at the
-                cost of a device synchronization; not allowed during CUDA Graph capture.
+            validate_inputs: Check on every call that each index lies in ``[0, V)``; this
+                synchronizes the device and cannot run during CUDA Graph capture.
             target: Which set of kernels serves this op — a target name, ``BUILTIN`` for the
                 in-tree kernels, or ``None`` to decide from the input device.
         """

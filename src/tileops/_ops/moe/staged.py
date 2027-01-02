@@ -93,23 +93,23 @@ class MoEPrePermuteWithScalesFwdOp(Op):
         r"""Group the rows of ``hidden_states`` by expert.
 
         Args:
-            hidden_states: Tokens, $[T \times H]$, ``float16``, ``bfloat16`` or
+            hidden_states: Tokens, ``[T, H]``, ``float16``, ``bfloat16`` or
                 ``float8_e4m3fn``.
-            local_expert_ids: ``int32`` local expert of each route, $[T \times K]$, each in
+            local_expert_ids: ``int32`` local expert of each route, ``[T, K]``, each in
                 ``[0, num_local_experts)``.
             hidden_scales: Scales of each token's groups of ``hidden_states``,
-                $[T \times G]$, ``float32`` or ``float8_e8m0fnu``, or ``None``.
-            topk_weights: ``float32`` weight of each route, $[T \times K]$, or ``None``.
+                ``[T, G]``, ``float32`` or ``float8_e8m0fnu``, or ``None``.
+            topk_weights: ``float32`` weight of each route, ``[T, K]``, or ``None``.
 
         Returns:
-            expert_input: The rows grouped by expert, $[P \times H]$, in the dtype of
+            expert_input: The rows grouped by expert, ``[P, H]``, in the dtype of
                 ``hidden_states``.
-            layout_metadata: ``int32``; $[E]$ segment end rows under ``physical_psum``, $[P]$
+            layout_metadata: ``int32``; ``[E]`` segment end rows under ``physical_psum``, ``[P]``
                 expert ids under ``per_row``.
-            inverse_indices: ``int32``, $[T \cdot K]$, the row each route sits in.
-            expert_scales: Each row's token scales, $[P \times G]$ in the dtype of
+            inverse_indices: ``int32``, ``[T * K]``, the row each route sits in.
+            expert_scales: Each row's token scales, ``[P, G]`` in the dtype of
                 ``hidden_scales``; ``None`` without ``hidden_scales``.
-            expert_weights: ``float32`` weight of the route each row holds, $[P]$; ``None``
+            expert_weights: ``float32`` weight of the route each row holds, ``[P]``; ``None``
                 without ``topk_weights``.
         """
         device = hidden_states.device
@@ -281,17 +281,17 @@ class MoEPostPermuteFwdOp(Op):
 
         Args:
             expert_output: Expert rows in ``layout``, ``float16`` or ``bfloat16``:
-                $[P \\times H]$ when contiguous, $[E \\times \\text{max\\_m} \\times H]$ when
+                ``[P, H]`` when contiguous, ``[E, max_m, H]`` when
                 masked.
-            topk_weights: ``float32`` routing weights, $[T \\times K]$.
+            topk_weights: ``float32`` routing weights, ``[T, K]``.
             inverse_indices: ``int32`` row of ``expert_output`` each route sits in,
-                $[T \\cdot K]$.
-            out: Buffer $[T \\times H]$ to write the result into, or ``None``.
-            residual: $[T \\times H]$ in the dtype of ``expert_output``, added before the
+                ``[T * K]``.
+            out: Buffer ``[T, H]`` to write the result into, or ``None``.
+            residual: ``[T, H]`` in the dtype of ``expert_output``, added before the
                 cast, or ``None``.
 
         Returns:
-            The reduced result, $[T \\times H]$, in ``out_dtype`` or else the dtype of
+            The reduced result, ``[T, H]``, in ``out_dtype`` or else the dtype of
                 ``expert_output``: ``out`` when given, else a new tensor.
         """
         masked = isinstance(self.layout, MaskedLayoutSpec)

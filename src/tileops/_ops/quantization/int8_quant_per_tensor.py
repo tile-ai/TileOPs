@@ -31,10 +31,10 @@ class INT8QuantPerTensorFwdOp(_QuantizeOp):
         r"""Quantize ``x`` against its absolute maximum.
 
         Args:
-            x: $[M \times K]$, ``float16``, ``bfloat16`` or ``float32``.
+            x: ``[M, K]``, ``float16``, ``bfloat16`` or ``float32``.
 
         Returns:
-            q: $[M \times K]$ ``int8``.
-            scale: $[1]$ ``float32``.
+            q: ``[M, K]`` ``int8``.
+            scale: ``[1]`` ``float32``.
         """
         return self._launch(x)

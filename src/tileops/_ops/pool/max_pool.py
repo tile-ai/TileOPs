@@ -70,10 +70,10 @@ class _MaxPoolFwdOpBase(_WindowPoolFwdOpBase):
         r"""Pool ``input``.
 
         Args:
-            input: Input, $[N \times C]$ followed by ``ndim`` spatial axes.
+            input: Input, ``[N, C]`` followed by ``ndim`` spatial axes.
 
         Returns:
-            A new tensor of the pooled maximums, $[N \times C]$ followed by the ``ndim``
+            A new tensor of the pooled maximums, ``[N, C]`` followed by the ``ndim``
                 pooled extents, in the dtype of ``input``.
         """
         return self._pool(input)
@@ -89,11 +89,11 @@ class _MaxPoolIndicesFwdOpBase(_MaxPoolFwdOpBase):
         r"""Pool ``input`` and return where each maximum came from.
 
         Args:
-            input: Input, $[N \times C]$ followed by ``ndim`` spatial axes, float16,
+            input: Input, ``[N, C]`` followed by ``ndim`` spatial axes, float16,
                 bfloat16 or float32.
 
         Returns:
-            output: $[N \times C]$ followed by the ``ndim`` pooled extents, in the input
+            output: ``[N, C]`` followed by the ``ndim`` pooled extents, in the input
                 dtype.
             indices: int64, shaped like ``output``: the flat position of each maximum within
                 its ``(n, c)`` plane.

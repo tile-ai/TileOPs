@@ -50,7 +50,7 @@ class FP8LightningIndexerFwdOp(Op):
         assume_nonnegative_scale: bool = False,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             clean_logits: Set the logits of keys outside a query's window to ``-inf``;

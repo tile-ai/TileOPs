@@ -137,7 +137,7 @@ class FusedMoEFwdOp(FusedMoE):
         target: Target = None,
         experts: FusedMoEExpertsFwdOp | None = None,
     ):
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             top_k: K -- experts selected per token.
@@ -193,7 +193,7 @@ class FusedMoEFwdOp(FusedMoE):
             b_down: Optional ``[E, H]`` down bias.
 
         Returns:
-            A new tensor $[T \\times H]$: the routed experts' weighted sum for each token.
+            A new tensor ``[T, H]``: the routed experts' weighted sum for each token.
         """
         return self._routed(
             hidden_states, gating_output, w_gate_up, w_down, correction_bias, b_gate_up, b_down

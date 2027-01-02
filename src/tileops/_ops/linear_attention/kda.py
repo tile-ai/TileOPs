@@ -107,36 +107,36 @@ class KDAFwdOp(_GatedDeltaRuleFwdOp):
         and at least a row; other calls and layouts read packed copies.
 
         Args:
-            q: Queries, $[B \\times S \\times H \\times K]$, ``float16`` or ``bfloat16``.
-            k: Keys, $[B \\times S \\times H \\times K]$, same dtype as ``q``.
-            v: Values, $[B \\times S \\times \\mathit{HV} \\times V]$, same dtype as ``q``.
+            q: Queries, ``[B, S, H, K]``, ``float16`` or ``bfloat16``.
+            k: Keys, ``[B, S, H, K]``, same dtype as ``q``.
+            v: Values, ``[B, S, HV, V]``, same dtype as ``q``.
             g: Per-key-channel log-space decay, or the raw gate under ``use_gate_in_kernel``,
-                $[B \\times S \\times \\mathit{HV} \\times K]$, same dtype as ``q``.
+                ``[B, S, HV, K]``, same dtype as ``q``.
             beta: Post-sigmoid update strength, or raw logits under
-                ``use_beta_sigmoid_in_kernel``, $[B \\times S \\times \\mathit{HV}]$, same dtype
+                ``use_beta_sigmoid_in_kernel``, ``[B, S, HV]``, same dtype
                 as ``q``.
             initial_state: ``float32`` starting state, or ``None``:
-                $[N \\times \\mathit{HV} \\times K \\times V]$, or
-                $[N \\times \\mathit{HV} \\times V \\times K]$ under ``state_v_first``.
-            cu_seqlens: ``int64`` offsets of the packed sequences, $[N + 1]$, or ``None`` for
+                ``[N, HV, K, V]``, or
+                ``[N, HV, V, K]`` under ``state_v_first``.
+            cu_seqlens: ``int64`` offsets of the packed sequences, ``[N + 1]``, or ``None`` for
                 equal-length input. Requires $B = 1$.
             cu_seqlens_cpu: The same offsets on the CPU, or ``None``. Requires ``cu_seqlens``.
-            A_log: ``float32`` decay parameter, $[\\mathit{HV}]$. Required under
+            A_log: ``float32`` decay parameter, ``[HV]``. Required under
                 ``use_gate_in_kernel``.
-            dt_bias: ``float32`` gate bias, $[\\mathit{HV} \\cdot K]$, or ``None`` for zero.
+            dt_bias: ``float32`` gate bias, ``[HV * K]``, or ``None`` for zero.
                 Only used under ``use_gate_in_kernel``.
             state_indices: ``int32`` slots of a state pool, or ``None``. With it,
-                ``initial_state`` is the pool, $[P \\times \\mathit{HV} \\times \\ldots]$, updated in
-                place: $[N]$, the slot each sequence starts from and ends in; with
-                ``num_accepted_tokens``, $[N \\times L]$, slot ``t`` taking the state after
+                ``initial_state`` is the pool, ``[P, HV, ...]``, updated in
+                place: ``[N]``, the slot each sequence starts from and ends in; with
+                ``num_accepted_tokens``, ``[N, L]``, slot ``t`` taking the state after
                 token ``t``. A slot of -1 is never written; a sequence starting
                 from it has unspecified outputs and leaves unspecified states in its other
                 slots.
-            num_accepted_tokens: ``int32`` $[N]$, or ``None``: sequence ``n`` starts from its
+            num_accepted_tokens: ``int32`` ``[N]``, or ``None``: sequence ``n`` starts from its
                 slot ``num_accepted_tokens[n] - 1``.
 
         Returns:
-            o: Output, $[B \\times S \\times \\mathit{HV} \\times V]$, in the dtype of ``q``.
+            o: Output, ``[B, S, HV, V]``, in the dtype of ``q``.
             final_state: ``float32`` state after the last token, in the layout
                 ``initial_state`` takes, or the pool itself with ``state_indices``.
                 $N = B$ unless ``cu_seqlens`` is given.

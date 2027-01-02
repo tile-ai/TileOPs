@@ -46,7 +46,7 @@ class _AdaptivePool2dFwdOpBase(Op):
         r"""Pool ``input``.
 
         Args:
-            input: Input, $[C \times H \times W]$ or $[N \times C \times H \times W]$.
+            input: Input, ``[C, H, W]`` or ``[N, C, H, W]``.
 
         Returns:
             A new tensor with the leading axes of ``input`` and ``output_size`` as its last

@@ -31,7 +31,7 @@ class GLARecurrentFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             scale: Positive query scale, or ``None`` for ``DK ** -0.5`` (key head dim).

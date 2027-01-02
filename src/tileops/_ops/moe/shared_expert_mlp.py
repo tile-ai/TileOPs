@@ -31,12 +31,12 @@ class SharedExpertMLPFwdOp(Op):
         """Apply the shared expert to every token.
 
         Args:
-            hidden_states: $[T \\times H]$, ``float16`` or ``bfloat16``.
-            w_gate_up: $[2S \\times H]$, the gate rows then the up rows.
-            w_down: $[H \\times S]$.
+            hidden_states: ``[T, H]``, ``float16`` or ``bfloat16``.
+            w_gate_up: ``[2S, H]``, the gate rows then the up rows.
+            w_down: ``[H, S]``.
 
         Returns:
-            $[T \\times H]$ in the dtype of ``hidden_states``.
+            ``[T, H]`` in the dtype of ``hidden_states``.
         """
         tokens, hidden = hidden_states.shape
         return self.kernel_for(

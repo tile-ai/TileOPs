@@ -24,8 +24,8 @@ class FusedMoESharedExpertFwdOp(FusedMoE):
     ``silu_and_mul`` MLP.
 
     When ``tp_size > 1`` the op takes the full shared weights and uses this rank's shard:
-    ``shared_w_gate_up`` $[2F_s \times H]$ split along dim 0 (gate and up halves sharded alike)
-    and ``shared_w_down`` $[H \times F_s]$ split along dim 1. The shared output is then a
+    ``shared_w_gate_up`` ``[2F_s, H]`` split along dim 0 (gate and up halves sharded alike)
+    and ``shared_w_down`` ``[H, F_s]`` split along dim 1. The shared output is then a
     partial sum that the caller all-reduces across TP ranks. The routed experts are not sharded.
     """
 
@@ -49,7 +49,7 @@ class FusedMoESharedExpertFwdOp(FusedMoE):
         target: Target = None,
         experts: FusedMoEExpertsFwdOp | None = None,
     ):
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             top_k: K -- experts selected per token.

@@ -37,7 +37,7 @@ class INT4QuantPerGroupFwdOp(_QuantizeOp):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtypes are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             group_size: Elements per group along ``K`` (default 128).
@@ -51,10 +51,10 @@ class INT4QuantPerGroupFwdOp(_QuantizeOp):
         r"""Quantize and pack the groups of ``w``.
 
         Args:
-            w: $[N \times K]$, ``float16``.
+            w: ``[N, K]``, ``float16``.
 
         Returns:
-            packed_weight: $[N \times K / 2]$ ``int8``.
-            params: $[(N K / group\_size) \times 2]$ ``float32``.
+            packed_weight: ``[N, K / 2]`` ``int8``.
+            params: ``[(N K / group_size), 2]`` ``float32``.
         """
         return self._launch(w, group_size=self.group_size)

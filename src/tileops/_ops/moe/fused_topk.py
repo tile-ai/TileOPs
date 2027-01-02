@@ -58,7 +58,7 @@ class FusedTopKFwdOp(Op):
         *,
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             top_k: Number of experts to select per token K.

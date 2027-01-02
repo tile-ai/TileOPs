@@ -57,6 +57,6 @@ class AdaLayerNormFwdOp(_LayerNormFamilyOp):
             Tensor of the same shape as ``x``.
 
         Raises:
-            ValueError: When dtypes or shapes disagree.
+            ValueError: The dtypes or shapes disagree.
         """
         return self._launch(x.shape[-1], x, scale, shift)

@@ -52,7 +52,7 @@ class FusedMoEExpertsFwdOp(Op):
         activation: str = "silu_and_mul",
         target: Target = None,
     ):
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             routed_scaling_factor: Scalar applied to the final reduced output.
@@ -106,20 +106,20 @@ class FusedMoEExpertsFwdOp(Op):
         """Run the local expert pipeline and reduce each token's routes.
 
         Args:
-            hidden_states: $[T \\times H]$ tokens.
-            w_gate_up: $[E \\times 2F \\times H]$ gate and up weights, stacked or
+            hidden_states: ``[T, H]`` tokens.
+            w_gate_up: ``[E, 2F, H]`` gate and up weights, stacked or
                 interleaved as ``activation`` reads them.
-            w_down: $[E \\times H \\times F]$ down weights.
-            topk_weights: $[T \\times K]$ float32 routing weights.
-            topk_ids: $[T \\times K]$ int32 expert of each route.
-            b_gate_up: Optional $[E \\times 2F]$ gate/up bias in ``w_gate_up``'s row order.
-            b_down: Optional $[E \\times H]$ down bias.
-            out: Optional $[T \\times H]$ buffer the reduced result is written into. It
+            w_down: ``[E, H, F]`` down weights.
+            topk_weights: ``[T, K]`` float32 routing weights.
+            topk_ids: ``[T, K]`` int32 expert of each route.
+            b_gate_up: Optional ``[E, 2F]`` gate/up bias in ``w_gate_up``'s row order.
+            b_down: Optional ``[E, H]`` down bias.
+            out: Optional ``[T, H]`` buffer the reduced result is written into. It
                 must not overlap ``topk_weights``, which the reduction reads while it writes
                 ``out``, or a ``ValueError`` is raised before anything runs.
 
         Returns:
-            The $[T \\times H]$ reduced result: ``out`` when given, else a new tensor.
+            The ``[T, H]`` reduced result: ``out`` when given, else a new tensor.
         """
         tokens, top_k = topk_ids.shape
         experts, ffn2, hidden = w_gate_up.shape

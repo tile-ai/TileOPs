@@ -33,10 +33,10 @@ class FP8QuantPerBlockFwdOp(_QuantizeOp):
         r"""Quantize each 128x128 tile of ``w`` against its own absolute maximum.
 
         Args:
-            w: $[N \times K]$, ``bfloat16``, ``float16`` or ``float32``.
+            w: ``[N, K]``, ``bfloat16``, ``float16`` or ``float32``.
 
         Returns:
-            q: $[N \times K]$ ``float8_e4m3fn``.
-            scale: $[\lceil N / 128 \rceil \times \lceil K / 128 \rceil]$ ``float32``.
+            q: ``[N, K]`` ``float8_e4m3fn``.
+            scale: ``[ceil(N / 128), ceil(K / 128)]`` ``float32``.
         """
         return self._launch(w)

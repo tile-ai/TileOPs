@@ -47,7 +47,7 @@ class GatedResidualMixFwdOp(Op):
     }
 
     def __init__(self, eps: float = 1e-6, *, target: Target = None):
-        """Build the operator; tensor dimensions are resolved at each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             eps: Positive RMS normalization epsilon.
@@ -104,7 +104,7 @@ class GatedResidualProjectionFwdOp(Op):
     }
 
     def __init__(self, *, target: Target = None):
-        """Build the operator; tensor dimensions are resolved at each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
@@ -159,7 +159,7 @@ class FusedGatedDeltaNetDecodeFwdOp(Op):
     }
 
     def __init__(self, eps: float = 1e-6, *, target: Target = None):
-        """Build the operator; tensor dimensions are resolved at each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             eps: Positive RMS normalization epsilon.
@@ -225,7 +225,7 @@ class MoEResidualMergeFwdOp(Op):
     }
 
     def __init__(self, *, target: Target = None):
-        """Build the operator; tensor dimensions are resolved at each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             target: Which set of kernels serves this op — a target name, ``BUILTIN``

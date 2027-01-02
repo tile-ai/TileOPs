@@ -53,7 +53,7 @@ class GroupedGEMMFwdOp(Op):
 
         Args:
             trans_a: Whether the groups split the contraction: ``a`` is
-                $[\\mathit{batch\\_sum} \\times N]$ and the output keeps a group axis.
+                ``[batch_sum, N]`` and the output keeps a group axis.
             trans_b: Whether the per-group operand is stored transposed. Default ``True`` (NT).
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
@@ -72,19 +72,19 @@ class GroupedGEMMFwdOp(Op):
         """Run one GEMM per group, with the groups packed along a single axis.
 
         Args:
-            a: Activations for every group, $[\\mathit{batch\\_sum} \\times K]$, or
-                $[\\mathit{batch\\_sum} \\times N]$ when ``trans_a``.
-            b: Per-group weights, $[\\mathit{batch\\_count} \\times N \\times K]$ under
-                the default NT layout, $[\\mathit{batch\\_count} \\times K \\times N]$
-                under NN; with ``trans_a``, $[K \\times \\mathit{batch\\_sum}]$ or
-                $[\\mathit{batch\\_sum} \\times K]$.
+            a: Activations for every group, ``[batch_sum, K]``, or
+                ``[batch_sum, N]`` when ``trans_a``.
+            b: Per-group weights, ``[batch_count, N, K]`` under
+                the default NT layout, ``[batch_count, K, N]``
+                under NN; with ``trans_a``, ``[K, batch_sum]`` or
+                ``[batch_sum, K]``.
             batch_sizes: Rows per group, 1D ``torch.int32``.
             batch_offsets: Start row of each group in ``a``, 1D ``torch.int32``.
 
         Returns:
             The per-group products in the dtype of the inputs,
-                $[\\mathit{batch\\_sum} \\times N]$, or
-                $[\\mathit{batch\\_count} \\times N \\times K]$ when ``trans_a``.
+                ``[batch_sum, N]``, or
+                ``[batch_count, N, K]`` when ``trans_a``.
 
         Example:
             ```python linenums="1"

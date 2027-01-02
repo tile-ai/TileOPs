@@ -235,11 +235,11 @@ class SiLUAndMulFwdOp(FusedGatedOp):
         """Run the op on ``input``.
 
         Args:
-            input: $[M \\times 2N]$: the gate in the first ``N`` columns, the value in the rest.
-            scale: $[M]$ ``float32`` per-row multipliers, or ``None``.
+            input: ``[M, 2N]``: the gate in the first ``N`` columns, the value in the rest.
+            scale: ``[M]`` ``float32`` per-row multipliers, or ``None``.
 
         Returns:
-            A new tensor $[M \\times N]$ in the dtype of ``input``.
+            A new tensor ``[M, N]`` in the dtype of ``input``.
         """
         input = input.contiguous()
         kernel = self.kernel_for(

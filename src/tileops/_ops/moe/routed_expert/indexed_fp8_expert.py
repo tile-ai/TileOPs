@@ -73,16 +73,16 @@ class IndexedExpertGateUpFP8FwdOp(Op):
         r"""Project, activate and quantize each route of the token.
 
         Args:
-            x: $[T \times H]$ ``float8_e4m3fn`` tokens.
-            x_scale: $[T \times H / 128]$ float32 scales of ``x``.
-            w_gate_up: $[E \times 2F \times H]$ ``float8_e4m3fn`` weights, each expert's gate
+            x: ``[T, H]`` ``float8_e4m3fn`` tokens.
+            x_scale: ``[T, H / 128]`` float32 scales of ``x``.
+            w_gate_up: ``[E, 2F, H]`` ``float8_e4m3fn`` weights, each expert's gate
                 rows, then its up rows.
-            w_gate_up_scale: $[E \times 2F / 128 \times H / 128]$ float32 block scales.
-            topk_ids: $[T \times K]$ int32 expert of each route.
+            w_gate_up_scale: ``[E, 2F / 128, H / 128]`` float32 block scales.
+            topk_ids: ``[T, K]`` int32 expert of each route.
 
         Returns:
-            codes: $[T \times K \times F]$ ``float8_e4m3fn`` codes in route order.
-            scales: $[T \times K \times F / 128]$ ``float32`` scales of ``codes``.
+            codes: ``[T, K, F]`` ``float8_e4m3fn`` codes in route order.
+            scales: ``[T, K, F / 128]`` ``float32`` scales of ``codes``.
         """
         experts, ffn2, hidden = w_gate_up.shape
         kernel = self.kernel_for(
@@ -121,7 +121,7 @@ class IndexedExpertDownFP8FwdOp(Op):
     }
 
     def __init__(self, *, target: Target = None) -> None:
-        """Build the op. Shapes come with each call.
+        """Build the op; shapes arrive with each call.
 
         Args:
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
@@ -146,18 +146,18 @@ class IndexedExpertDownFP8FwdOp(Op):
         """Project each route down and reduce the token's routes.
 
         Args:
-            x: $[T \\times K \\times F]$ ``float8_e4m3fn`` rows in route order.
-            x_scale: $[T \\times K \\times F / 128]$ float32 scales of ``x``.
-            w_down: $[E \\times H \\times F]$ ``float8_e4m3fn`` weights.
-            w_down_scale: $[E \\times H / 128 \\times F / 128]$ float32 block scales.
-            topk_weights: $[T \\times K]$ float32 routing weights.
-            topk_ids: $[T \\times K]$ int32 expert of each route.
-            out: Optional $[T \\times H]$ bfloat16 buffer the result is written into. It must
+            x: ``[T, K, F]`` ``float8_e4m3fn`` rows in route order.
+            x_scale: ``[T, K, F / 128]`` float32 scales of ``x``.
+            w_down: ``[E, H, F]`` ``float8_e4m3fn`` weights.
+            w_down_scale: ``[E, H / 128, F / 128]`` float32 block scales.
+            topk_weights: ``[T, K]`` float32 routing weights.
+            topk_ids: ``[T, K]`` int32 expert of each route.
+            out: Optional ``[T, H]`` bfloat16 buffer the result is written into. It must
                 overlap no input, or a ``ValueError`` is raised before anything runs.
-            residual: $[T \\times H]$ bfloat16 added before the cast, or ``None``.
+            residual: ``[T, H]`` bfloat16 added before the cast, or ``None``.
 
         Returns:
-            The $[T \\times H]$ bfloat16 result: ``out`` when given, else a new tensor.
+            The ``[T, H]`` bfloat16 result: ``out`` when given, else a new tensor.
         """
         tokens, top_k = topk_ids.shape
         experts, hidden, ffn = w_down.shape

@@ -92,12 +92,12 @@ class InstanceNormFwdOp(Op):
 
         Args:
             input: Input tensor of shape ``(N, C, *spatial)``.
-            running_mean: Per-channel running mean of shape $[C]$, ``torch.float32``.
+            running_mean: Per-channel running mean of shape ``[C]``, ``torch.float32``.
                 Required when ``use_input_stats=False``; updated in place otherwise.
             running_var: Per-channel running variance, passed exactly when
                 ``running_mean`` is.
-            weight: Affine scale of shape $[C]$ in ``input``'s dtype, or ``None``.
-            bias: Affine shift of shape $[C]$ in ``input``'s dtype, or ``None``.
+            weight: Affine scale of shape ``[C]`` in ``input``'s dtype, or ``None``.
+            bias: Affine shift of shape ``[C]`` in ``input``'s dtype, or ``None``.
 
         Returns:
             Normalized tensor of the same shape as ``input``.

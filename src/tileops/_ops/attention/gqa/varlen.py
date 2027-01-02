@@ -33,7 +33,7 @@ class GQAVarlenFwdOp(Op):
 
     The op does not check the offsets by default; malformed offsets can cause
     out-of-bounds accesses or wrong results. ``validate_inputs=True`` checks them on every
-    call at the cost of a device synchronization, and cannot run under CUDA Graph capture.
+    call; this synchronizes the device and cannot run during CUDA Graph capture.
     """
 
     contraction_dtype_from = "q"
@@ -142,26 +142,26 @@ class GQAVarlenFwdOp(Op):
         """Run packed Varlen GQA; Q/K/V use ``[total_tokens, heads, dim]``.
 
         Args:
-            q: Packed queries, $[T_q \\times H \\times D]$; ``float16``, ``bfloat16`` or
+            q: Packed queries, ``[T_q, H, D]``; ``float16``, ``bfloat16`` or
                 ``float8_e4m3fn``.
-            k: Packed keys, $[T_{kv} \\times H_{kv} \\times D]$, same dtype as ``q``.
-            v: Packed values, $[T_{kv} \\times H_{kv} \\times D]$, same dtype as ``q``.
-            cu_seqlens_q: ``int32`` offsets of each request's queries, $[B + 1]$.
-            cu_seqlens_kv: ``int32`` offsets of each request's keys and values, $[B + 1]$.
+            k: Packed keys, ``[T_kv, H_kv, D]``, same dtype as ``q``.
+            v: Packed values, ``[T_kv, H_kv, D]``, same dtype as ``q``.
+            cu_seqlens_q: ``int32`` offsets of each request's queries, ``[B + 1]``.
+            cu_seqlens_kv: ``int32`` offsets of each request's keys and values, ``[B + 1]``.
             q_scale: FP8 dequantization scales for ``q``, one per request and KV head,
-                $[B \\times H_{kv}]$, ``float32``. The three scales are required together
+                ``[B, H_kv]``, ``float32``. The three scales are required together
                 for FP8 input and invalid otherwise.
-            k_scale: Scales for ``k``, $[B \\times H_{kv}]$, ``float32``.
-            v_scale: Scales for ``v``, $[B \\times H_{kv}]$, ``float32``.
+            k_scale: Scales for ``k``, ``[B, H_kv]``, ``float32``.
+            v_scale: Scales for ``v``, ``[B, H_kv]``, ``float32``.
             rope_cos: RoPE cosine table indexed by position and rotated pair,
-                $[P \\times R / 2]$ with $R$ = ``rotary_dim`` (default $D$), in the output
+                ``[P, R / 2]`` with $R$ = ``rotary_dim`` (default $D$), in the output
                 dtype. The two tables are required together with
                 ``pos_encoding_mode="rope"`` and invalid otherwise.
             rope_sin: RoPE sine table, same shape and dtype as ``rope_cos``.
-            sinks: Optional ``float32`` logits, $[H]$, one per query head.
+            sinks: Optional ``float32`` logits, ``[H]``, one per query head.
 
         Returns:
-            Attention output, $[T_q \\times H \\times D]$, in ``out_dtype`` when given,
+            Attention output, ``[T_q, H, D]``, in ``out_dtype`` when given,
                 else in the dtype of ``q``.
         """
         inputs = tuple(

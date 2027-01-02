@@ -55,7 +55,7 @@ class GLAChunkFwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             chunk_size: Chunk size for chunked linear attention.
@@ -121,7 +121,7 @@ class GLAChunkBwdOp(Op):
         *,
         target: Target = None,
     ) -> None:
-        """Build the op. Shapes and dtype are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             chunk_size: Chunk size for chunked linear attention.

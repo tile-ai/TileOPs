@@ -45,7 +45,7 @@ class FP8LightningIndexQueryFwdOp(Op):
     }
 
     def __init__(self, *, target: Target = None) -> None:
-        """Build the op. Shapes and dtypes are taken from each call.
+        """Build the op; shapes and dtypes arrive with each call.
 
         Args:
             target: Which set of kernels serves this op — a target name, ``BUILTIN``

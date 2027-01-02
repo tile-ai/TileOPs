@@ -26,8 +26,8 @@ class MeanPoolingFwdOp(Op):
 
     ``cu_seqlens`` and ``chunk_indices`` are indexed without bounds checks: an inconsistent
     map can read out of bounds.
-    ``validate_inputs=True`` checks ``cu_seqlens`` (not ``chunk_indices``) on every call, at the
-    cost of a device synchronization, and cannot run inside CUDA Graph capture.
+    ``validate_inputs=True`` checks ``cu_seqlens`` (not ``chunk_indices``) on every call;
+    this synchronizes the device and cannot run during CUDA Graph capture.
 
     Example:
         ```python linenums="1"
@@ -54,8 +54,8 @@ class MeanPoolingFwdOp(Op):
         Args:
             chunk_size: Tokens per chunk, a positive multiple of 32.
             accum_dtype: The dtype a chunk sum accumulates in.
-            validate_inputs: Check ``cu_seqlens`` synchronously on each call.
-                Disable during CUDA Graph capture; shapes and dtypes are always checked.
+            validate_inputs: Check ``cu_seqlens`` on each call; this synchronizes the device
+                and cannot run during CUDA Graph capture. Shapes and dtypes are always checked.
             target: Which set of kernels serves this op — a target name, ``BUILTIN``
                 for the in-tree kernels, or ``None`` to decide from the input device.
         """
@@ -86,7 +86,7 @@ class MeanPoolingFwdOp(Op):
                 for a ragged one.
 
         Raises:
-            ValueError: When ``validate_inputs=True`` and ``cu_seqlens`` does not partition
+            ValueError: ``validate_inputs=True`` and ``cu_seqlens`` does not partition
                 the sequence axis.
         """
         x = x.contiguous()

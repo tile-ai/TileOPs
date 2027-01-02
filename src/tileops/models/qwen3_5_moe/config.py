@@ -67,7 +67,7 @@ class Qwen3_5MoEConfig:
             The model config.
 
         Raises:
-            ValueError: On another model type and on any setting this model does not compute:
+            ValueError: The config has another model type or a setting this model does not compute:
                 those ``hybrid_refusals`` names, dense-MLP layers, and quantized weights.
         """
         quant = config.get("quantization_config")

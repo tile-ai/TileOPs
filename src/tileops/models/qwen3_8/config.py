@@ -57,7 +57,7 @@ class Qwen3_8Config:
             The model config.
 
         Raises:
-            ValueError: On another model type and on any setting this model does not compute:
+            ValueError: The config has another model type or a setting this model does not compute:
                 those ``hybrid_refusals`` names, an output gate other than SiLU, and quantized
                 weights.
         """

@@ -55,12 +55,12 @@ class FP4QuantPerGroupFwdOp(Op):
         r"""Quantize ``x`` block by block.
 
         Args:
-            x: $[*S \times N]$, ``bfloat16``; written in place under ``inplace``, a
+            x: ``[*S, N]``, ``bfloat16``; written in place under ``inplace``, a
                 strided view included.
 
         Returns:
-            q: $[*S \times N / 2]$ ``uint8`` codes; ``None`` with ``inplace``.
-            scale: $[*S \times N / block\_size]$ ``float8_e8m0fnu``; ``None`` with ``inplace``.
+            q: ``[*S, N / 2]`` ``uint8`` codes; ``None`` with ``inplace``.
+            scale: ``[*S, N / block_size]`` ``float8_e8m0fnu``; ``None`` with ``inplace``.
             x: ``x`` itself with ``inplace``, else ``None``.
 
         Example:

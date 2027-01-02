@@ -78,8 +78,8 @@ class GEMMFwdOp(Op):
         """Build the op; shapes and dtypes arrive with each call.
 
         Args:
-            trans_a: Whether ``a`` is stored transposed ($[K \\times M]$).
-            trans_b: Whether ``b`` is stored transposed ($[N \\times K]$). Default ``True`` (NT).
+            trans_a: Whether ``a`` is stored transposed (``[K, M]``).
+            trans_b: Whether ``b`` is stored transposed (``[N, K]``). Default ``True`` (NT).
             out_dtype: ``torch.float32`` for an unrounded float32 ``d``; ``None`` rounds to
                 the operands' dtype.
             activation: ``"silu_and_mul"`` to apply SiLU-and-mul over ``b``'s gate and up
@@ -105,15 +105,15 @@ class GEMMFwdOp(Op):
         """Multiply the two matrices under the constructor's layout and add the bias.
 
         Args:
-            a: Left operand, $[M \\times K]$, or $[K \\times M]$ when ``trans_a``.
-            b: Right operand, $[N \\times K]$ under the default NT layout, or
-                $[K \\times N]$ when ``trans_b`` is false; $2N$ rows (columns) under
+            a: Left operand, ``[M, K]``, or ``[K, M]`` when ``trans_a``.
+            b: Right operand, ``[N, K]`` under the default NT layout, or
+                ``[K, N]`` when ``trans_b`` is false; $2N$ rows (columns) under
                 ``activation``.
-            bias: Optional bias, $[N]$, or $[2N]$ under ``activation``, in the dtype of the
+            bias: Optional bias, ``[N]``, or ``[2N]`` under ``activation``, in the dtype of the
                 inputs.
 
         Returns:
-            The product plus bias, or its ``activation``, $[M \\times N]$, in ``out_dtype``,
+            The product plus bias, or its ``activation``, ``[M, N]``, in ``out_dtype``,
                 or the dtype of the inputs when it is ``None``.
 
         Example:
@@ -160,11 +160,11 @@ class GEMMFP8FwdOp(Op):
 
     It computes $d = (a \\cdot s_a) \\mathbin{@} (b \\cdot s_b)^{\\top} + \\text{bias}$.
 
-    ``a`` is $[M \\times K]$ and ``b`` is $[N \\times K]$ (NT only, no transpose flag).
-    ``a_scale`` and ``b_scale`` are both per-tensor $[1 \\times 1]$ scales, or ``a_scale`` is
-    per 1x128 block along K, $[M \\times \\lceil K/128 \\rceil]$, with ``b_scale`` per 1x128
-    block, $[N \\times \\lceil K/128 \\rceil]$, or per 128x128 block,
-    $[\\lceil N/128 \\rceil \\times \\lceil K/128 \\rceil]$.
+    ``a`` is ``[M, K]`` and ``b`` is ``[N, K]`` (NT only, no transpose flag).
+    ``a_scale`` and ``b_scale`` are both per-tensor ``[1, 1]`` scales, or ``a_scale`` is
+    per 1x128 block along K, ``[M, ceil(K/128)]``, with ``b_scale`` per 1x128
+    block, ``[N, ceil(K/128)]``, or per 128x128 block,
+    ``[ceil(N/128), ceil(K/128)]``.
     """
 
     contraction_dtype_from = "T"
@@ -206,17 +206,17 @@ class GEMMFP8FwdOp(Op):
         """Multiply the two FP8 matrices, apply the scales, and add the bias.
 
         Args:
-            a: Left operand, $[M \\times K]$, ``torch.float8_e4m3fn``.
-            b: Right operand, $[N \\times K]$, same dtype as ``a``.
-            a_scale: ``torch.float32`` scales for ``a``: per-tensor $[1 \\times 1]$, or
-                per 1x128 block $[M \\times \\lceil K/128 \\rceil]$.
-            b_scale: ``torch.float32`` scales for ``b``: $[1 \\times 1]$ when ``a_scale`` is,
-                else per 1x128 block $[N \\times \\lceil K/128 \\rceil]$ or per 128x128
-                block $[\\lceil N/128 \\rceil \\times \\lceil K/128 \\rceil]$.
-            bias: Optional bias, $[N]$, in ``out_dtype``.
+            a: Left operand, ``[M, K]``, ``torch.float8_e4m3fn``.
+            b: Right operand, ``[N, K]``, same dtype as ``a``.
+            a_scale: ``torch.float32`` scales for ``a``: per-tensor ``[1, 1]``, or
+                per 1x128 block ``[M, ceil(K/128)]``.
+            b_scale: ``torch.float32`` scales for ``b``: ``[1, 1]`` when ``a_scale`` is,
+                else per 1x128 block ``[N, ceil(K/128)]`` or per 128x128
+                block ``[ceil(N/128), ceil(K/128)]``.
+            bias: Optional bias, ``[N]``, in ``out_dtype``.
 
         Returns:
-            The scaled product plus bias, $[M \\times N]$, in ``out_dtype``.
+            The scaled product plus bias, ``[M, N]``, in ``out_dtype``.
 
         Example:
             ```python linenums="1"
@@ -251,10 +251,10 @@ class GEMMINT8W8A8FwdOp(Op):
 
     It computes $d = (a \\mathbin{@} b^{\\top}) \\cdot s_a \\cdot s_b + \\text{bias}$.
 
-    ``a`` is an $[M \\times K]$ activation and ``b`` an $[N \\times K]$ weight, both
+    ``a`` is an ``[M, K]`` activation and ``b`` an ``[N, K]`` weight, both
     ``torch.int8`` (NT only, no transpose flag). ``a_scale`` is one ``float32`` scale for ``a``
-    ($[1 \\times 1]$) or one per token ($[M \\times 1]$); ``b_scale`` one for ``b``
-    ($[1 \\times 1]$) or one per output channel ($[1 \\times N]$).
+    (``[1, 1]``) or one per token (``[M, 1]``); ``b_scale`` one for ``b``
+    (``[1, 1]``) or one per output channel (``[1, N]``).
 
     Accuracy: the int32 accumulation is exact while $K \\le 131071$; past it a sum can wrap.
     Each result is converted to float32, multiplied by its token scale and then its channel
@@ -296,16 +296,16 @@ class GEMMINT8W8A8FwdOp(Op):
         """Multiply the two INT8 matrices, dequantize, and add the bias.
 
         Args:
-            a: Activation, $[M \\times K]$, ``torch.int8``.
-            b: Weight, $[N \\times K]$, ``torch.int8``.
-            a_scale: ``torch.float32`` scale of ``a``: $[1 \\times 1]$, or one per row,
-                $[M \\times 1]$.
-            b_scale: ``torch.float32`` scale of ``b``: $[1 \\times 1]$, or one per row of
-                ``b``, $[1 \\times N]$.
-            bias: Optional bias, $[N]$, in ``out_dtype``.
+            a: Activation, ``[M, K]``, ``torch.int8``.
+            b: Weight, ``[N, K]``, ``torch.int8``.
+            a_scale: ``torch.float32`` scale of ``a``: ``[1, 1]``, or one per row,
+                ``[M, 1]``.
+            b_scale: ``torch.float32`` scale of ``b``: ``[1, 1]``, or one per row of
+                ``b``, ``[1, N]``.
+            bias: Optional bias, ``[N]``, in ``out_dtype``.
 
         Returns:
-            The dequantized product plus bias, $[M \\times N]$, in ``out_dtype``.
+            The dequantized product plus bias, ``[M, N]``, in ``out_dtype``.
 
         Example:
             ```python linenums="1"
@@ -372,7 +372,7 @@ class GEMMW4A16FwdOp(Op):
         """Put a row-major packed weight into the order ``forward`` reads.
 
         Args:
-            packed_weight: Row-major packed weights, $[N \\times K/2]$, ``torch.uint8``:
+            packed_weight: Row-major packed weights, ``[N, K/2]``, ``torch.uint8``:
                 two INT4 per byte, even $K$ in the low nibble.
 
         Returns:
@@ -400,16 +400,16 @@ class GEMMW4A16FwdOp(Op):
         """Multiply the activations by the dequantized INT4 weight.
 
         Args:
-            activation: Activations, $[M \\times K]$, ``torch.float16``.
-            packed_weight: Weights, $[N \\times K/2]$, ``torch.uint8``, in the order
+            activation: Activations, ``[M, K]``, ``torch.float16``.
+            packed_weight: Weights, ``[N, K/2]``, ``torch.uint8``, in the order
                 ``repack`` returns.
-            weight_scale: Group scales, $[N \\times K/\\text{group\\_size}]$, in the
+            weight_scale: Group scales, ``[N, K/group_size]``, in the
                 activation dtype.
-            weight_zero: Group zero points, $[N \\times K/\\text{group\\_size}]$,
+            weight_zero: Group zero points, ``[N, K/group_size]``,
                 ``torch.uint8``.
 
         Returns:
-            The product, $[M \\times N]$, in ``torch.float16``.
+            The product, ``[M, N]``, in ``torch.float16``.
 
         Example:
             ```python linenums="1"
@@ -486,9 +486,9 @@ class GEMMW4A8FwdOp(Op):
         """Put a row-major packed weight into the order ``forward`` reads.
 
         Args:
-            packed_weight: Row-major packed weights, $[N \\times K/2]$, ``torch.uint8``: two
+            packed_weight: Row-major packed weights, ``[N, K/2]``, ``torch.uint8``: two
                 signed two's-complement INT4 per byte, even $K$ in the low nibble.
-            weight_group_scale: Group scales, $[N \\times K/\\text{group\\_size}]$,
+            weight_group_scale: Group scales, ``[N, K/group_size]``,
                 ``torch.float8_e4m3fn``, or None. When given, the prepacked weight's storage
                 also holds their decode tables, 16 bytes per row and 128-K step: 0.125 bytes
                 per weight, a quarter of the INT4 weight. Prefill tiles then load the tables
@@ -500,7 +500,7 @@ class GEMMW4A8FwdOp(Op):
         Raises:
             ValueError: The input is not a rank-2 uint8 tensor with N a positive multiple of 16 and
                 K a positive multiple of 128, or the group scales are given and are not
-                $[N \\times K/128]$ ``torch.float8_e4m3fn`` with ``group_size`` 128.
+                ``[N, K/128]`` ``torch.float8_e4m3fn`` with ``group_size`` 128.
         """
         _check_packed(packed_weight)
         n, k = packed_weight.shape[0], 2 * packed_weight.shape[1]
@@ -532,19 +532,19 @@ class GEMMW4A8FwdOp(Op):
         """Multiply the FP8 activations by the scaled INT4 weight.
 
         Args:
-            activation: Activations, $[M \\times K]$, ``torch.float8_e4m3fn``.
-            packed_weight: Weights, $[N \\times K/2]$, ``torch.uint8``, in the order
+            activation: Activations, ``[M, K]``, ``torch.float8_e4m3fn``.
+            packed_weight: Weights, ``[N, K/2]``, ``torch.uint8``, in the order
                 ``repack`` returns.
-            weight_group_scale: Group scales, $[N \\times K/\\text{group\\_size}]$,
+            weight_group_scale: Group scales, ``[N, K/group_size]``,
                 ``torch.float8_e4m3fn``. When ``repack`` stored decode tables with the
                 weight, these must be the scales it was given: prefill tiles that load the
                 tables read them in place of these scales, so other scales give undefined
                 results.
-            weight_channel_scale: Channel scales, $[N]$, ``torch.float32``.
-            activation_scale: Token scales, $[M]$, ``torch.float32``.
+            weight_channel_scale: Channel scales, ``[N]``, ``torch.float32``.
+            activation_scale: Token scales, ``[M]``, ``torch.float32``.
 
         Returns:
-            The product, $[M \\times N]$, in ``torch.bfloat16``.
+            The product, ``[M, N]``, in ``torch.bfloat16``.
 
         Example:
             ```python linenums="1"
