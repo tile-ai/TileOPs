@@ -386,8 +386,8 @@ def test_dsa_decode_index_only(batch, seq_len, seq_len_kv, topk, with_sink) -> N
 @pytest.mark.parametrize(
     ("heads", "heads_kv", "dim_tail", "topk", "is_causal", "spreads", "programs"),
     [
-        pytest.param(64, 1, 0, 384, False, 5, 7, marks=pytest.mark.full, id="six-blocks"),
         pytest.param(128, 2, 64, 190, True, 1, 3, marks=pytest.mark.smoke, id="causal-groups-tail"),
+        pytest.param(64, 1, 0, 384, False, 5, 7, marks=pytest.mark.full, id="six-blocks"),
     ],
 )
 def test_dsa_decode_builds_a_program_per_configuration(
