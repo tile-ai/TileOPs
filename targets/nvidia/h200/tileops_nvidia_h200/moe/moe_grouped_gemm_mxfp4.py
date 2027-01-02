@@ -461,11 +461,11 @@ def _moe_grouped_gemm_mxfp4_kernel(
     tight = packing == "tight"
 
     # Bounds are checked only where written here: token scales by clamped rows, or on whole masked
-    # slabs (max_m % block_m == 0) by first_row's clamped tile; B scales by clamped indices; the
-    # walk's layout and ends loads by their loop or branch; a tight short tile's output by
-    # ``store_tile``. Shared memory is ordered only by the mbarriers and named barriers written
-    # here. Why: TileLang 0.1.16's thread-sync pass adds named barriers inside branches only some of
-    # their threads take, and the kernel deadlocks on them.
+    # slabs (max_m % block_m == 0) by first_row's clamped tile; B scales and their bulk copy by
+    # clamped indices; the walk's layout and ends loads by their loop, their branch or the search
+    # interval; a tight short tile's output by ``store_tile``. Shared memory is ordered only by the
+    # mbarriers and named barriers written here. Why: TileLang 0.1.16's thread-sync pass adds named
+    # barriers inside branches only some of their threads take, and the kernel deadlocks on them.
     @tilelang.jit(
         pass_configs={
             PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,

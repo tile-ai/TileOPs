@@ -220,7 +220,8 @@ def _gqa_dense_ws_persistent_kernel(
     sink_scale = make_dense_sink_scale(scale, half)
     # Three consumers take the row sums from an N=8 product of the probabilities with ones. The
     # log-sum-exp needs FP32 sums, which 16-bit probabilities do not give, and two consumers have no
-    # shared memory for the ones beside their rings: both keep per-thread partial sums.
+    # shared memory for the ones beside their rings, and would lengthen their issue turn by more
+    # than the sums they save: both keep per-thread partial sums.
     use_ones = num_consumers == 3 and not with_lse
     sum_cols = 8  # columns of the ones operand: the narrowest WGMMA N
     apply_softcap = make_apply_softcap(score_scale, softcap, accum, half, block_N)

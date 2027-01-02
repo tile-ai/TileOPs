@@ -518,7 +518,8 @@ def _select_config(m: int, n: int, k: int, group_size: int, sms: int) -> dict:
         # The second warpgroup doubles the rate the consumers free ring stages at, which pays on a
         # slice longer than the ring. On a slice the ring holds the pair pays only if it adds no K
         # tile to the longest slice, and a cluster pair, which also exchanges halves, only if the
-        # pick's own slice refilled its ring and every cluster launches in the first wave.
+        # pick's own slice refilled its ring and every cluster launches in the first wave: a later
+        # cluster waits for two SMs of one GPC to free at once.
         if paired in legal and (
             k_slice > paired["num_stages"]
             or (

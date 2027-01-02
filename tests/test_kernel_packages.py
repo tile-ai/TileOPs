@@ -296,12 +296,13 @@ def test_kernels_load_once_and_a_failed_load_is_tried_again() -> None:
 def test_an_instance_keeps_asking_for_a_package_that_failed() -> None:
     """Neither the instance nor the registry remembers kernels that were not installed."""
     refused = {"a": _kernel(2, general=True), "b": _kernel(3, general=True)}
-    loads = [refused, {"fill": _kernel(2)}]
-    register_kernels(op="RMSNormFwdOp", package="acme", load=lambda: loads.pop(0))
+    loads = [lambda: 1 / 0, lambda: refused, lambda: {"fill": _kernel(2)}]
+    register_kernels(op="RMSNormFwdOp", package="acme", load=lambda: loads.pop(0)())
     op = RMSNormFwdOp((N,))
     set_default_target("acme")
-    with pytest.raises(ValueError):
-        _result(op)
+    for error in (ZeroDivisionError, ValueError):
+        with pytest.raises(error):
+            _result(op)
     assert _result(op) == 2
 
 

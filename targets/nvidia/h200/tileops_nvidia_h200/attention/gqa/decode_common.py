@@ -119,7 +119,8 @@ def make_gqa_decode_bs1_split(
     through a ring of ``RING_DEPTH`` slots. The splits share a request's whole key tiles as
     evenly as possible; a *paged* cache reads each request's length from a buffer and zeroes
     the value rows past the cache. RoPE makes the producer a warpgroup, whose first warp copies
-    and whose threads all rotate K.
+    and whose threads all rotate K, so the rotation overlaps the consumer, which reads K
+    through WGMMA alone.
     """
     consumer_threads = 128
     # TileLang gives each thread range it inserts a sync for its own named barrier, counting

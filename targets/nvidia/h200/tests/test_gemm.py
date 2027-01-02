@@ -128,13 +128,13 @@ def test_gemm_silu_and_mul_reuses_a_dynamic_m_spec(monkeypatch: pytest.MonkeyPat
     """Ms of as many row tiles run one program, over an N that ends inside a tile."""
     specs = record_specs(monkeypatch)
     op = GEMMFwdOp(activation=_SILU_AND_MUL, target=BUILTIN)
-    for m in (2049, 2176, 2049, 2177):
+    for m in (2048, 2049, 2176, 2049, 2177):
         workload = GEMMWorkload(
             m, 1000, 256, torch.bfloat16, trans_b=True, activation=_SILU_AND_MUL
         )
         check(workload, op, *workload.gen_inputs())
-    assert len(list(op.iter_kernels())) == len(set(specs)) == 2
-    assert {spec.gate_m_tiles for spec in specs} == {17, 18}
+    assert len(list(op.iter_kernels())) == len(set(specs)) == 3
+    assert {spec.gate_m_tiles for spec in specs} == {16, 17, 18}
     assert all(spec.shape_m == 0 for spec in specs)
 
 

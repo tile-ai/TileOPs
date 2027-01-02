@@ -522,8 +522,9 @@ class RoPECosSinKernel(Kernel, RoPECosSinFwdInterface):
         )
         # A program whose strides are compiled in computes element offsets in int32 while every view
         # and table holds fewer than 2**31 elements and the units plus a block's threads number
-        # fewer too. Packed rows sum in int64. An untiled program takes int32 offsets only within
-        # one wave.
+        # fewer too. A dense row, a position plus an offset below the table's length, then stays
+        # below 2**31 too; packed rows sum in int64. An untiled program takes int32 offsets only
+        # within one wave.
         sizes = (_flat(x).numel(), _flat(y).numel(), cos.numel(), sin.numel())
         narrow = (
             (tiled or units <= resident)

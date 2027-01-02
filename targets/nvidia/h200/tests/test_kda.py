@@ -541,21 +541,32 @@ def test_kda_fast_preparation_serves_only_bounded_normalized_bfloat16_128_wide_c
 @pytest.mark.sm90
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
+def test_kda_fast_preparation_without_dt_bias_adds_none(fast_prepare_builds) -> None:
+    """Without dt_bias the fast preparation's program adds no bias to the raw gate."""
+    torch.manual_seed(7)
+    workload, op = raw_gate_workload(1, 65, 128, -5.0, ["initial_state"])
+    check(workload, op, *workload.gen_inputs())
+    assert fast_prepare_builds
+
+
+@pytest.mark.sm90
+@pytest.mark.smoke
+@pytest.mark.in_tree_kernels
 def test_kda_fast_preparation_keeps_entries_across_strongly_decayed_blocks(
     fast_prepare_builds,
 ) -> None:
-    """At the lowest bound served, entries of adjacent tokens in two blocks keep their value, in
-    the program without dt_bias.
+    """At the lowest bound served, entries of adjacent tokens in two blocks keep their value.
 
-    With A_log = 0 the log decay is -9 sigmoid(g): -9 for every token except every
+    With A_log = dt_bias = 0 the log decay is -9 sigmoid(g): -9 for every token except every
     16th from token 16, which does not decay. Its entry with the token before it is O(1),
     although the two blocks' references lie more than 2^126 apart."""
     torch.manual_seed(7)
-    workload, op = raw_gate_workload(1, 256, 128, -9.0, ["initial_state"])
+    workload, op = raw_gate_workload(1, 256, 128, -9.0, ["initial_state", "dt_bias"])
     inputs = list(workload.gen_inputs())
     # sigmoid(20) is 1 and sigmoid(-100) is 0, each to within 3e-9.
     inputs[3].fill_(20.0)
     inputs[3][:, 16::16] = -100.0
     inputs[8].zero_()
+    inputs[9].zero_()
     check(workload, op, *inputs)
     assert fast_prepare_builds

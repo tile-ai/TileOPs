@@ -1032,11 +1032,11 @@ class GatedPoolCompressKernel(Kernel, GatedPoolCompressFwdInterface):
     supported_archs: list[int] = [80, 86, 89, 90]
 
     # A short window's blocks keep SM_WARPS warps an SM: fewer starve a prefill's loads. A window of
-    # at most REG_SPAN positions pools in a warp from registers, rounding its weights and products to
-    # kv's dtype as the reference does; its l_sc and l_kv, SPAN * WARP_VEC float32 each, take at most
-    # a thread's share of an SM's registers. A longer one folds BATCH positions a warp at a time in
-    # float32, within the entry's bfloat16 tolerance for bfloat16 kv. The program builder and
-    # _program_facts must agree on these.
+    # at most REG_SPAN positions pools in a warp from registers, rounding its weights and products
+    # to kv's dtype as the reference does; its l_sc and l_kv, SPAN * WARP_VEC float32 each, take at
+    # most a thread's share of an SM's registers. A longer one folds BATCH positions a warp at a
+    # time in float32: the same sum for float32 kv, within the entry's bfloat16 tolerance for
+    # bfloat16 kv. The program builder and _program_facts must agree on these.
     SM_WARPS = 16
     WARP_VEC = 4
     REG_SPAN = 65536 // (SM_WARPS * 32) // (2 * WARP_VEC)

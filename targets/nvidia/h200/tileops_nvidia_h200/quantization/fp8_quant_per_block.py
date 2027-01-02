@@ -44,9 +44,9 @@ def _fp8_quant_per_block_kernel(n: int, k: int, dtype: str, aligned: bool):
     # torch computes ``amax / 448`` as a product with the float32 reciprocal of 448.
     inv_fp8_max = float(torch.tensor(1.0, dtype=torch.float32) / torch.tensor(FP8_E4M3_MAX))
     # The reciprocal and two FMAs give the correctly rounded quotient while the residual stays
-    # normal. From SMALL_SCALE up, an underflowing residual belongs to a quotient that casts to zero
-    # either way; a smaller, zero or infinite scale takes the IEEE divide, as does a tile holding a
-    # NaN, whose scale of 1 does not bound its infinities.
+    # normal. From SMALL_SCALE up, an underflowing residual belongs to a quotient that casts to a
+    # signed zero either way; a smaller, zero or infinite scale takes the IEEE divide, as does a
+    # tile holding a NaN, whose scale of 1 does not bound its infinities.
     largest = torch.finfo(torch.float32).max
 
     @tilelang.jit(compile_flags=csrc_include("streaming_load.h"))

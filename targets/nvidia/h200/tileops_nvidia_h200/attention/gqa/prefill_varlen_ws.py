@@ -2580,7 +2580,8 @@ class GQAPrefillVarlenWSFwdKernel(VarlenKernel):
         tail_p: int = 1,
         anchored: bool = False,
     ):
-        # Three 64-row consumer warpgroups for a wide call of such a head: at up to 80 channels one
+        # Three 64-row consumer warpgroups for a wide call of such a head: an exponential takes
+        # 64 / W of its two products' tensor time at W channels, so at up to 80 channels one
         # warpgroup's softmax takes as long as another's products, and the third covers it. A call
         # of short requests keeps two, whose tiles pad it less.
         width, edge = _head_parts(self.dim)
