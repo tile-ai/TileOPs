@@ -290,6 +290,8 @@ class MishFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
 class SELUFwdKernel(FloatUnaryKernel, UnaryElementwiseFwdInterface):
     """Element-wise SELU: scale * (max(0,x) + min(0, alpha*(exp(x)-1)))."""
 
+    BYTES_PER_THREAD = 32
+
     @staticmethod
     def op_func(x):
         alpha = T.cast(1.6732632423543772, "float32")
@@ -321,6 +323,8 @@ class LeakyReLUFwdKernel(ScalarParamUnaryKernel, LeakyReLUFwdInterface):
 
 class ELUFwdKernel(ScalarParamUnaryKernel, ELUFwdInterface):
     """ELU: y = x if x > 0 else alpha * (exp(x) - 1)."""
+
+    BYTES_PER_THREAD = 32
 
     @classmethod
     def entry_for(cls, call: ELUCall) -> Entry:
