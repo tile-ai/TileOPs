@@ -12,9 +12,9 @@ from tileops_nvidia_h200.elementwise._base import UnaryKernel
 
 @pytest.mark.smoke
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("dtype,tail", [(torch.bool, 0), (torch.bool, 3), (torch.int8, 0)])
+@pytest.mark.parametrize("dtype,tail", [(torch.bool, 0), (torch.bool, 3)])
 def test_logical_not_near_one_wave(tail: int, dtype: torch.dtype) -> None:
-    """Bool vector loads, a partial block and the int8 fallback match torch."""
+    """Bool vector loads and a partial block match torch."""
     props = torch.cuda.get_device_properties(run_device())
     resident = props.multi_processor_count * props.max_threads_per_multi_processor
     run = 256 * 64

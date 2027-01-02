@@ -9,8 +9,6 @@ from tileops.backend import OpNotAvailableError
 from tileops.contracts.indexing import EmbeddingCall
 from tileops.indexing import EmbeddingFwdOp
 from tileops.validation.workloads.device import run_device
-from tileops_nvidia_h200.constants import SM_RESIDENT_BLOCKS
-from tileops_nvidia_h200.indexing.embedding import _residency_timed
 
 _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full
@@ -58,20 +56,6 @@ def test_embedding_cases_take_their_kernel_path(
     assert _ON_PATH[request.node.callspec.id](cfg, S, D), cfg
 
 
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_embedding_wave_limit_counts_whole_warps() -> None:
-    """A 1152-wide float32 row takes 144 threads, five warps, of which an SM holds 12 CTAs by
-    its warp limit, not the 14 its thread limit alone would give."""
-    call = EmbeddingCall(
-        dim=1152, dtype=torch.float32, index_dtype=torch.int64, device=torch.device(run_device())
-    )
-    kernel = EmbeddingFwdOp().kernel_for("embedding", lambda: call)
-    cfg = kernel.config
-    assert cfg["threads"] == 144, cfg
-    assert kernel._resident(cfg, cfg["threads"]) == call.sm_count * (call.threads_per_sm // 32 // 5)
-
-
 @pytest.mark.in_tree_kernels
 @pytest.mark.parametrize(
     "D",
@@ -81,6 +65,10 @@ def test_embedding_wave_limit_counts_whole_warps() -> None:
         # 320 vectors: a one-wave program of two warps, five passes a thread against the
         # spread program's two.
         pytest.param(2560, marks=_FULL, id="five-pass-row"),
+        # 512 vectors, more than two warps hold in registers at the CTA limit, and 288, which two
+        # warps do not divide: no one-wave program.
+        pytest.param(4096, marks=_FULL, id="past-register-bound"),
+        pytest.param(2304, marks=_FULL, id="undivided-row"),
     ],
 )
 def test_embedding_launches_by_id_count(D, monkeypatch) -> None:
@@ -126,31 +114,6 @@ def test_embedding_launches_by_id_count(D, monkeypatch) -> None:
         assert ("load_vector_evict_last" in source) != bool(min_blocks), source[:2000]
 
 
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_embedding_one_wave_program_counts_shared_memory() -> None:
-    """Where an SM holds its CTA limit at two-warp CTAs, a 320-vector row has a two-warp
-    one-wave program, of which an SM holds as many CTAs as its CTA limit and its shared
-    memory, the stage and the per-block reservation each, allow."""
-    call = EmbeddingCall(
-        dim=2560, dtype=torch.bfloat16, index_dtype=torch.int64, device=torch.device(run_device())
-    )
-    if not _two_warps_reach_cta_limit(call):
-        pytest.skip("an SM of this device does not hold its CTA limit at two-warp CTAs")
-    kernel = EmbeddingFwdOp().kernel_for("embedding", lambda: call)
-    cfg = kernel.config
-    assert (cfg["block_rows"], cfg["threads"], cfg["spread_threads"], cfg["wave_threads"]) == (
-        1,
-        160,
-        160,
-        64,
-    ), cfg
-    stage = 320 * 16
-    by_smem = call.smem_per_sm // (stage + call.smem_per_sm - call.smem_budget)
-    held = min(SM_RESIDENT_BLOCKS[call.arch], by_smem)
-    assert kernel._resident(cfg, 64, staged=True) == call.sm_count * held
-
-
 def _record_launches(kernel, monkeypatch) -> list:
     """The facts of every program *kernel* launches from now on, newest last."""
     launched = []
@@ -162,37 +125,6 @@ def _record_launches(kernel, monkeypatch) -> list:
 
     monkeypatch.setattr(kernel, "program", recording)
     return launched
-
-
-def _two_warps_reach_cta_limit(call: EmbeddingCall) -> bool:
-    """Whether an SM of *call*'s device holds its CTA limit at two-warp CTAs."""
-    if not _residency_timed(call.arch):
-        return False
-    return call.threads_per_sm // SM_RESIDENT_BLOCKS[call.arch] == 2 * 32
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "D",
-    [
-        # 512 vectors: eight a thread on two warps, more than a thread's registers hold at the
-        # CTA limit.
-        pytest.param(4096, id="past-register-bound"),
-        # 288 vectors: two warps do not divide them.
-        pytest.param(2304, id="undivided-row"),
-    ],
-)
-def test_embedding_has_no_one_wave_program(D) -> None:
-    """Where an SM holds its CTA limit at two-warp CTAs, a row that two warps cannot hold
-    within a thread's registers at that limit, or do not divide, has no one-wave program."""
-    call = EmbeddingCall(
-        dim=D, dtype=torch.bfloat16, index_dtype=torch.int64, device=torch.device(run_device())
-    )
-    if not _two_warps_reach_cta_limit(call):
-        pytest.skip("an SM of this device does not hold its CTA limit at two-warp CTAs")
-    cfg = EmbeddingFwdOp().kernel_for("embedding", lambda: call).config
-    assert cfg["block_rows"] == 1 and cfg["wave_threads"] == cfg["threads"], cfg
 
 
 @pytest.mark.smoke

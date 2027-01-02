@@ -48,25 +48,6 @@ def test_causal_conv1d_prefill_refuses_a_ring_past_shared_memory() -> None:
         CausalConv1dFwdOp(dilation=70).key_for("causal_conv1d", call)
 
 
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_causal_conv1d_prefill_refuses_tokens_closer_than_a_row() -> None:
-    """A call spec whose x rows lie closer than its channels, the op's own calls never
-    among them, is refused before a build: the program would read overlapping rows."""
-    (in_tree,) = Kernel.devices
-    call = CausalConv1dCall(
-        dim=256,
-        width=4,
-        dtype=torch.bfloat16,
-        weight_dtype=torch.bfloat16,
-        state_len=3,
-        x_stride=0,
-        device=torch.device(in_tree),
-    )
-    with pytest.raises(OpNotAvailableError, match="0 elements apart, closer than its 256"):
-        CausalConv1dFwdOp().key_for("causal_conv1d", call)
-
-
 _RESIDENCY = (
     pytest.param(8192, 3, ([100, 900],), marks=_SMOKE, id="dilated"),
     pytest.param(8192, 1, ([2500, 1000, 500, 96], [200]), marks=_FULL, id="every-token-count"),

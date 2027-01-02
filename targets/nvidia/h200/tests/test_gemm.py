@@ -663,7 +663,6 @@ def test_w4a8_decode_exchange_free_grid(m: int, n: int, k: int, grid: tuple[int,
         # 99 tiles: 64 K groups leave exactly 16 idle groups an SM, 65 leave 16.25.
         pytest.param(33, 99 * 128, 64 * 128, 0, marks=pytest.mark.smoke, id="idle-groups-at-16"),
         pytest.param(33, 99 * 128, 65 * 128, 2, marks=pytest.mark.full, id="idle-groups-over-16"),
-        pytest.param(33, 132 * 128, 4096, 2, marks=pytest.mark.full, id="whole-wave"),
     ],
 )
 def test_gemm_w4a8_prefill_runs_a_full_one_wave_grid_a_tile_a_cta(

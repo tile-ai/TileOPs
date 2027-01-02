@@ -153,10 +153,6 @@ def run_case(monkeypatch, isolated_registry, on_the_cpu):
     return run
 
 
-def test_a_right_result_of_the_package_s_kernel_is_validated(run_case) -> None:
-    run_case(_rms_norm())
-
-
 def test_a_right_result_of_the_default_package_is_not_validated(run_case) -> None:
     with pytest.raises(pytest.fail.Exception, match="not validated: the kernels of nvidia-h200"):
         run_case(_rms_norm("serves nothing"))

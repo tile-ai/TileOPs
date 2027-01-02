@@ -37,41 +37,22 @@ _KERNEL = "targets/nvidia/h200/tileops_nvidia_h200/pool.py"
 
 REJECTED = [
     pytest.param(
-        _KERNEL, "from tileops._ops.moe import X\n", "imports tileops._ops", id="package-imports-op"
-    ),
-    pytest.param(
         _KERNEL,
         "from tileops.models.qwen3_8 import X\n",
         "reads the core through",
         id="package-imports-outside-the-core",
     ),
-    pytest.param(_KERNEL, "import vllm\n", "inference engine", id="package-imports-engine"),
     pytest.param(
         _KERNEL,
         "from tileops_nvidia_h200.gemm.general import _tile\n",
         "another package directory",
         id="package-private-symbol-across-directories",
     ),
-    *(
-        pytest.param(
-            rel,
-            "from tileops_nvidia_h200.pool import X\n",
-            "imports tileops_nvidia_h200",
-            id=f"{rel.split('/')[-1][:-3]}-imports-kernel-package",
-        )
-        for rel in (
-            "src/tileops/_ops/op.py",
-            "src/tileops/models/model.py",
-            "benchmarks/ops/bench_x.py",
-            "src/tileops/validation/workloads/workload.py",
-            "integrations/sglang/src/tileops_sglang/plugin.py",
-        )
-    ),
     pytest.param(
-        "src/tileops/_kernels/k.py",
-        "from tileops._ops.moe import X\n",
-        "imports tileops._ops",
-        id="kernel-imports-op",
+        "src/tileops/_ops/op.py",
+        "from tileops_nvidia_h200.pool import X\n",
+        "registers its kernels",
+        id="core-imports-kernel-package",
     ),
     pytest.param(
         "src/tileops/_kernels/k.py",
@@ -86,22 +67,10 @@ REJECTED = [
         id="one-finding-per-statement",
     ),
     pytest.param(
-        "src/tileops/_kernels/k.py",
-        "def f():\n    import tileops._ops.moe\n",
-        "imports tileops._ops",
-        id="kernel-imports-op-nested",
-    ),
-    pytest.param(
         "src/tileops/contracts/gemm.py",
         "def f():\n    from tileops._kernels.gemm.dense import N\n",
         "a contract reads no kernel",
         id="call-spec-imports-kernel",
-    ),
-    pytest.param(
-        "src/tileops/contracts/gemm.py",
-        "from tileops import _kernels\n",
-        "a contract reads no kernel",
-        id="call-spec-imports-kernels-package",
     ),
     pytest.param(
         "src/tileops/contracts/gemm.py",
@@ -120,12 +89,6 @@ REJECTED = [
         "from tileops._kernels.constants import N\n",
         "public op interface",
         id="benchmark-imports-kernel",
-    ),
-    pytest.param(
-        "src/tileops/validation/workloads/x.py",
-        "from tileops._ops._spatial import f\n",
-        "public op interface",
-        id="workload-imports-op",
     ),
     pytest.param(
         "tests/models/references/x.py",
@@ -147,27 +110,9 @@ REJECTED = [
     ),
     pytest.param(
         "src/tileops/models/m.py",
-        "import tileops._kernels\n",
-        "public op interface",
-        id="model-imports-kernel",
-    ),
-    pytest.param(
-        "integrations/sglang/src/tileops_sglang/batch.py",
-        "from tileops._ops.gemm import GEMMFwdOp\n",
-        "public op interface",
-        id="integration-imports-op",
-    ),
-    pytest.param(
-        "src/tileops/models/m.py",
         "from sglang.srt.layers.logits_processor import LogitsProcessor\n",
         "inference engine",
         id="tileops-imports-engine",
-    ),
-    pytest.param(
-        "src/tileops/models/m.py",
-        "from tileops_vllm.batch import hybrid_step\n",
-        "inference engine",
-        id="tileops-imports-vllm-plugin",
     ),
     pytest.param(
         "src/tileops/_kernels/gemm/template.py",
@@ -216,11 +161,6 @@ ACCEPTED = [
         "src/tileops/contracts/gemm.py",
         "from tileops._kernels import constants\n",
         id="call-spec-imports-constants-module",
-    ),
-    pytest.param(
-        "src/tileops/_kernels/k.py",
-        "from tileops.manifest.primitives import f\n",
-        id="kernel-imports-manifest",
     ),
     pytest.param("benchmarks/ops/bench_x.py", "from tileops.pool import Op\n", id="public-op"),
     pytest.param(

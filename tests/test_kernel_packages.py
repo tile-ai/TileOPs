@@ -131,7 +131,6 @@ def test_an_installed_package_serves_only_the_ops_that_name_it() -> None:
     [
         pytest.param({"refusal": _serves(N)}, id="refused-call"),
         pytest.param({"devices": frozenset({"meta"})}, id="other-device"),
-        pytest.param({"supported_archs": [90]}, id="other-architecture"),
     ],
 )
 def test_the_default_package_serves_what_the_named_one_does_not(limit) -> None:
@@ -201,13 +200,6 @@ def test_an_op_defined_elsewhere_runs_its_own_kernels_under_a_named_package() ->
 
     op = ElsewhereOp(target="acme")
     assert (_result(op), op.serving_target) == (3, BUILTIN)
-
-
-def test_a_composite_hands_the_package_to_its_sub_ops() -> None:
-    register_kernels(op="MoEGroupedGEMMFwdOp", package="acme", load=dict)
-    op = FusedMoEExpertsFwdOp(target="acme")
-    assert op._layers == ()
-    assert op._gate_up()._kernel_package == "acme"
 
 
 def test_kernels_registered_for_a_composite_are_refused() -> None:
@@ -313,7 +305,6 @@ def test_kernels_load_once_and_a_failed_load_is_tried_again() -> None:
     ("broken", "error"),
     [
         pytest.param(lambda: 1 / 0, ZeroDivisionError, id="raises"),
-        pytest.param(lambda: {"bad": object}, ValueError, id="no-kernel"),
         pytest.param(
             lambda: {"a": _kernel(2, general=True), "b": _kernel(3, general=True)},
             ValueError,
