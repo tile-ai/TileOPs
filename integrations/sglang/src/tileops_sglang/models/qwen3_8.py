@@ -57,7 +57,10 @@ class _LogitsProcessor(LogitsProcessor):
 
 
 class Qwen3_5ForConditionalGeneration(nn.Module):
-    """The TileOPs text model over SGLang's batch and pools."""
+    """The TileOPs text model over SGLang's batch and pools. SGLang refuses to update the weights of
+    a model with a ``_derived_weight_cache_error``."""
+
+    _derived_weight_cache_error = "tileops-sglang does not update the weights of a running server"
 
     def __init__(self, config, quant_config=None, prefix: str = "") -> None:
         super().__init__()

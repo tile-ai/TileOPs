@@ -30,8 +30,11 @@ class DeepseekV4ForCausalLM(nn.Module):
 
     SGLang gives a running request one of its rows, numbered from 1; row ``r`` is slot ``r - 1`` of
     the cache. SGLang does not tell the model when a request ends, so every slot stays taken, and
-    a prompt's first chunk frees its slot and takes it again.
+    a prompt's first chunk frees its slot and takes it again. SGLang refuses to update the weights
+    of a model with a ``_derived_weight_cache_error``.
     """
+
+    _derived_weight_cache_error = "tileops-sglang does not update the weights of a running server"
 
     def __init__(self, config, quant_config=None, prefix: str = "") -> None:
         """Build the first ``config.num_hidden_layers`` layers of the checkpoint's model. The rotary

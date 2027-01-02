@@ -33,10 +33,18 @@ def _refuse_request(manager, obj, *args, **kwargs) -> None:
     deepseek = "DeepseekV4ForCausalLM" in architectures
     if not deepseek and "Qwen3_5ForConditionalGeneration" not in architectures:
         return
-    if getattr(obj, "input_embeds", None) is not None:
+    embeds = ("input_embeds", "positional_embed_overrides")
+    if any(getattr(obj, name, None) is not None for name in embeds):
         raise ValueError("tileops-sglang serves token ids, not input embeddings")
     bidir = getattr(obj, "bidir_prefix_len", None)
     if bidir is not None and bidir >= 0:
         raise ValueError("tileops-sglang computes causal attention only")
-    if deepseek and getattr(obj, "return_logprob", False) and obj.logprob_start_len >= 0:
+    if not deepseek:
+        return
+    if getattr(obj, "return_logprob", False) and obj.logprob_start_len >= 0:
         raise ValueError("tileops-sglang computes no logprobs of DeepSeek-V4-Flash's prompt tokens")
+    readouts = ("token_indices_to_pool", "multi_item_delimiter_indices")
+    if any(getattr(obj, name, None) is not None for name in readouts):
+        raise ValueError(
+            "tileops-sglang reads no logits at positions of a DeepSeek-V4-Flash prompt"
+        )
