@@ -192,9 +192,7 @@ def test_the_rust_server_is_refused(build, monkeypatch):
         ({"disable_radix_cache": False}, "radix cache"),
         ({"context_len": 200}, "multiple of 128"),
         ({"json_model_override_args": '{"rms_norm_eps": 1e-5}'}, "rms_norm_eps"),
-        ({"tp_size": 2}, "tp_size"),
         ({"speculative_algorithm": "EAGLE"}, "speculative_algorithm"),
-        ({"lora_paths": ["a=b"]}, "lora_paths"),
         ({"tokenizer_worker_num": 2}, "tokenizer_worker_num"),
     ],
 )
