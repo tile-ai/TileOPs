@@ -102,9 +102,10 @@ With DeepSeek-V4-Flash, it refuses at startup SGLang's CUDA graphs, FlashInfer a
 cache, its Rust server, which would skip the plugin's checks of requests, a context length that is
 not a multiple of 128 and model overrides other than `num_hidden_layers`. Of SGLang's other settings
 that ask something of the model, it takes those in `_SERVED` of `models/deepseek_v4_flash.py` and
-refuses the rest by name, such as parallelism, speculative decoding and LoRA, and also more than one
-tokenizer worker, mixed chunks and streaming sessions. SGLang does not load plugins under
-`--use-ray`, so it would serve its own model.
+refuses the rest by name, such as parallelism, speculative decoding and LoRA. Of the settings that
+the engine carries out itself, it refuses those in `_REFUSED`, such as more than one tokenizer
+worker, mixed chunks and streaming sessions. SGLang does not load plugins under `--use-ray`, so it
+would serve its own model.
 
 It refuses requests with input embeddings, of the whole prompt or of single tokens, or a
 bidirectional prompt prefix, and updates of the weights while it runs. With DeepSeek-V4-Flash it

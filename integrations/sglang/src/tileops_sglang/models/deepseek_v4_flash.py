@@ -26,8 +26,6 @@ from tileops_sglang.batch import check_batch
 
 __all__ = ["DeepseekV4ForCausalLM", "EntryClass"]
 
-_ENGINE_GROUPS = {"device", "exec.graph", "observability", "schedule", "serving"}
-
 _REFUSED = {
     "debug_tensor_dump_input_file",
     "debug_tensor_dump_output_folder",
@@ -39,6 +37,12 @@ _REFUSED = {
     "msprobe_dump_config",
     "tokenizer_worker_num",
 }
+"""Settings of the engine's own that may not be set. ``torch.compile``, forward hooks and the dumps
+act on SGLang's graphs or a model's submodules, of which this one has neither, and the KV canary
+checks a pool that it does not write. Two tokenizer workers can give two running requests one id, by
+which the adapter finds a request's slot. A streaming session's later request starts past position
+0, where the adapter gives it no slot. Mixed chunks, which bring a running request's token in a
+prefill batch, are untested."""
 
 _SERVED = {
     "context_length",
@@ -66,15 +70,16 @@ _SERVED = {
 def _unserved(args: ServerArgs) -> dict[str, bool]:
     """Whether ``args`` sets each of the settings that the model does not support.
 
-    SGLang groups its settings. Of the ``_ENGINE_GROUPS``, which the engine carries out itself,
+    SGLang groups its settings. Of the groups in ``engine``, which the engine carries out itself,
     those in ``_REFUSED`` may not be set. Of the others, which ask something of the model, only
     those in ``_SERVED`` may.
     """
+    engine = {"device", "exec.graph", "observability", "schedule", "serving"}
     unset = ServerArgs(model_path=args.model_path)
     return {
         name: getattr(args, name) not in (getattr(unset, name), False)
         for name, group in ServerArgs._NS_BY_FIELD.items()
-        if (name in _REFUSED if group in _ENGINE_GROUPS else name not in _SERVED)
+        if (name in _REFUSED if group in engine else name not in _SERVED)
     }
 
 
