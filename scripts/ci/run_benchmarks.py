@@ -20,11 +20,8 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-# Child preamble; argv[1] = status pipe fd, argv[2:] = pytest args, argv[3]
-# = the bench file. prctl(PR_SET_PTRACER, parent) lets py-spy attach under
-# yama ptrace_scope=1. The collect-only pass finishes before the child receives
-# its stdin grant. TILEOPS_COLLECT_STATUS holds "started", then the collect exit code,
-# so a child that dies mid-collect stays distinguishable from a clean one.
+# Child preamble; argv[1] = status pipe fd, argv[2:] = pytest args.
+# prctl(PR_SET_PTRACER, parent) lets py-spy attach under yama ptrace_scope=1.
 # TILEOPS_HEARTBEAT is rewritten at every test start: its mtime is the
 # parent's progress signal, its contents name the test to blame for a stall.
 # stdout is a file, so it is block-buffered; without the flush the parent
@@ -33,8 +30,6 @@ from pathlib import Path
 _CHILD = """\
 import ctypes, os, sys
 
-status = os.environ["TILEOPS_COLLECT_STATUS"]
-open(status, "w").write("started")
 beat = os.environ["TILEOPS_HEARTBEAT"]
 
 ctypes.CDLL(None).prctl(0x59616D61, os.getppid(), 0, 0, 0)
@@ -46,10 +41,6 @@ class Heartbeat:
         with open(beat, "w") as fh:
             fh.write(nodeid)
 
-rc_collect = int(pytest.main(["--collect-only", *sys.argv[2:]]))
-open(status, "w").write(str(rc_collect))
-sys.stdin.readline()
-open(beat, "w").write("")
 rc = int(pytest.main(sys.argv[2:], plugins=[Heartbeat()]))
 sys.stdout.flush()
 os.write(int(sys.argv[1]), str(rc).encode())
@@ -60,27 +51,19 @@ sys.exit(rc)
 class Child:
     """One bench child process plus its status pipe."""
 
-    def __init__(
-        self,
-        code: str,
-        argv: list[str],
-        log_path: Path,
-        status_path: Path,
-        beat_path: Path,
-    ):
+    def __init__(self, argv: list[str], log_path: Path, beat_path: Path):
         read_fd, write_fd = os.pipe()
         log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
         try:
             self.proc = subprocess.Popen(
-                [sys.executable, "-c", code, str(write_fd), *argv],
-                stdin=subprocess.PIPE,
+                [sys.executable, "-c", _CHILD, str(write_fd), *argv],
+                stdin=subprocess.DEVNULL,
                 stdout=log_fd,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
                 pass_fds=(write_fd,),
                 env={
                     **os.environ,
-                    "TILEOPS_COLLECT_STATUS": str(status_path),
                     "PYTHONUNBUFFERED": "1",
                     "TILEOPS_HEARTBEAT": str(beat_path),
                 },
@@ -98,16 +81,6 @@ class Child:
             return mtime, self.beat_path.read_text(errors="replace").strip()
         except OSError:
             return 0.0, ""
-
-    def release(self) -> None:
-        """Unblock the child waiting on stdin; a child already dead is fine."""
-        stdin = self.proc.stdin
-        assert stdin is not None
-        with contextlib.suppress(BrokenPipeError):
-            stdin.write(b"\n")
-            stdin.flush()
-        with contextlib.suppress(BrokenPipeError):
-            stdin.close()
 
     def wait_result(self, timeout_s: float) -> int | None:
         """Return the pytest exit code, negated signal on death, None on timeout.
@@ -206,19 +179,6 @@ def _whole_file_suite(rel: str, kind: str, message: str, text: str = "") -> ET.E
     return suite
 
 
-def _collect_outcome(status_path: Path) -> str | None:
-    """Describe the collect-only pass, or None if it exited 0 or 5 (nothing collected)."""
-    try:
-        raw = status_path.read_text().strip()
-    except OSError:
-        return "no status written; the child died before collection"
-    if raw == "started":
-        return "died during collection"
-    if raw.isdigit() and int(raw) not in (0, 5):
-        return f"collect-only exited with {raw}"
-    return None
-
-
 def _log_tail(log_path: Path) -> str:
     return "".join(log_path.read_text(errors="replace").splitlines(keepends=True)[-80:])
 
@@ -311,17 +271,9 @@ def main() -> int:
         def spawn_at(index: int) -> Child:
             fragment = work_dir / f"{index:03d}.xml"
             argv = ["-q", bench_files[index], f"--junit-xml={fragment}", *args.pytest_arg]
-            return Child(
-                _CHILD,
-                argv,
-                work_dir / f"{index:03d}.log",
-                work_dir / f"{index:03d}.collect",
-                work_dir / f"{index:03d}.beat",
-            )
+            return Child(argv, work_dir / f"{index:03d}.log", work_dir / f"{index:03d}.beat")
 
         current: Child | None = None
-        collect_failed: list[tuple[str, str]] = []
-
         run_start = time.monotonic()
         run_deadline = run_start + args.total_budget if args.total_budget is not None else None
         warned = False
@@ -335,9 +287,8 @@ def main() -> int:
                 if budget_spent():
                     unrun.extend(os.path.relpath(f) for f in bench_files[index:])
                     break
-                # Collection can initialize CUDA through imported benchmark code.
-                # On an EXCLUSIVE_PROCESS card a waiting child then blocks the
-                # active benchmark from using the GPU.
+                # One child at a time: importing a benchmark can initialize CUDA, which on an
+                # EXCLUSIVE_PROCESS card takes the GPU from the file being measured.
                 child = current = spawn_at(index)
                 rel = os.path.relpath(bench_file)
                 print(f"\n=== [{index + 1}/{len(bench_files)}] {rel} ===", flush=True)
@@ -345,7 +296,6 @@ def main() -> int:
                 log_path = work_dir / f"{index:03d}.log"
 
                 start = time.monotonic()
-                child.release()
                 # The deadline tracks the last test start, not the file start:
                 # a file of many slow tests is progressing, not stuck.
                 stall_deadline = start + args.stall_timeout
@@ -442,11 +392,7 @@ def main() -> int:
                             mark_failed(rel)
                     else:
                         message = f"pytest exited with {rc} without writing results"
-                        suites.append(_whole_file_suite(rel, "error", message, _log_tail(log_path)))
-                        mark_failed(rel)
-                outcome = _collect_outcome(work_dir / f"{index:03d}.collect")
-                if outcome is not None:
-                    collect_failed.append((rel, outcome))
+                        fail_file(rel, "NO RESULTS", message, _log_tail(log_path))
                 print(f"--- {rel} finished in {elapsed:.0f}s ---", flush=True)
                 _absorb_profile_log(profile_parts)
         finally:
@@ -464,21 +410,6 @@ def main() -> int:
 
     if profile_parts:
         Path("profile_run.log").write_text("\n".join(profile_parts))
-
-    if collect_failed:
-        scope = (
-            "every file"
-            if len(collect_failed) == len(bench_files)
-            else f"{len(collect_failed)} of {len(bench_files)} files"
-        )
-        print(f"\ncollection did not complete cleanly for {scope}:", flush=True)
-        for rel, outcome in collect_failed:
-            print(f"  {rel}: {outcome}", flush=True)
-        print(
-            "  Collection runs while another file owns the GPU; a broken import is the"
-            " usual cause, and one that initialises CUDA perturbs the measured file.",
-            flush=True,
-        )
 
     if unrun:
         print(

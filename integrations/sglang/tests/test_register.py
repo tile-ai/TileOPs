@@ -9,8 +9,8 @@ from sglang.srt.models.registry import ModelRegistry
 
 import tileops_sglang
 from tileops_sglang import _refuse_request
-from tileops_sglang.models.deepseek_v4 import DeepseekV4ForCausalLM
-from tileops_sglang.models.qwen3_5 import Qwen3_5ForConditionalGeneration, _check_server_args
+from tileops_sglang.models.deepseek_v4_flash import DeepseekV4ForCausalLM
+from tileops_sglang.models.qwen3_8 import Qwen3_5ForConditionalGeneration, _check_server_args
 
 
 def test_register_puts_the_tileops_models_in_the_registry():
