@@ -1,27 +1,12 @@
 # Testing and Benchmarking
 
-`pytest tests/` checks correctness. `pytest benchmarks/` checks the same correctness contract, then times each case and writes `profile_run.log`.
-
-## Wiring
-
-A workload is defined once. A test and a benchmark each use it, and never each other.
-
-| Layer                                          | Holds                                                                                                                                                                                  |
-| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Workload (`src/tileops/validation/workloads/`) | `ref_program()`, `verification(*inputs)`, the input construction the manifest rows do not fix, and the workload of each op's manifest call (`src/tileops/validation/workloads/calls/`) |
-| Test (`tests/ops/`)                            | `check(workload, op, *inputs)`; no reference and no numerical override                                                                                                                 |
-| Benchmark (`benchmarks/ops/`)                  | `bench.Runner(op, case).compare({...})` over `bench.cases(Op)`                                                                                                                         |
-
-- A benchmark imports workloads, never tests.
-- The reference lives on the narrowest class that names one operator, even when its base describes only an input shape.
-- Every call a benchmark publishes comes from a manifest workload row and its `dtype_cases`. Fixture parameters only set controls that change no call.
-- [`tests/test_workload_placement.py`](../../tests/test_workload_placement.py) checks the split: references and verification declarations live in workloads; pytest checks and roofline calculations do not.
+Workloads define each op's inputs, reference and tolerance once ([layer-boundaries.md §Workloads layer](layer-boundaries.md#workloads-layer)). Every call a benchmark publishes comes from a manifest workload row.
 
 ## Tests
 
 → Boundary: [layer-boundaries.md §Test](layer-boundaries.md#test)
 
-**Contract:** the ops are the external interface. A test guards what an op call promises for the inputs and parameters a caller can pass, tuned mode (`request_tune()`) included. A direct kernel call or a config handed to a kernel is promised nothing, and no test exercises it. Exception: a call-protocol test may publish a configuration on a kernel the op reached, because publication is what it tests ([ops-design.md § Call protocol](ops-design.md#call-protocol)).
+**Contract:** the ops are the external interface. A test guards what an op call promises for the inputs and parameters a caller can pass, tuned mode (`request_tune()`) included. A test of a kernel package's internals may construct and run a kernel directly; it establishes no promise of the op. A call-protocol test may publish a configuration on a kernel the op reached ([ops-design.md § Call protocol](ops-design.md#call-protocol)).
 
 **Location:**
 
@@ -37,8 +22,8 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 - A path another device selects is tested on that device; a test does not emulate a device.
 - Cache-isolation tests may substitute device facts; this does not establish correctness on the substituted hardware.
 - A test of such a path carries that architecture's marker and is skipped elsewhere. Its docstring names the hardware fact the path depends on, never a byte count or threshold of the current kernel.
-- Autotune candidates are covered by one tuned-mode test per op, calling `request_tune()` on the constructed op, that checks the chosen result.
-- An input inside the signature domain that every implementation refuses is a coverage gap; one test per gap asserts the op refuses it before building anything and names the reason.
+- A tuned-mode test of each op checks the result of the configuration tuning chose.
+- An input inside the signature domain that every implementation refuses is a coverage gap. A test of each gap asserts that the op refuses it before building anything and names the reason.
 - `check(runs=...)` takes only a compiled or wrapped form of the op; it refuses a kernel.
 
 **Target:**
@@ -46,27 +31,25 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 - A run defaults to `BUILTIN`, so an installed backend does not serve it. `--tileops-target=detect` restores device detection; `--tileops-target=<name>` selects a target.
 - A test of target dispatch names its target or isolates the registry.
 - An op contract test asserts nothing about the implementation that serves it — the kernel class, strategy or config chosen, or how a cache key folds a shape.
-- A test that depends on the default package's kernels carries `in_tree_kernels`, which deselects it off the builtin target. Examples: a coverage gap, an added stand-in, a kernel path reached by pinning `target=BUILTIN`, a warning the op's body emits.
+- A test that depends on the default package's kernels carries `in_tree_kernels`, which deselects it off the builtin target.
 - The full `tests/ops` suite on a device other than CUDA runs under a `--tileops-target` naming a backend that serves the device; `cpu` with the builtin target is not a configuration of that suite.
 - A test of an op or a call the run's target does not serve is reported unvalidated, neither a failure nor evidence, so a backend can run the suite before it serves every op. Any other error, an op-layer refusal included, fails the test.
 
 **Device:**
 
-- Tensors go on `tileops.validation.workloads.device.run_device()`, the device `--tileops-device` names (default `cuda`).
+- A test places its tensors, and checks availability, on the device the run names.
 - A device query or control goes through `torch.accelerator` where it has an equivalent, so the test runs on any accelerator.
 - Device exclusions state a concrete requirement and do not repeat restrictions already implied by architecture or implementation requirements. Accelerator capabilities do not themselves imply CUDA.
-- An availability gate asks `tileops.validation.workloads.device.run_device_available()`, not `torch.cuda.is_available()`.
 - A test that calls `torch.compile` requests `isolated_dynamo`, which skips where Inductor cannot compile for the run device.
 - Backend-independent contracts are tested on a non-CUDA accelerator. Exclusion checks require evidence of the missing capability; unrelated failures provide none.
 - Backend runs make excluded coverage visible. Infrastructure checks do not replace per-op numerical validation on the backend.
 
 ### Shared correctness contract
 
-- A concrete workload's `verification(*inputs)` returns an `Exact`, `Partial` or `Custom` declaration from `tileops.validation.workloads.numerics`. Tests and every benchmark tag share its reference, output coverage, structural checks (shape, dtype, device) and tolerance.
+- Tests, benchmarks and validation share a workload's reference, structural checks (shape, dtype, device) and tolerance. A change of operator semantics changes the workload's declaration.
+- An implementation that returns only some of the outputs carries a workload-defined partial declaration, which names what stays unchecked. Missing evidence yields no ratio.
 - `ref_program` computes a float result at float32 or wider, never below the output's precision, and rounds once to the output dtype. It rounds an intermediate only where the op's contract stores or documents it. Integer, boolean and data-movement results are exact at their own dtype.
-- `check()` and `compare()` take no comparator, tolerance or evidence override. Operator semantics change `verification()`; only a protocol change touches the shared verifier.
 - A reference out of memory records no verification. A subject failure propagates.
-- `Partial` names what stays unchecked, and missing evidence never yields a ratio. JUnit records `checked_outputs`, even when the error is zero.
 - Framework self-tests call the shared verifier directly and impersonate no operator.
 - A call-protocol test covers a cold call, a repeat, a changed dependency and a return to an earlier specialization, and fails when the step it guards is removed.
 
@@ -74,46 +57,22 @@ A workload is defined once. A test and a benchmark each use it, and never each o
 
 The default bound is per output dtype, from `reference_tolerance(dtype)`.
 
-- Non-floating outputs (bool, masks, indices) compare exactly.
-- A workload declares another bound in `verification()` only when its semantics need one, and measures before loosening.
-- `atol` follows summation order, not reduction length. A kernel that sums in another order than the reference (GEMV, cross-thread allreduce, split-K) leaves cancelled outputs that only `atol` covers; an order-matching kernel (dense GEMM, BMM against cuBLAS) is bit-exact.
+- Non-floating outputs compare exactly unless the workload declares a numerical contract for them.
+- A workload declares another bound only when its semantics need one, and measures before loosening.
 
 ### Coverage rules
 
 - Tests cover the dtype domain the signature declares: supported dtypes pass, unsupported ones are rejected, and an output dtype that differs from the input is asserted.
-- GPU results come from a real machine with CUDA devices. A sandbox result is not correctness evidence.
+- Correctness evidence comes from running on the accelerator being validated.
 - CUDA Graph support is qualified per public call by verifying outputs and observable state against the shared workload after replay with updated inputs.
 - Benchmark coverage requires correctness evidence for every declared implemented-op call exactly once.
 
 ### Test case policy
 
-Each parameterized case serves exactly one purpose:
-
-1. **Dtype correctness**: a supported dtype.
-1. **Shape coverage**: a distinct code path (boundary, tile edge, alignment).
-1. **Feature coverage**: a flag or mode (`causal=True`, tuned mode through `request_tune()`).
-1. **Regression**: a fixed bug. The docstring states the fault it guards; an issue or PR number does not belong in shipped source (a lint enforces this).
-
-No performance exploration, autotune sweep or duplicate code path.
-
-**Tier:** every case carries exactly one of `smoke`, `full` and `nightly`; collection fails otherwise.
-
-**Dtype:** every supported dtype. Smoke covers each with one typical shape; full adds cross-combinations only where each guards a named code path.
-
-**Shape:** the smallest shape that triggers each kernel branch. These cases are separate from the manifest contract cases, which come from the entry's workload rows. Typical branches:
-
-- Tile boundary: a shape the tile does not divide.
-- Vector alignment: a shape off the vector width.
-- Degenerate dimension: a size of 1.
-- Dispatch range: shapes that select different kernels.
-- Broadcast, for a binary op (arithmetic, comparison, logical, bitwise): bias-add `(B, S, D) + (1, 1, D)`, row `(B, S, D) + (B, S, 1)` and scalar `(M, N) + (1, 1)`.
-
-**Growth:**
-
-- Each new case states its purpose in a comment or the PR.
-- A function with over 20 cases justifies the count by code path.
-- Different behavior gets a new function rather than more cases.
-- [`scripts/test_node_delta.py`](../../scripts/test_node_delta.py) compares collected nodes against the base branch and never fails.
+- A case guards a named promise: a dtype, a code path, a feature or a fixed bug. A regression test's docstring states the fault it guards.
+- A shape is the smallest one that reaches its path. Typical paths are a tile or vector remainder, a dimension of 1, a shape that selects another kernel, and broadcasting.
+- Combinations of parameters are added where each reaches a distinct path. Different behavior gets its own function.
+- Every case carries exactly one tier: `smoke`, `full` or `nightly`. Smoke covers every supported dtype once.
 
 ### Infrastructure rules
 
@@ -123,48 +82,40 @@ No performance exploration, autotune sweep or duplicate code path.
 
 - Tests under [`tests/models/`](../../tests/models/) run nightly, all of them, not in a pull request's gate.
 - A model test runs on random weights; it reads no real checkpoint and needs no network.
-- A model test's reference is a package the runner image installs, or an unmodified, revision-pinned file the runner image installs as a package, such as `deepseek_v4_flash_reference`. A missing reference fails the test.
+- A model is checked against its authors' code, run without any TileOPs kernel. That reference is a package the runner image installs, or an unmodified, revision-pinned file the runner image installs as a package, such as `deepseek_v4_flash_reference`. A missing reference fails the test.
 
 ## Benchmarks
 
 → Boundary: [layer-boundaries.md §Benchmark](layer-boundaries.md#benchmark)
 
-**Location:** [`benchmarks/ops/`](../../benchmarks/ops/), one `bench_<op>.py` per op module with its variants (inference, decode, paged, end-to-end).
-
 **Target and device:**
 
-- The plugin `tileops.validation.plugin` owns `--tileops-target` and `--tileops-device`. The repository-root `conftest.py` loads it for tests and benchmarks alike. A benchmark run defaults to `BUILTIN`; a backend measuring itself names its target.
+- Tests and benchmarks share the selection of target and device. A backend measuring itself names its target.
 - A benchmark runs on CUDA or on the process's accelerator, and times every implementation in a row on that device.
 - Every measurement starts from a consistent cache state. Cache preparation is excluded from the timed work and recorded with the result. Historical comparisons require matching preparation.
 - A row records how it was timed. An event-timed row's `device_busy_ms` equals its `latency_ms`, because events cannot separate execution from gaps.
 - A baseline library unavailable on the run device skips a row that selects it and drops the tag of one that prefers it. On CUDA, a missing selected library fails the row. Why: the runner image installs every selected baseline.
 - `torch-compile` is part of torch, not a selected library. Off CUDA, on a device Inductor cannot compile for, the tag is left out with a pytest warning and the rest of the row is recorded. On CUDA, a torch-compile failure fails the row.
 
-### File checklist
+### Implementations compared
 
-1. **Cases**: parametrize over `bench.cases(Op)`; a benchmark file constructs no inputs and does not read the manifest `Call`.
-1. **Comparison**: construct the op from `case.arguments`, then call `bench.Runner(op, case).compare(...)`. Include an independent implementation; the runner adds `tileops`, verifies the comparison and records the report.
-1. **Baselines**: name each implementation in lowercase, hyphen-separated, and resolve library implementations through [`benchmarks/baselines.py`](../../benchmarks/baselines.py). A library that cannot express the case has no tag, and the file states why.
-1. **State**: each implementation preserves shared case inputs. Overwritten arguments live in private storage and are restored in `reset` on the current stream; each round runs `reset`, the L2 flush, then the timed call.
-1. **Copies**: `count_copies` belongs to the case's registry entry and applies to every implementation in the comparison.
-1. **Launch**: a timed callable launches its own work. Gradients are driven through `backward_of`: `Tensor.backward` launches kernels on another thread, outside the timer's attribution.
+- A benchmark takes its cases from the manifest and compares the op with at least one independent implementation where one exists. A library that cannot express the case is left out, and the file states why.
+- Every implementation preserves the shared inputs. Inputs it overwrites are private copies, restored on the measured stream outside the timed call.
+- Copies count, or are left out, for every implementation of a case alike.
+- A timed callable launches the work attributed to it.
 
 ### Verification
 
-- Every implementation is checked against one run of the reference before any is timed. Reference results are released and inputs restored before sampling.
-- An implementation's adapter returns the workload's output structure, shape and dtype; no implementation carries its own tolerance or reference.
+- Every comparable implementation is checked against one run of the reference before any is timed. One declared incomparable is timed without a ratio.
+- The torch baseline runs the workload's torch program, or the reference where it declares none. A timed reference takes the verification status of the op.
+- An implementation's adapter returns the workload's output structure, shape and dtype, or the part its partial declaration covers.
 - A benchmark asserts what it needs to trust a measurement, not the op's behavioral contract.
-- A torch-compile row uses `compiled_reference`, which requires one graph with no break.
-- `--tileops-verify` is a diagnostic mode, not a second nightly sweep.
+- A torch-compile row compiles to one graph with no break.
 - A row with no applicable reference carries an explicit verification gap and no ratio.
-
-### Metrics
-
-Latency (ms), TFLOPS, and DRAM bandwidth (TB/s).
 
 ### Reporting rules
 
 - Numbers come from a real GPU, after the targeted correctness suite has passed on the same GPU.
-- Report small, medium and large representative shapes. Do not cherry-pick; report regressions as they are.
-- Each row is one op's measurement: `BenchmarkReport.record()` takes the op the runner was built with. A comparison of anything else — kernel strategies, a field of libraries — asserts.
+- Report every case, regressions included.
+- Each row measures one op and names the op that ran.
 - Use an existing baseline tag. A new tag means updating its downstream consumers.

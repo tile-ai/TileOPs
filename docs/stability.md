@@ -1,7 +1,5 @@
 # API Stability
 
-This page defines what TileOPs supports as public API and what a release may change.
-
 ## Public modules
 
 | Module                       | What it holds                                                                                                    |
@@ -10,13 +8,13 @@ This page defines what TileOPs supports as public API and what a release may cha
 | `tileops.<family>`           | The ops of one family, and the value types their constructors take (for example `tileops.moe.MaskedLayoutSpec`). |
 | `tileops.backend`            | Selection and registration of whole-op targets and kernel packages.                                              |
 | `tileops.contracts.<family>` | What a kernel package implements: the kernel interfaces of one family and the call specs they take.              |
-| `tileops.authoring`          | The classes code outside TileOPs uses to write a new op.                                                         |
+| `tileops.authoring`          | The bases and call types of ops and kernels written outside TileOPs.                                             |
 | `tileops.manifest`           | The names in its `__all__`, the `tileops.manifest.primitives` module, and the spec format.                       |
 | `tileops.validation.api`     | The cases of an op, and the runner that checks and times an op on one.                                           |
 | `tileops.trace`              | The in-kernel timeline tracer.                                                                                   |
 | `tileops.models.<model>`     | One model and its config.                                                                                        |
 
-A name is public when it is listed in the `__all__` of a public module.
+A name is public when it is listed in the `__all__` of a public module, and so are the members TileOPs defines on it.
 Every module, function, class, attribute or method whose name starts with an underscore is internal.
 Internal names change in any release without notice.
 
@@ -26,14 +24,11 @@ A concrete op such as `tileops.elementwise.HardtanhFwdOp` is public to construct
 
 ## Compatibility
 
-Within 0.x, a patch release changes the public API only additively, and a minor release may also carry a reviewed break:
+- Every release keeps the public names, signatures, parameter defaults, return structures and documented behavior, except for a break.
+- A break waits for a minor release before 1.0, and for a major release from 1.0. The release notes name every break.
+- `tileops` and `tileops-nvidia-h200` are released together and require each other at the same version, because the kernels read internal names of the core.
 
-- Public names, signatures, parameter defaults, return structure and documented behavior stay as they are, except for a reviewed break.
-- A release may add a module, a name, an optional parameter, or a new accepted input.
-- `tileops.contracts` may change in any minor release, and `tileops-nvidia-h200` reads internal names of the core: the two packages are released together and require each other at the same version.
-- The release notes name every reviewed break. From 1.0, a break waits for a major release.
-
-`scripts/ci/check_api_compat.py` checks every pull request against the latest release; a reviewed break is listed in [`scripts/ci/api_compat_allow.txt`](../scripts/ci/api_compat_allow.txt). A break the check cannot see, such as a change to the spec format, is named in the pull request.
+CI compares every pull request with the latest release, and fails on a break missing from [`scripts/ci/api_compat_allow.txt`](../scripts/ci/api_compat_allow.txt). The pull request names a break CI cannot see, such as a change to the spec format.
 
 ## Support scope
 
@@ -54,10 +49,4 @@ A call is supported under these conditions:
 
 ## Writing an op outside TileOPs
 
-Code outside TileOPs writes a new op by subclassing `tileops.authoring.Op`:
-
-- The class provides its spec as the class attribute `spec`, in the same schema as a manifest entry ([manifest.md](design/manifest.md)).
-- `__init__` assigns the spec's parameters, then calls `super().__init__(target=target)`.
-- The class declares its `Kernel` subclasses in `kernel_types` and its `KernelInterface` call sites in `interfaces`, and writes `forward`, which gets a kernel with `kernel_for(interface, call)`.
-
-The op is then called as `op(...)`, like a built-in op.
+A new op subclasses `tileops.authoring.Op`. It provides its spec as the class attribute `spec`, in the schema of a manifest entry ([manifest.md](design/manifest.md)), its kernels in `kernel_types`, and the places it calls one in `interfaces`. Its `forward` gets each kernel from `kernel_for(interface, call)`. The op is then called like a built-in one.

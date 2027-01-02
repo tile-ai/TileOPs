@@ -1,9 +1,5 @@
 # Layer Boundaries
 
-Each layer depends only on the manifest, the op interface,
-[`src/tileops/validation/workloads/`](../../src/tileops/validation/workloads/) and other layers' published outputs, never on
-their internals, so each can be replaced without touching the others.
-
 ## Dependencies
 
 | Layer                                                       | Depends on                                                                                                                 |
@@ -21,8 +17,9 @@ their internals, so each can be replaced without touching the others.
 ### Imports
 
 - Kernels do not import ops at run time; benchmarks, workloads, models and integrations reach ops only through the public op interface.
-- A kernel package, `targets/<vendor>/<device>/`, imports from the core only `tileops.contracts`, `tileops._kernels`, `tileops._perf`, `tileops.backend`, `tileops.manifest` and `tileops.trace`. The core imports no kernel package: it finds kernels through the registry.
-- `src/tileops/validation/` imports no kernel and no internal op module, and nothing else under `src/tileops/` imports it: running an op needs nothing of it.
+- The core finds every kernel package through the registry and imports none of them.
+- A kernel package released on its own depends on the [public modules](../stability.md#public-modules). The bundled one, released in lockstep with the core, also reads the internal core modules its import lint lists.
+- The validation code calls ops through their public interface and reads the generated signature for the inputs a call writes. It imports no kernel. Running an op needs nothing of it.
 - Code under `src/tileops/` or `targets/` imports no inference engine.
 - Code under `src/tileops/` or `targets/` imports a single-underscore symbol only from a module in its own package directory.
 
@@ -39,29 +36,17 @@ implementation conform to an accident.
 
 ## Test
 
-Tests own fixtures, pytest outcomes and assertions about behavior, such as aliasing,
-cache reuse and rejection. Numerical op-vs-reference checks consume the workload's
-`ref_program` and `verification` through `check()` or `compare_outputs()`; tests do
-not define a second tolerance or comparator. Tests do not import from
-[`benchmarks/`](../../benchmarks/).
-
-Input construction and the reference computation of an op that has a workload
-named for it belong in [`src/tileops/validation/workloads/`](../../src/tileops/validation/workloads/), not in tests. A
-benchmark cannot import from `tests/` ([§Benchmark](#benchmark)), so anything
-left there gets copied and drifts.
+Tests own fixtures, outcomes and assertions about observable behavior, such as aliasing, cache reuse and rejection. Numerical checks use the workload's reference and tolerance. Tests and benchmarks share workloads and import nothing from each other.
 
 → Rules: [testing.md §Tests](testing.md#tests)
 
 ## Implementation
 
-PyTorch is the spec oracle, not a runtime path. The Op layer produces results
-through TileLang kernels or tensor primitives. Delegating to a higher-level
-PyTorch operator (`torch.sum`, `F.softmax`, …) at forward time is forbidden,
-because the library would then measure and ship PyTorch. The one exception is
-an operation that TileLang cannot express at the required shape and no
-composition of tensor primitives replaces; its call site names the blocking
-limitation. A helper such as `x.float().mean(...)` is a tensor primitive, not a
-fallback.
+PyTorch is the spec oracle; TileLang kernels and tensor primitives produce the results.
+An op never delegates its computation to PyTorch's implementation of that op, because the
+library would then measure and ship PyTorch. The one exception is an operation that TileLang
+cannot express at the required shape and no composition of tensor primitives replaces; its
+call site names the limitation.
 
 → Rules: [ops-design.md](ops-design.md), [code-style.md](../code-style.md)
 
@@ -75,62 +60,30 @@ package under [`integrations/<engine>/`](../../integrations/), released beside `
 - A served model's layers hold only weights and static configuration; the caller passes the request state, such as the KV cache, and each call's index metadata.
 - Nothing else under `src/`, no reference, no op test and no benchmark depends on a model.
 - A model package imports no other model package, only its own modules and the shared ones, so each model can be released alone. A computation two model packages compose moves into a shared module named by what it computes. Its reference and its tests follow the same rule.
-- A model is tested against its authors' code, which [`tests/models/references/`](../../tests/models/references/) runs without any TileOPs kernel.
 
 → Rules: [testing.md §Model tests](testing.md#model-tests)
 
 ## Benchmark
 
-Benchmarks consume the same workload reference and verification contract as tests,
-and own timing, competitor selection and reporting. They do not import from
-[`tests/`](../../tests/) or override the workload reference or numerical policy.
-
-Each comparable implementation is verified against that reference before timing.
-A torch baseline times the workload's `torch_program`, not its reference, and is
-verified like any other implementation. A competitor with different semantics
-must be explicitly marked incomparable; its timing produces no performance ratio.
-
-Reports identify the operator that actually ran. Coverage is checked against
-those runtime identities, not inferred from source code.
+Benchmarks own the choice of competitors, the ratios and the published report. The shared runner checks the comparable implementations against the reference and times every one.
 
 → Rules: [testing.md §Benchmarks](testing.md#benchmarks)
 
 ## Validation
 
-[`src/tileops/validation/`](../../src/tileops/validation/) ships with TileOPs, so a kernel
-package in another repository is held to the same references and tolerances. It owns the
-cases of an op, the runner that verifies and times an implementation, and the command
-`python -m tileops.validation`. Tests and benchmarks use it; it imports neither.
+The validation code ships with TileOPs, so every kernel package is held to the same references and tolerances. It owns the cases of an op, the runner that verifies and times an implementation, and the command that validates a package. It depends on neither tests nor benchmarks.
 
-A case for which the op built a kernel of another package, or whose reference gave no
-result, is not validated, whatever its output.
-
-Benchmarks choose the competitors and pass them to the runner; the command compares an op
-with its reference alone.
+A case is validated when an output was checked, every checked output matches the reference, and the package under validation supplied every kernel the op built.
 
 → Guide: [kernel-package.md](../kernel-package.md)
 
 ## Workloads layer
 
-[`src/tileops/validation/workloads/`](../../src/tileops/validation/workloads/) owns input generation, reference computation and
-numerical verification. A concrete workload combines these through
-`gen_inputs`, `ref_program` and `verification`; related operators may share a
-parameterized workload.
+Workloads own input construction, the independent reference and the numerical policy of an op.
 
-`ref_program` is the correctness reference; its precision rules are in
-[testing.md §Shared correctness contract](testing.md#shared-correctness-contract).
-An optional `torch_program` is the op as torch runs it at the input dtype. It is
-a performance baseline, never a reference. Manifest rows supply shapes, dtypes
-and other declared parameters. Numerical policy belongs at the narrowest shared
-workload boundary, so changing it changes validation for both tests and
-benchmarks.
-
-Declared state updates are part of the observable result, alongside returned
-tensors. Workloads expose the same result structure for the implementation and
-reference. Partial or unavailable verification must be explicit; a timing or an
-error metric alone does not establish correctness.
-
-Workloads do not own pytest outcomes, timing, roofline calculations or benchmark
-competitor selection. Those remain at the consumer boundary.
+- Each reference and tolerance lives at the narrowest boundary that names one operator, and serves tests, benchmarks and validation alike.
+- The observable result is the returned tensors and the declared state updates.
+- A workload may add the op as torch runs it at the input dtype. That is a performance baseline; the reference alone decides correctness.
+- Test outcomes, timing, roofline formulas and the choice of competitors belong to the consumers.
 
 → Cross-refs: [testing.md](testing.md)
