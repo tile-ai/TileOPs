@@ -44,7 +44,10 @@ from tileops_nvidia_h200.moe.grouped_tasks import (
     task_walk,
     warp_uniform,
 )
-from tileops_nvidia_h200.quantization.fp8_quant import fp8_group_recip, fp8_group_scale
+from tileops_nvidia_h200.quantization.fp8_quant_per_token_group import (
+    fp8_group_recip,
+    fp8_group_scale,
+)
 
 __all__ = [
     "MoEGroupedGEMMFP8Kernel",

@@ -5,7 +5,11 @@ import tilelang.language as T
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
 from tileops.contracts.linear_attention import DeltaNetChunkCall
-from tileops_nvidia_h200.linear_attention.v_tile import gemm_threads, min_gemm_n, min_gemm_n_threads
+from tileops_nvidia_h200.linear_attention.value_tile import (
+    gemm_threads,
+    min_gemm_n,
+    min_gemm_n_threads,
+)
 
 
 @target_cache(maxsize=32)

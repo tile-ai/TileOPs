@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import torch
 
-from tileops.validation.workloads.attention.gqa.bwd import attention_grad_verification
+from tileops.validation.workloads.attention.gqa.dense_bwd import attention_grad_verification
 from tileops.validation.workloads.attention.paged_kv_cache import request_rows
 from tileops.validation.workloads.device import run_device
 from tileops.validation.workloads.numerics import (

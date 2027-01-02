@@ -9,15 +9,15 @@ from tileops.validation.workloads.attention.fp8_lightning_index_query import (
 )
 from tileops.validation.workloads.attention.fp8_lightning_indexer import FP8LightningIndexerCall
 from tileops.validation.workloads.attention.gated_pool_compress import GatedPoolCompressFwdCall
-from tileops.validation.workloads.attention.gqa.bwd import GQABwdCall
 from tileops.validation.workloads.attention.gqa.dense import (
     GQADenseDecodeCall,
     GQADensePrefillCall,
     GQADenseWithLSECall,
 )
+from tileops.validation.workloads.attention.gqa.dense_bwd import GQABwdCall
 from tileops.validation.workloads.attention.gqa.paged import GQAPagedCall
 from tileops.validation.workloads.attention.gqa.varlen import GQAVarlenCall, GQAVarlenScaledCall
-from tileops.validation.workloads.attention.merge_states import MergeAttentionStatesCall
+from tileops.validation.workloads.attention.merge_attention_states import MergeAttentionStatesCall
 from tileops.validation.workloads.attention.mha import MHADecodePagedCall
 from tileops.validation.workloads.attention.mla import (
     MLADecodeCall,
@@ -26,10 +26,10 @@ from tileops.validation.workloads.attention.mla import (
     MLAVarlenBwdCall,
     MLAVarlenCall,
 )
-from tileops.validation.workloads.attention.mla_cache_write import MLAKVCacheWriteCall
+from tileops.validation.workloads.attention.mla_kv_cache_write import MLAKVCacheWriteCall
 from tileops.validation.workloads.attention.nsa import NSACompressedFwdCall, NSAFwdCall, NSATopKCall
-from tileops.validation.workloads.attention.paged_cache_gather import PagedKVCacheGatherCall
-from tileops.validation.workloads.attention.paged_cache_write import PagedKVCacheWriteCall
+from tileops.validation.workloads.attention.paged_kv_cache_gather import PagedKVCacheGatherCall
+from tileops.validation.workloads.attention.paged_kv_cache_write import PagedKVCacheWriteCall
 from tileops.validation.workloads.attention.relu_index_scores import ReLUIndexScoresCall
 from tileops.validation.workloads.attention.topk_select import TopKSelectCall
 

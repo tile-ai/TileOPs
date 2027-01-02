@@ -5,7 +5,7 @@ from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import FixtureBase, check, check_strided_in_place
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
 from tileops.validation.workloads.device import run_device
-from tileops.validation.workloads.quantization.fp8_quant import (
+from tileops.validation.workloads.quantization.fp8_quant_per_token_group import (
     FP8QuantScaleFloorWorkload,
     FP8QuantTiesWorkload,
     FP8QuantViewWorkload,

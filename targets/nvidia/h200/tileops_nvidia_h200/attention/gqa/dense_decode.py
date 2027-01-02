@@ -557,7 +557,7 @@ class GQADecodeKernel(Kernel, GQADenseFwdInterface):
         )
         self.ws_rope_jit = None
         if fuse_rope:
-            # decode_bs1 imports this module.
+            # dense_decode_single_request imports this module.
             from tileops_nvidia_h200.attention.gqa.dense_decode_single_request import (
                 gqa_decode_bs1_ctx_kernel,
             )

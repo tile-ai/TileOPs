@@ -37,7 +37,7 @@ from tileops_nvidia_h200.attention.online_softmax import (
     make_rescale,
     make_sink_scale,
 )
-from tileops_nvidia_h200.attention.varlen import (
+from tileops_nvidia_h200.attention.varlen_common import (
     VarlenKernel,
     aligned_bytes,
     stages_score_tile,

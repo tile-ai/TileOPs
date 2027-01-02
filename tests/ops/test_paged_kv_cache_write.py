@@ -7,7 +7,7 @@ from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_
 from tests.cuda_graph_contract import check_replay
 from tests.workload_test_base import check
 from tileops.attention import PagedKVCacheWriteFwdOp
-from tileops.validation.workloads.attention.paged_cache_write import (
+from tileops.validation.workloads.attention.paged_kv_cache_write import (
     PagedKVCacheWriteWorkload,
 )
 from tileops.validation.workloads.workload_base import with_written_inputs

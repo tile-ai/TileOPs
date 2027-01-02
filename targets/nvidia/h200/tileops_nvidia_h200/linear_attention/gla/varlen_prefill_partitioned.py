@@ -27,7 +27,7 @@ from tileops_nvidia_h200.linear_attention.gla.varlen_prefill import (
     stage_tail,
 )
 from tileops_nvidia_h200.linear_attention.prefill_common import locate_chunk
-from tileops_nvidia_h200.linear_attention.v_tile import GEMM_MIN_N
+from tileops_nvidia_h200.linear_attention.value_tile import GEMM_MIN_N
 
 __all__ = ["GLAVarlenPrefillPartitionedFwdKernel"]
 

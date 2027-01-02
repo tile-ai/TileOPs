@@ -1,6 +1,6 @@
 """Quantization workloads and reference computations."""
 
-from tileops.validation.workloads.quantization.fp8_quant import (
+from tileops.validation.workloads.quantization.fp8_quant_per_token_group import (
     FP8QuantWorkload,
 )
 from tileops.validation.workloads.quantization.int8_dequant import (

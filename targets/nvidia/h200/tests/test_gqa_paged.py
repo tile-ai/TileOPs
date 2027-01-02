@@ -1634,7 +1634,7 @@ def test_gqa_paged_fp8_warp_specialized(
     """SM90 FP8 prefill: the producer warpgroup converts stored tiles, zeroing value rows past
     a cache, while the consumers dequantize the scores and the output. A table of at least
     eight key tiles builds the split of a small request's tiles between the warpgroups."""
-    from tileops_nvidia_h200.attention.gqa.paged_warp_specialized_fp8 import GQAPagedFP8WSKernel
+    from tileops_nvidia_h200.attention.gqa.paged_fp8 import GQAPagedFP8WSKernel
 
     workload = paged_case(
         q_lens, cache_lens, page_size, dtype, cache_dtype=FP8, out_dtype=out_dtype, **semantics
@@ -1668,7 +1668,7 @@ def test_gqa_paged_fp8_split_runs(
     softcap applies inside each run before the combine. Under graph replay, the arrival
     counts return to zero after each call, so a second replay over new values combines again.
     """
-    from tileops_nvidia_h200.attention.gqa.paged_warp_specialized_fp8 import GQAPagedFP8WSKernel
+    from tileops_nvidia_h200.attention.gqa.paged_fp8 import GQAPagedFP8WSKernel
 
     if mode == "capped":
         monkeypatch.setattr(GQAPagedFP8WSKernel, "_SPLIT_WORKSPACE", 0)

@@ -3,11 +3,11 @@ from dataclasses import dataclass
 import torch
 
 from tileops.validation.workloads.attention.gqa.dense import packed_gqa_ref
-from tileops.validation.workloads.attention.paged_cache_write import PagedKVCacheWriteWorkload
 from tileops.validation.workloads.attention.paged_kv_cache import (
     make_fragmented_block_table,
     request_rows,
 )
+from tileops.validation.workloads.attention.paged_kv_cache_write import PagedKVCacheWriteWorkload
 from tileops.validation.workloads.device import run_device
 from tileops.validation.workloads.numerics import Exact, reference_tolerance
 from tileops.validation.workloads.rope import apply_dense_rope

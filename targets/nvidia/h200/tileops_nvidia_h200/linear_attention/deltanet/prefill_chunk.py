@@ -7,7 +7,7 @@ from tileops.contracts.linear_attention import (
     GDNCall,
 )
 from tileops_nvidia_h200.linear_attention.chunk_prefill import chunk_refusal, run_chunk_prefill
-from tileops_nvidia_h200.linear_attention.deltanet.dense_prefill import (
+from tileops_nvidia_h200.linear_attention.deltanet.prefill import (
     DeltaNetDensePrefillFwdKernel,
 )
 

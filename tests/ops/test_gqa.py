@@ -6,13 +6,13 @@ import torch
 from tests.compile_contract import assert_op_owns_graph_nodes
 from tests.workload_test_base import FixtureBase, check, check_overlapping_streams
 from tileops.attention import GQADenseBwdOp, GQADenseFwdOp, GQADenseWithLSEFwdOp, GQAVarlenFwdOp
-from tileops.validation.workloads.attention.gqa.bwd import GQABwdCall, GQABwdWorkload
 from tileops.validation.workloads.attention.gqa.dense import (
     GQADensePrefillWorkload,
     dense_gqa_logits,
     dense_gqa_ref,
     dense_gqa_verification,
 )
+from tileops.validation.workloads.attention.gqa.dense_bwd import GQABwdCall, GQABwdWorkload
 from tileops.validation.workloads.attention.gqa.varlen import GQAVarlenScaledWorkload
 from tileops.validation.workloads.device import run_device
 from tileops.validation.workloads.numerics import compare_outputs

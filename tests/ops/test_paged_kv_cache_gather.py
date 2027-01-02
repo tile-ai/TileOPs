@@ -7,7 +7,7 @@ from tests.compile_contract import assert_op_owns_graph_nodes, register_compile_
 from tests.cuda_graph_contract import CapturedGraph
 from tests.workload_test_base import check
 from tileops.attention import PagedKVCacheGatherFwdOp
-from tileops.validation.workloads.attention.paged_cache_gather import PagedKVCacheGatherWorkload
+from tileops.validation.workloads.attention.paged_kv_cache_gather import PagedKVCacheGatherWorkload
 
 
 @pytest.mark.parametrize(

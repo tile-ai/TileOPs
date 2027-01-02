@@ -24,8 +24,8 @@ from tileops._ops.attention.dsa import DSADenseFwdOp, DSAPagedFwdOp
 from tileops._ops.attention.fp8_lightning_index_query import FP8LightningIndexQueryFwdOp
 from tileops._ops.attention.fp8_lightning_indexer import FP8LightningIndexerFwdOp
 from tileops._ops.attention.gated_pool_compress import GatedPoolCompressFwdOp
-from tileops._ops.attention.gqa.bwd import GQADenseBwdOp
 from tileops._ops.attention.gqa.dense import GQADenseFwdOp, GQADenseWithLSEFwdOp
+from tileops._ops.attention.gqa.dense_bwd import GQADenseBwdOp
 from tileops._ops.attention.gqa.paged import GQAPagedFwdOp
 from tileops._ops.attention.gqa.varlen import GQAVarlenFwdOp
 from tileops._ops.attention.mha import (
@@ -97,8 +97,8 @@ from tileops._ops.quantization import (
     INT8QuantPerTokenGroupFwdOp,
     SmoothQuantFwdOp,
 )
-from tileops._ops.quantization.fp4_quant import FP4QuantPerGroupFwdOp
-from tileops._ops.quantization.fp8_quant import FP8QuantPerTokenGroupFwdOp
+from tileops._ops.quantization.fp4_quant_per_group import FP4QuantPerGroupFwdOp
+from tileops._ops.quantization.fp8_quant_per_token_group import FP8QuantPerTokenGroupFwdOp
 from tileops._ops.reduction import (
     AllFwdOp,
     AmaxFwdOp,
@@ -144,11 +144,11 @@ from tileops.validation.workloads.attention.fp8_lightning_index_query import (
     FP8LightningIndexQueryWorkload,
 )
 from tileops.validation.workloads.attention.fp8_lightning_indexer import FP8LightningIndexerWorkload
-from tileops.validation.workloads.attention.gqa.bwd import GQABwdWorkload
 from tileops.validation.workloads.attention.gqa.dense import (
     GQADenseDecodeWorkload,
     GQADenseWithLSECall,
 )
+from tileops.validation.workloads.attention.gqa.dense_bwd import GQABwdWorkload
 from tileops.validation.workloads.attention.gqa.paged import GQAPagedFwdWorkload
 from tileops.validation.workloads.attention.gqa.varlen import GQAVarlenFwdWorkload
 from tileops.validation.workloads.attention.mha import MHADecodePagedWorkload

@@ -21,7 +21,7 @@ from tileops.validation.workloads.gemm import (
 )
 from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops_nvidia_h200.gemm.bmm import BMMKernel, BMMPingPongKernel
-from tileops_nvidia_h200.gemm.w8a16 import _ring_config, _tile_config
+from tileops_nvidia_h200.gemm.bmm_w8a16 import _ring_config, _tile_config
 
 # Covering the [B,K,N] path is the point of these tests, so the perf hint
 # BMMFP8FwdOp emits for it is expected output, not a signal.

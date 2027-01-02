@@ -10,7 +10,7 @@ from tileops.attention import GQAVarlenFwdOp
 from tileops.backend import OpNotAvailableError
 from tileops.validation.workloads.attention.gqa.varlen import GQAVarlenFwdWorkload
 from tileops.validation.workloads.device import run_device
-from tileops_nvidia_h200.attention.varlen import VarlenKernel
+from tileops_nvidia_h200.attention.varlen_common import VarlenKernel
 
 
 def _padded(inputs: tuple) -> tuple:

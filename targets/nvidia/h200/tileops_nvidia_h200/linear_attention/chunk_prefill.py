@@ -3,7 +3,7 @@
 import torch
 
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
-from tileops_nvidia_h200.linear_attention import chunk_programs, prepare_split
+from tileops_nvidia_h200.linear_attention import chunk_prepare_split, chunk_programs
 from tileops_nvidia_h200.linear_attention.channel_gate import raw_gate_arguments
 from tileops_nvidia_h200.linear_attention.chunk_plan import (
     CHUNK_SIZE,
@@ -26,7 +26,7 @@ def split_prepare_enabled(call):
     Raw gates take them on SM90, whose FP32 per-pair entries stay finite for the strong decays
     a raw gate forms. So do given gates in a dtype without FP32's exponent range, which the
     joint program would form per pair on CUDA cores. Other given gates take the joint program.
-    Of these calls, ``prepare_fast`` serves some bounded raw gates in its place.
+    Of these calls, ``chunk_prepare_tensor_core`` serves some bounded raw gates in its place.
     """
     return call.arch == 90 and (call.gate_in_kernel or not fp32_exponent_range(call.dtype))
 
@@ -168,7 +168,7 @@ def build_programs(
     prepare_factory = chunk_programs.chunk_prepare_program
     split_options = {}
     if gate_mode == "channel" and split_prepare_enabled(call):
-        prepare_factory = prepare_split.split_prepare_program
+        prepare_factory = chunk_prepare_split.split_prepare_program
         if dense:
             # Equal-length sequences have a known chunk count; packed ones bound it.
             split_options["grid_chunks"] = call.batch * -(-call.seq_len // CHUNK_SIZE)

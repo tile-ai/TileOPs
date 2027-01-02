@@ -23,7 +23,7 @@ from tileops_nvidia_h200.attention.online_softmax import (
     make_online_softmax_with_mask_guard,
     make_rescale,
 )
-from tileops_nvidia_h200.attention.varlen import VarlenKernel
+from tileops_nvidia_h200.attention.varlen_common import VarlenKernel
 from tileops_nvidia_h200.grouped_tiling import GroupTiling
 
 __all__ = ["GQASlidingWindowVarlenFwdWGMMAPipelinedKernel"]

@@ -1,6 +1,6 @@
 """Call workloads of the quantization family."""
 
-from tileops.validation.workloads.quantization.fp8_quant import FP8QuantWorkload
+from tileops.validation.workloads.quantization.fp8_quant_per_token_group import FP8QuantWorkload
 from tileops.validation.workloads.quantization.int8_dequant import (
     INT8DequantPerBlockWorkload,
     INT8DequantPerChannelWorkload,

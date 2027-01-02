@@ -5,7 +5,7 @@ from tileops_nvidia_h200.moe.indexed_expert_fp8 import (
     IndexedExpertDownFP8Kernel,
     IndexedExpertGateUpFP8Kernel,
 )
-from tileops_nvidia_h200.moe.indexed_expert_gemm import (
+from tileops_nvidia_h200.moe.indexed_expert_mlp import (
     IndexedExpertDownKernel,
     IndexedExpertGateUpKernel,
     IndexedRouteStatsKernel,
@@ -24,9 +24,9 @@ from tileops_nvidia_h200.moe.moe_grouped_gemm_mxfp4 import (
 )
 from tileops_nvidia_h200.moe.moe_grouped_gemm_mxfp4_decode import MoEGroupedGEMMMXFP4DecodeKernel
 from tileops_nvidia_h200.moe.permute_align import MoEPermuteAlignKernel
-from tileops_nvidia_h200.moe.permute_contiguous import MoEPrePermuteContiguousKernel
+from tileops_nvidia_h200.moe.post_permute import MoEUnpermuteKernel
+from tileops_nvidia_h200.moe.pre_permute_with_scales import MoEPrePermuteContiguousKernel
 from tileops_nvidia_h200.moe.shared_expert_mlp import SharedExpertMLPKernel
-from tileops_nvidia_h200.moe.unpermute import MoEUnpermuteKernel
 
 __all__ = ["KERNELS"]
 

@@ -16,7 +16,7 @@ from tileops_nvidia_h200.attention.gqa.decode_common import (
     ctx_splits_for,
     make_gqa_decode_bs1_combine,
 )
-from tileops_nvidia_h200.attention.gqa.dense_prefill_fp8 import validate_fa3_gqa_descales
+from tileops_nvidia_h200.attention.gqa.dense_fp8 import validate_fa3_gqa_descales
 
 __all__ = ["GQADenseFP8DecodeKernel"]
 

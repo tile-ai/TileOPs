@@ -11,13 +11,13 @@ from tileops._kernels.kernel_base import Kernel
 from tileops.attention import GQADenseBwdOp, GQADenseFwdOp, GQADenseWithLSEFwdOp, GQAVarlenFwdOp
 from tileops.backend import BUILTIN, OpNotAvailableError
 from tileops.contracts.attention import AttentionCall
-from tileops.validation.workloads.attention.gqa.bwd import GQABwdWorkload
 from tileops.validation.workloads.attention.gqa.dense import (
     GQADensePrefillWorkload,
     GQADenseWithLSECall,
     dense_gqa_ref,
     dense_gqa_verification,
 )
+from tileops.validation.workloads.attention.gqa.dense_bwd import GQABwdWorkload
 from tileops.validation.workloads.attention.gqa.varlen import GQAVarlenScaledWorkload
 from tileops.validation.workloads.device import run_device
 from tileops.validation.workloads.numerics import compare_outputs

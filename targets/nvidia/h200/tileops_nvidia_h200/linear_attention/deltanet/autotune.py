@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from tileops._kernels.autotune import TUNING_FATAL, autotune
-from tileops_nvidia_h200.linear_attention.v_tile import (
+from tileops_nvidia_h200.linear_attention.value_tile import (
     fit_launches,
     min_gemm_n_threads,
     resolve_block_v,

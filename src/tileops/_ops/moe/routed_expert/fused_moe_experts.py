@@ -8,7 +8,7 @@ from typing import ClassVar
 from torch import Tensor
 
 from tileops._ops.moe.contracts import ContiguousLayoutSpec, RoutingEpilogueSpec
-from tileops._ops.moe.routed_expert.indexed_routed_expert import IndexedExpertMLPFwdOp
+from tileops._ops.moe.routed_expert.indexed_expert_mlp import IndexedExpertMLPFwdOp
 from tileops._ops.moe.staged import (
     MoEGroupedGEMMFwdOp,
     MoEPostPermuteFwdOp,

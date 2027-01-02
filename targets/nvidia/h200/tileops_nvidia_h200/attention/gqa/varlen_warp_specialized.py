@@ -17,7 +17,7 @@ from tileops_nvidia_h200.attention.online_softmax import (
     make_sink_scale,
     make_ws_online_softmax,
 )
-from tileops_nvidia_h200.attention.varlen import VarlenKernel
+from tileops_nvidia_h200.attention.varlen_common import VarlenKernel
 from tileops_nvidia_h200.attention.varlen_rope import make_varlen_query_rope
 from tileops_nvidia_h200.attention.work_claiming import claim_work, release_work, stop_consumers
 from tileops_nvidia_h200.grouped_tiling import GroupTiling

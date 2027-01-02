@@ -18,7 +18,7 @@ from tileops.contracts.moe import (
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.elementwise.activations import silu_and_mul
 from tileops_nvidia_h200.moe.moe_grouped_gemm_fp8_decode import FP8_ROW_TILE, scaled_step
-from tileops_nvidia_h200.quantization.fp8_quant import fp8_group_scales
+from tileops_nvidia_h200.quantization.fp8_quant_per_token_group import fp8_group_scales
 
 __all__ = ["IndexedExpertDownFP8Kernel", "IndexedExpertGateUpFP8Kernel"]
 

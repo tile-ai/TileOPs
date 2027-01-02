@@ -1,11 +1,11 @@
 """Fast KDA chunk preparation of bounded raw gates: Gram matrices formed on tensor cores.
 
-The exact preparation (``prepare_fused``) forms every Gram entry as an exactly rounded FP32
+The exact preparation (``chunk_prepare_fused``) forms every Gram entry as an exactly rounded FP32
 chain of per-pair products. This program forms the same ``(w, u, qg, kg, aqk, dec)`` with
 tensor cores instead, and so rounds differently; its error against the FP32 recurrence stays
 within the error of comparable tensor-core implementations (FlashKDA) on GLM inputs. As in the
 bfloat16 given gates' joint program, a contribution that cancels below bfloat16's precision, or a
-factor that underflows, is lost; the split launches and ``prepare_fused`` keep both.
+factor that underflows, is lost; the split launches and ``chunk_prepare_fused`` keep both.
 
 Every Gram entry of row block ``R`` (16 rows) is ``(x_i 2^(g_i - c_R)) . (k_j 2^(c_R - g_j))``,
 with ``c_R`` the midpoint of the block's first and last prefix, both factors in bfloat16 and
@@ -30,13 +30,13 @@ from tileops_nvidia_h200.linear_attention.channel_gate import (
     log_decay,
 )
 from tileops_nvidia_h200.linear_attention.chunk_plan import CHUNK_SIZE
+from tileops_nvidia_h200.linear_attention.chunk_prepare_fused import prepare_entry
 from tileops_nvidia_h200.linear_attention.chunk_programs import REFERENCE_BLOCK
 from tileops_nvidia_h200.linear_attention.prefill_common import (
     L2NORM_EPS,
     key_head,
     locate_live_chunk,
 )
-from tileops_nvidia_h200.linear_attention.prepare_fused import prepare_entry
 
 __all__ = ["fast_prepare_program", "fast_prepare_serves"]
 

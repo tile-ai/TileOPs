@@ -14,7 +14,7 @@ from tileops._kernels.kernel_base import CompiledProgram, Entry
 from tileops.contracts.attention import DSADecodeCall
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.attention.dsa.combine import dsa_paged_combine_kernel
-from tileops_nvidia_h200.attention.dsa.decode import DSADecodeKernelBase
+from tileops_nvidia_h200.attention.dsa.dense import DSADecodeKernelBase
 from tileops_nvidia_h200.attention.online_softmax import make_sink_scale
 from tileops_nvidia_h200.attention.warpgroup_roles import mark_role_branches
 from tileops_nvidia_h200.constants import WARPGROUP_THREADS

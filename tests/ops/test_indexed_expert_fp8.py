@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
-from tests.ops.indexed_fp8_expert_helpers import INDEXED_EXPERT_WORKLOADS
+from tests.ops.indexed_expert_fp8_helpers import INDEXED_EXPERT_WORKLOADS
 from tests.workload_test_base import check
 from tileops.elementwise import SiLUAndMulFwdOp
 from tileops.manifest import load_workloads

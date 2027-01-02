@@ -1,7 +1,8 @@
 """FP32 raw channel gates, chunk-local prefixes, causal Gram matrices and their inverse.
 
-``prepare_split`` and ``prepare_fused`` share the Gram and inverse passes here, so they round
-alike; ``prepare_fast`` shares only the log decays, step sizes and coefficient inverse.
+``chunk_prepare_split`` and ``chunk_prepare_fused`` share the Gram and inverse passes here,
+so they round alike; ``chunk_prepare_tensor_core`` shares only the log decays, step sizes and
+coefficient inverse.
 """
 
 import tilelang.language as T
@@ -439,7 +440,7 @@ def invert_coefficients(tx, block_size, chunk_size, x, scratch, m_s, p_s, d_s, d
 def inverse_wy_pass(chunk_size, block_size, dim_k, dim_v, dtype, qscale, threads, lanes):
     """The stable inverse of a chunk's staged coefficient tiles and its WY products.
 
-    ``prepare_split`` and ``prepare_fused`` both end in this pass, so they round alike:
+    ``chunk_prepare_split`` and ``chunk_prepare_fused`` both end in this pass, so they round alike:
     ``invert_coefficients``, then the step-scaled gated keys and values multiplied by the inverse
     in *threads* threads, *lanes* channels a thread.
 

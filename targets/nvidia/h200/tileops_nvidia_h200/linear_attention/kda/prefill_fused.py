@@ -9,11 +9,11 @@ from tileops.contracts.linear_attention import (
 )
 from tileops_nvidia_h200.linear_attention.chunk_plan import CHUNK_SIZE, packed_offsets
 from tileops_nvidia_h200.linear_attention.chunk_prefill import referenced_form
-from tileops_nvidia_h200.linear_attention.kda.fused_program import fused_chunk_program
-from tileops_nvidia_h200.linear_attention.kda.prefill import (
+from tileops_nvidia_h200.linear_attention.kda.prefill_chunk import (
     KDAChunkPrefillFwdKernel,
     prefill_refusal,
 )
+from tileops_nvidia_h200.linear_attention.kda.prefill_fused_program import fused_chunk_program
 
 __all__ = ["KDAFusedPrefillFwdKernel"]
 

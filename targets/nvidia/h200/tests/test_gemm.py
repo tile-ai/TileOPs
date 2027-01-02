@@ -32,8 +32,8 @@ from tileops.validation.workloads.numerics import compare_outputs
 from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops_nvidia_h200.gemm.dense import GEMMCpAsyncKernel, GEMMTMAKernel, GemvKernel
 from tileops_nvidia_h200.gemm.fp8 import _GEMMFP8Kernel
-from tileops_nvidia_h200.gemm.fp8_1d2d import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
-from tileops_nvidia_h200.gemm.fp8_swap_ab import GEMMFP8SwapABKernel, _stream_config
+from tileops_nvidia_h200.gemm.fp8_block128 import GEMMFP8Block128WaveFwdKernel, GEMMFP81D2DFwdKernel
+from tileops_nvidia_h200.gemm.fp8_transposed import GEMMFP8SwapABKernel, _stream_config
 from tileops_nvidia_h200.gemm.heuristics import (
     _ring_config,
     best_config,

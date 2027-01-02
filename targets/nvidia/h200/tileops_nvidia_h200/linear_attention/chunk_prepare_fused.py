@@ -1,6 +1,6 @@
 """One-launch KDA chunk preparation: the split preparation's arithmetic, kept on chip.
 
-One CTA runs every step of ``prepare_split`` for one chunk head and keeps the normalized
+One CTA runs every step of ``chunk_prepare_split`` for one chunk head and keeps the normalized
 rows, the gate prefix and the Gram matrices in shared memory. Each value is formed by the
 same operations in the same order as there, so the outputs are the split preparation's.
 """

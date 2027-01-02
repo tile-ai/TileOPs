@@ -8,7 +8,7 @@ import inspect
 import pytest
 
 from tileops_nvidia_h200.linear_attention.deltanet import autotune as la
-from tileops_nvidia_h200.linear_attention.v_tile import fit_launches, gemm_threads
+from tileops_nvidia_h200.linear_attention.value_tile import fit_launches, gemm_threads
 
 pytestmark = pytest.mark.smoke
 

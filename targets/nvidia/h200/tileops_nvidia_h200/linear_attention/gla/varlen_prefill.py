@@ -20,7 +20,7 @@ from tileops_nvidia_h200.linear_attention._common import StateInput, gla_refusal
 from tileops_nvidia_h200.linear_attention.chunk_plan import packed_offsets
 from tileops_nvidia_h200.linear_attention.gla.pass_configs import PASS_CONFIGS
 from tileops_nvidia_h200.linear_attention.prefill_common import locate_chunk
-from tileops_nvidia_h200.linear_attention.v_tile import GEMM_MIN_N
+from tileops_nvidia_h200.linear_attention.value_tile import GEMM_MIN_N
 from tileops_nvidia_h200.tiling import align_up
 
 __all__ = ["GLAVarlenPrefillFwdKernel"]

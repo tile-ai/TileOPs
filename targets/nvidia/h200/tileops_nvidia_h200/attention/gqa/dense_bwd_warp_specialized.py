@@ -10,7 +10,7 @@ from tileops._kernels.kernel_base import CompiledProgram
 from tileops.contracts.attention import AttentionCall, GQABwdInterface
 from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.attention._common import ATTENTION_DTYPES
-from tileops_nvidia_h200.attention.gqa.bwd import _GQABwdBase
+from tileops_nvidia_h200.attention.gqa.dense_bwd import _GQABwdBase
 from tileops_nvidia_h200.attention.work_claiming import claim_work, release_work
 from tileops_nvidia_h200.tiling import one_wave_divisor
 

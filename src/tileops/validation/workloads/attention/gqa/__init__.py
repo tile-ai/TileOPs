@@ -1,7 +1,3 @@
-from tileops.validation.workloads.attention.gqa.bwd import (
-    GQABwdCall,
-    GQABwdWorkload,
-)
 from tileops.validation.workloads.attention.gqa.dense import (
     GQADenseDecodeCall,
     GQADenseDecodeWorkload,
@@ -9,6 +5,10 @@ from tileops.validation.workloads.attention.gqa.dense import (
     GQADensePrefillWorkload,
     GQADenseWithLSECall,
     dense_gqa_ref,
+)
+from tileops.validation.workloads.attention.gqa.dense_bwd import (
+    GQABwdCall,
+    GQABwdWorkload,
 )
 from tileops.validation.workloads.attention.gqa.paged import (
     GQAPagedCall,

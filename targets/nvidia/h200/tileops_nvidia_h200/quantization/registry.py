@@ -1,11 +1,11 @@
 """The quantization kernels of package ``nvidia-h200``, by op and dispatch key."""
 
-from tileops_nvidia_h200.quantization.fp4_quant import FP4QuantKernel
-from tileops_nvidia_h200.quantization.fp8_quant import FP8QuantKernel
+from tileops_nvidia_h200.quantization.fp4_quant_per_group import FP4QuantKernel
 from tileops_nvidia_h200.quantization.fp8_quant_per_block import (
     FP8QuantPerBlockFwdKernel,
     FP8QuantPerBlockUnalignedFwdKernel,
 )
+from tileops_nvidia_h200.quantization.fp8_quant_per_token_group import FP8QuantKernel
 from tileops_nvidia_h200.quantization.int4_quant_per_group import (
     INT4QuantPerGroupFwdKernel,
     INT4QuantPerGroupRowFwdKernel,
@@ -17,15 +17,15 @@ from tileops_nvidia_h200.quantization.int8_dequant import (
     INT8DequantPerTensorFwdKernel,
     INT8DequantPerTensorSmallFwdKernel,
 )
-from tileops_nvidia_h200.quantization.int8_quant_per_block import (
-    INT8QuantPerBlockFwdKernel,
-    INT8QuantPerBlockShiftedFwdKernel,
-)
 from tileops_nvidia_h200.quantization.int8_quant_per_channel import (
     INT8QuantPerChannelFwdKernel,
     SmoothQuantFwdKernel,
 )
 from tileops_nvidia_h200.quantization.int8_quant_per_tensor import INT8QuantPerTensorFwdKernel
+from tileops_nvidia_h200.quantization.int8_quant_per_token_group import (
+    INT8QuantPerBlockFwdKernel,
+    INT8QuantPerBlockShiftedFwdKernel,
+)
 
 __all__ = ["KERNELS"]
 

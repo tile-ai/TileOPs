@@ -626,7 +626,7 @@ _EVIDENCE_MODULES = (
     "tests.ops.test_mla_kv_cache_write",
     "tests.ops.test_paged_kv_cache_write",
     "tests.ops.test_pool",
-    "tests.ops.test_paged_cache_gather",
+    "tests.ops.test_paged_kv_cache_gather",
     "tests.ops.test_residual_stream_inject",
     "tests.ops.test_rms_norm",
 )

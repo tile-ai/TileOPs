@@ -1,8 +1,8 @@
-"""The H200 kernels behind indexed_fp8_expert calls: selection, tuning and internals."""
+"""The H200 kernels behind indexed_expert_fp8 calls: selection, tuning and internals."""
 
 import pytest
 
-from tests.ops.indexed_fp8_expert_helpers import INDEXED_EXPERT_WORKLOADS
+from tests.ops.indexed_expert_fp8_helpers import INDEXED_EXPERT_WORKLOADS
 from tests.workload_test_base import check
 from tileops.backend import OpNotAvailableError
 from tileops.contracts.moe import IndexedExpertFP8Call

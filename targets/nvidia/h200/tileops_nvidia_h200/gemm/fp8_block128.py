@@ -568,7 +568,7 @@ def _gemm_fp8_block128_wave_kernel(
         },
         compile_flags=[
             *CUDA_BF16_COMPILE_FLAGS,
-            *csrc_include("fp8_1d2d_helper.h", "cluster_partials.h"),
+            *csrc_include("fp8_block128_helper.h", "cluster_partials.h"),
         ],
     )
     def _gemm_fp8_block128_wave_func(

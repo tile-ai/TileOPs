@@ -6,8 +6,8 @@ import torch
 from tests.workload_test_base import check
 from tileops.attention import PagedKVCacheGatherFwdOp
 from tileops.backend import BUILTIN
-from tileops.validation.workloads.attention.paged_cache_gather import PagedKVCacheGatherWorkload
-from tileops_nvidia_h200.attention.paged_cache_gather import (
+from tileops.validation.workloads.attention.paged_kv_cache_gather import PagedKVCacheGatherWorkload
+from tileops_nvidia_h200.attention.paged_kv_cache_gather import (
     PagedKVCacheGatherKernel,
     PagedKVCacheGatherRowsKernel,
     PagedKVCacheGatherShortKernel,

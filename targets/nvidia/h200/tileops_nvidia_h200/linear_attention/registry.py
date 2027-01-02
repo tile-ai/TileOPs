@@ -2,12 +2,12 @@
 
 from tileops_nvidia_h200.linear_attention.deltanet.chunk_bwd import DeltaNetChunkBwdKernel
 from tileops_nvidia_h200.linear_attention.deltanet.chunk_fwd import DeltaNetChunkFwdKernel
-from tileops_nvidia_h200.linear_attention.deltanet.chunk_prefill import (
-    DeltaNetChunkPrefillFwdKernel,
-)
-from tileops_nvidia_h200.linear_attention.deltanet.dense_decode import DeltaNetDenseDecodeFwdKernel
-from tileops_nvidia_h200.linear_attention.deltanet.dense_prefill import (
+from tileops_nvidia_h200.linear_attention.deltanet.decode import DeltaNetDenseDecodeFwdKernel
+from tileops_nvidia_h200.linear_attention.deltanet.prefill import (
     DeltaNetDensePrefillFwdKernel,
+)
+from tileops_nvidia_h200.linear_attention.deltanet.prefill_chunk import (
+    DeltaNetChunkPrefillFwdKernel,
 )
 from tileops_nvidia_h200.linear_attention.deltanet.recurrent import (
     DeltaNetDecodeColumnKernel,
@@ -15,15 +15,15 @@ from tileops_nvidia_h200.linear_attention.deltanet.recurrent import (
     DeltaNetDecodeKernel,
     DeltaNetDecodeWarpKernel,
 )
-from tileops_nvidia_h200.linear_attention.gdn.chunk_prefill import (
-    GDNChunkPrefillFwdKernel,
-    GDNSplitPrefillFwdKernel,
-)
 from tileops_nvidia_h200.linear_attention.gdn.decode import (
     GDNColumnDecodeKernel,
     GDNDenseDecodeFwdKernel,
 )
 from tileops_nvidia_h200.linear_attention.gdn.prefill import GDNDensePrefillFwdKernel
+from tileops_nvidia_h200.linear_attention.gdn.prefill_chunk import (
+    GDNChunkPrefillFwdKernel,
+    GDNSplitPrefillFwdKernel,
+)
 from tileops_nvidia_h200.linear_attention.gla.chunk_bwd import GLAChunkBwdKernel
 from tileops_nvidia_h200.linear_attention.gla.chunk_fwd import GLAChunkFwdKernel
 from tileops_nvidia_h200.linear_attention.gla.dense_decode import GLADenseDecodeFwdKernel
@@ -39,7 +39,7 @@ from tileops_nvidia_h200.linear_attention.gla.varlen_prefill_partitioned import 
     GLAVarlenPrefillPartitionedFwdKernel,
 )
 from tileops_nvidia_h200.linear_attention.kda.decode import KDARecurrentDecodeFwdKernel
-from tileops_nvidia_h200.linear_attention.kda.prefill import KDAChunkPrefillFwdKernel
+from tileops_nvidia_h200.linear_attention.kda.prefill_chunk import KDAChunkPrefillFwdKernel
 from tileops_nvidia_h200.linear_attention.kda.prefill_fused import KDAFusedPrefillFwdKernel
 
 __all__ = ["KERNELS"]

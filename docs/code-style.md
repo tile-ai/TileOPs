@@ -32,6 +32,10 @@ one holds.
 
 - Filenames are lowercase with underscores and spell an abbreviation out as a word (`rms_norm.py`, not `rmsnorm.py`; `paged_warp_specialized.py`, not `paged_ws.py`).
 
+- Op, workload, kernel, test and benchmark files of one op share its name (`MLAKVCacheWriteFwdOp` → `mla_kv_cache_write`), or its family's (`nsa`, `mha`).
+
+- A kernel file adds only what tells it from its siblings, in the order phase, dtype, schedule: `dense_decode.py`, `paged_fp8.py`, `dense_prefill_persistent.py`. Name the schedule only where several files serve the same calls.
+
 - Docstrings: Google style. One-line summary, blank line, then optional `Args:` / `Returns:` / `Raises:` / `Example:`. Never mix Sphinx or NumPy headers in one file.
 
 - A guarantee a caller acts on — an accuracy bound, a deviation from torch — goes in the op's class docstring, which the docs site renders; a kernel comment does not reach the caller.

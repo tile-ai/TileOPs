@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import torch
 
-from tileops.validation.workloads.attention.paged_cache_write import PagedCacheWriteWorkload
+from tileops.validation.workloads.attention.paged_kv_cache_write import PagedCacheWriteWorkload
 from tileops.validation.workloads.device import run_device
 from tileops.validation.workloads.numerics import Custom, Exact
 from tileops.validation.workloads.rope import rotate_pairs

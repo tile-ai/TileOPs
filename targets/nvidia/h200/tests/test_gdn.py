@@ -51,7 +51,9 @@ def test_gdn_prefill_packs_many_sequences_shorter_than_a_chunk(monkeypatch) -> N
     solves = []
     solve = prefill.prefill_solve_warpgroup
     monkeypatch.setattr(
-        prefill, "prefill_solve_warpgroup", lambda *a, **kw: solves.append(1) or solve(*a, **kw)
+        prefill,
+        "prefill_solve_warpgroup",
+        lambda *a, **kw: solves.append(1) or solve(*a, **kw),
     )
     torch.manual_seed(42)
     workload = GDNFwdWorkload(

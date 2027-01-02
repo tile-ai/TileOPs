@@ -14,7 +14,7 @@ from tileops.validation.workloads.numerics import (
     assert_normalized_error,
     zeroed_input,
 )
-from tileops.validation.workloads.quantization.fp8_quant import fp8_quant_per_group
+from tileops.validation.workloads.quantization.fp8_quant_per_token_group import fp8_quant_per_group
 from tileops.validation.workloads.quantization.quantize import unpack_e2m1
 from tileops.validation.workloads.workload_base import CallWorkload
 

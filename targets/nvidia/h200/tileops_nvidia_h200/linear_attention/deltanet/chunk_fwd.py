@@ -32,10 +32,7 @@ from tileops_nvidia_h200.linear_attention.deltanet.autotune import (
     tune_delta_rule_fwd,
     tune_program,
 )
-from tileops_nvidia_h200.linear_attention.deltanet.fused_prepare_compute_w_u import (
-    fused_prepare_compute_w_u_tl,
-)
-from tileops_nvidia_h200.linear_attention.deltanet.walk import (
+from tileops_nvidia_h200.linear_attention.deltanet.chunk_walk import (
     extent_refusal,
     walk_block_v,
     walk_block_v_options,
@@ -44,7 +41,14 @@ from tileops_nvidia_h200.linear_attention.deltanet.walk import (
     walk_threads,
     walk_tl,
 )
-from tileops_nvidia_h200.linear_attention.v_tile import min_gemm_n, resolve_block_v, wgmma_capable
+from tileops_nvidia_h200.linear_attention.deltanet.fused_prepare_compute_w_u import (
+    fused_prepare_compute_w_u_tl,
+)
+from tileops_nvidia_h200.linear_attention.value_tile import (
+    min_gemm_n,
+    resolve_block_v,
+    wgmma_capable,
+)
 
 __all__ = ["DeltaNetChunkFwdKernel"]
 

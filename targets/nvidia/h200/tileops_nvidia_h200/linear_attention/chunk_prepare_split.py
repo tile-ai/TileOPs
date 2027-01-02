@@ -3,7 +3,7 @@
 Off-diagonal products are exactly rounded FP32 fused multiply-add chains of the
 boundary-referenced factors, which preserve cancellation residuals. The stable inverse
 uses the blockwise scheme of ``chunk_inverse`` and is multiplied into the WY vectors in one launch.
-Where ``prepare_fused`` serves a call, its one launch forms the same outputs on chip.
+Where ``chunk_prepare_fused`` serves a call, its one launch forms the same outputs on chip.
 """
 
 import tilelang
@@ -28,6 +28,14 @@ from tileops_nvidia_h200.linear_attention.channel_gate import (
     offdiagonal_left_factors,
 )
 from tileops_nvidia_h200.linear_attention.chunk_plan import CHUNK_SIZE
+from tileops_nvidia_h200.linear_attention.chunk_prepare_fused import (
+    fused_prepare_program,
+    fused_prepare_serves,
+)
+from tileops_nvidia_h200.linear_attention.chunk_prepare_tensor_core import (
+    fast_prepare_program,
+    fast_prepare_serves,
+)
 from tileops_nvidia_h200.linear_attention.chunk_programs import REFERENCE_BLOCK
 from tileops_nvidia_h200.linear_attention.prefill_common import (
     L2NORM_EPS,
@@ -35,14 +43,6 @@ from tileops_nvidia_h200.linear_attention.prefill_common import (
     key_head,
     locate_live_chunk,
     token_tensor,
-)
-from tileops_nvidia_h200.linear_attention.prepare_fast import (
-    fast_prepare_program,
-    fast_prepare_serves,
-)
-from tileops_nvidia_h200.linear_attention.prepare_fused import (
-    fused_prepare_program,
-    fused_prepare_serves,
 )
 
 
@@ -907,8 +907,9 @@ def split_prepare_program(*parameters, **options):
     takes the bound of one partial chunk per sequence, and the chunk CTAs past the live
     chunks find no rows. ``strides`` holds the elements between two tokens of ``q``, ``k``,
     ``v``, ``g`` and ``beta``, each ``None`` where that tensor is packed; without it all five
-    are. Two one-launch programs take the calls they serve: ``prepare_fast``, whose outputs
-    round differently, and then ``prepare_fused``, whose outputs are these launches'.
+    are. Two one-launch programs take the calls they serve: ``chunk_prepare_tensor_core``,
+    whose outputs round differently, and then ``chunk_prepare_fused``, whose outputs are these
+    launches'.
     """
     H, heads, dim_k, dim_v, chunk_size, dtype, scale, l2, tokens, sequences = parameters[:10]
     # The lane mappings below cover 64 or 128 channels in 64-token chunks.

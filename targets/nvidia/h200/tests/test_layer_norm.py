@@ -34,11 +34,11 @@ from tileops_nvidia_h200.constants import SM90_REGISTERS, WARP_LANES
 from tileops_nvidia_h200.norm import layer_norm as layer_norm_kernel_module
 from tileops_nvidia_h200.norm.fused_add_norm import FusedAddLayerNormKernel
 from tileops_nvidia_h200.norm.layer_norm import LayerNormKernel
-from tileops_nvidia_h200.norm.layer_norm_held import (
+from tileops_nvidia_h200.norm.layer_norm_register import (
     FusedAddLayerNormHeldKernel,
     LayerNormHeldKernel,
 )
-from tileops_nvidia_h200.norm.layer_norm_warp_row import LayerNormWarpRowKernel
+from tileops_nvidia_h200.norm.layer_norm_warp_rows import LayerNormWarpRowKernel
 
 
 @pytest.mark.in_tree_kernels

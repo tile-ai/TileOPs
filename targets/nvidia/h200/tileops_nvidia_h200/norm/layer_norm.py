@@ -22,7 +22,7 @@ from tileops_nvidia_h200.norm._config import (
     select_row_config,
     select_row_configs,
 )
-from tileops_nvidia_h200.norm.layer_norm_held import LayerNormHeldKernel, _LayerNormKernelBase
+from tileops_nvidia_h200.norm.layer_norm_register import LayerNormHeldKernel, _LayerNormKernelBase
 from tileops_nvidia_h200.tiling import ALIGNMENT, align_up
 from tileops_nvidia_h200.warp_reduce import warp_reduce
 

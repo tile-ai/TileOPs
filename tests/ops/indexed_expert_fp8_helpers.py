@@ -1,4 +1,4 @@
-"""Case builders shared by the indexed_fp8_expert tests of the op and of its H200 kernels."""
+"""Case builders shared by the indexed_expert_fp8 tests of the op and of its H200 kernels."""
 
 from tileops.moe import (
     IndexedExpertDownFP8FwdOp,

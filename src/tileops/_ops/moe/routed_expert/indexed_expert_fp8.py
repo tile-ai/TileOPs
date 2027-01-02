@@ -9,7 +9,7 @@ import torch
 from torch import Tensor
 
 from tileops._kernels.kernel_base import KernelInterface
-from tileops._ops.moe.routed_expert.indexed_routed_expert import IndexedExpertMLPFwdOp
+from tileops._ops.moe.routed_expert.indexed_expert_mlp import IndexedExpertMLPFwdOp
 from tileops._ops.op_base import Op
 from tileops.backend import Target
 from tileops.contracts.moe import (

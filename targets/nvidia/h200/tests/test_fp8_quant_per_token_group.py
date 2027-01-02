@@ -6,7 +6,7 @@ import torch
 from tests.workload_test_base import check
 from tileops.quantization import FP8QuantPerTokenGroupFwdOp
 from tileops.validation.workloads.device import run_device
-from tileops.validation.workloads.quantization.fp8_quant import (
+from tileops.validation.workloads.quantization.fp8_quant_per_token_group import (
     FP8QuantWorkload,
 )
 
