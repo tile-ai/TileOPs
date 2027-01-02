@@ -10,15 +10,14 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import (
-    LOG2E,
+from tileops._kernels.constants import LOG2E, VECTOR_ACCESS_BYTES
+from tileops.contracts.reduction import SoftmaxCall
+from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import (
     MAX_PORTABLE_CLUSTER_BLOCKS,
-    VECTOR_ACCESS_BYTES,
     WARP_LANES,
     WARP_SHUFFLE_STAGES,
 )
-from tileops.contracts.reduction import SoftmaxCall
-from tileops_nvidia_h200._csrc import csrc_include
 from tileops_nvidia_h200.reduction._primitives import (
     AUTOTUNE_THREADS,
     FRAGMENT_ELEMS_PER_THREAD,

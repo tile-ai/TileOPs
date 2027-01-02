@@ -21,9 +21,10 @@ import torch
 from tilelang import language as T
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, BLOCK_SHARED_BYTES_OPT_IN, LOG2E
+from tileops._kernels.constants import BF16_SPLIT_EXP2_SPAN, LOG2E
 from tileops._kernels.kernel_base import CompiledProgram, Kernel
 from tileops.contracts.linear_attention import GLAChunkBwdInterface, GLAChunkCall
+from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops_nvidia_h200.linear_attention._common import head_count_refusal
 from tileops_nvidia_h200.linear_attention.gla.chunk_fwd import (
     GLAChunkLaunches,

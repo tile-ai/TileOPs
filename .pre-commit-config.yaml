@@ -92,7 +92,7 @@ repos:
         name: test and workload device lint
         entry: python scripts/lint/device_literal_lint.py
         language: python
-        files: ^(tests|src/tileops/validation/workloads)/.*\.py$
+        files: ^(tests|targets/[^/]+/[^/]+/tests|src/tileops/validation/workloads)/.*\.py$
 
       - id: device-api-lint
         name: device API lint for the shared op and benchmark path

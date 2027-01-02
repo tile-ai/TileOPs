@@ -6,7 +6,8 @@
 | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Validator (CI)                                              | the manifest and the roofline analysis; for an implemented entry, the op's public interface and its `roofline.func` module |
 | Generated checks, fake, operator schemas, `eval_roofline()` | the signature; `roofline` for `eval_roofline()`                                                                            |
-| Implementation                                              | the signature, through the generated checks that wrap `forward`                                                            |
+| Ops                                                         | the signature, through the generated checks that wrap `forward`; the kernel interfaces                                     |
+| Kernel packages                                             | the kernel interfaces, the kernel base class and the shared constants                                                      |
 | Tests                                                       | workload rows, the workload reference, the op interface                                                                    |
 | Benchmarks                                                  | workload rows, the workload reference, the op interface (including `eval_roofline()` and `roof_key()`)                     |
 | Roofline tool                                               | benchmark output and the GPU profile; it never instantiates an op                                                          |
@@ -21,7 +22,7 @@
 - A kernel package released on its own depends on the [public modules](../stability.md#public-modules). The bundled one, released in lockstep with the core, also reads the internal core modules its import lint lists.
 - The validation code calls ops through their public interface and reads the generated signature for the inputs a call writes. It imports no kernel. Running an op needs nothing of it.
 - Code under `src/tileops/` or `targets/` imports no inference engine.
-- Code under `src/tileops/` or `targets/` imports a single-underscore symbol only from a module in its own package directory.
+- Code under `src/tileops/` or a kernel package imports a single-underscore symbol only from a module in its own package directory. The package's tests are exempt.
 
 ## Manifest
 
@@ -40,7 +41,12 @@ Tests own fixtures, outcomes and assertions about observable behavior, such as a
 
 → Rules: [testing.md §Tests](testing.md#tests)
 
-## Implementation
+## Ops and kernels
+
+| Module                                                                                    | Owns                                                                                                                        |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Core, `src/tileops/`                                                                      | what an op call promises, the kernel interfaces, the selection of a kernel, the call protocol, the constants packages share |
+| Kernel package, [`targets/<vendor>/<device>/`](../../targets/) or a repository of its own | the kernels, their limits, precedence and tuning, the constants of its hardware, the tests of all these                     |
 
 PyTorch is the spec oracle; TileLang kernels and tensor primitives produce the results.
 An op never delegates its computation to PyTorch's implementation of that op, because the
@@ -48,7 +54,7 @@ library would then measure and ship PyTorch. The one exception is an operation t
 cannot express at the required shape and no composition of tensor primitives replaces; its
 call site names the limitation.
 
-→ Rules: [ops-design.md](ops-design.md), [code-style.md](../code-style.md)
+→ Rules: [ops-design.md §Kernels](ops-design.md#kernels), [code-style.md](../code-style.md)
 
 ## Models
 

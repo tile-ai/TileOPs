@@ -249,8 +249,12 @@ def test_every_op_test_file_reaches_the_targeted_arm() -> None:
     """A file the arm misses falls through to the catch-all and runs the whole suite,
     and the catch-all's reason reads like policy rather than a miss."""
     patterns = _targeted_arm_patterns(_policy_script())
-    op_tests = sorted(p for p in (REPO_ROOT / "tests" / "ops").rglob("test_*.py"))
-    assert op_tests, "expected test files under tests/ops"
+    op_tests = []
+    for root in (REPO_ROOT / "tests/ops", *REPO_ROOT.glob("targets/*/*/tests")):
+        found = sorted(root.rglob("test_*.py"))
+        assert found, f"expected test files under {root}"
+        op_tests += found
+    assert any("targets" in p.relative_to(REPO_ROOT).parts for p in op_tests)
 
     unmatched = [
         str(p.relative_to(REPO_ROOT))

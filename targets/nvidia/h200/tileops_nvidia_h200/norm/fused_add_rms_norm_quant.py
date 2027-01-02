@@ -15,18 +15,14 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import (
-    FP8_E4M3_MAX,
-    MAX_PORTABLE_CLUSTER_BLOCKS,
-    VECTOR_ACCESS_BYTES,
-    WARP_LANES,
-)
+from tileops._kernels.constants import FP8_E4M3_MAX, VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.norm import (
     FusedAddRMSNormPerTokenQuantFwdInterface,
     RMSNormQuantCall,
 )
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import MAX_PORTABLE_CLUSTER_BLOCKS, WARP_LANES
 from tileops_nvidia_h200.norm._config import pairwise_sum
 from tileops_nvidia_h200.streaming_load import load16, load16_evict_last
 from tileops_nvidia_h200.tiling import align_up

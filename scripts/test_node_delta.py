@@ -106,8 +106,17 @@ def _base_tree(root: Path, base: str, dest: Path) -> str:
 
 
 def _changed_test_files(root: Path, commit: str) -> list[str]:
-    """Return test modules under tests/ that differ between *commit* and the working tree."""
-    result = _git("diff", "--name-only", "--no-renames", commit, "--", "tests/", cwd=root)
+    """Return test modules of the suites that differ between *commit* and the working tree."""
+    result = _git(
+        "diff",
+        "--name-only",
+        "--no-renames",
+        commit,
+        "--",
+        "tests/",
+        "targets/*/*/tests/*",
+        cwd=root,
+    )
     if result.returncode != 0:
         return []
     return [

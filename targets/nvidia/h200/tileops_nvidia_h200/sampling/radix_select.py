@@ -11,13 +11,13 @@ import tilelang.language as T
 import torch
 import tvm.tirx as tirx
 
-from tileops._kernels.constants import (
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
+from tileops._kernels.kernel_base import Kernel
+from tileops_nvidia_h200.constants import (
     MAX_PORTABLE_CLUSTER_BLOCKS,
-    VECTOR_ACCESS_BYTES,
     WARP_LANES,
     WARP_SHUFFLE_STAGES,
 )
-from tileops._kernels.kernel_base import Kernel
 from tileops_nvidia_h200.streaming_load import load16_evict_first
 from tileops_nvidia_h200.tiling import int32_index_refusal
 from tileops_nvidia_h200.warp_reduce import warp_reduce

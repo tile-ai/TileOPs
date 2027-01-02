@@ -10,9 +10,9 @@ Workloads define each op's inputs, reference and tolerance once ([layer-boundari
 
 **Location:**
 
-- [`tests/ops/`](../../tests/ops/): every test of an op's behavior. It reaches the kernel through the op's dispatch, the only path a caller has.
+- [`tests/ops/`](../../tests/ops/): what an op promises whichever package serves it. It reaches the kernel through the op's dispatch, the only path a caller has.
 - [`tests/kernels/`](../../tests/kernels/): only a shared mechanism no single kernel owns that a promise depends on, such as an autotune sweep helper.
-- [`tests/nvidia/h200/`](../../tests/nvidia/h200/): the internals of that kernel package, where no op call reaches what the test states.
+- [`targets/nvidia/h200/tests/`](../../targets/nvidia/h200/tests/): what holds of that package's kernels alone — which of them serves a call, its tuning and its internals. Other tests import no kernel package.
 
 **Reachability:**
 
@@ -21,7 +21,7 @@ Workloads define each op's inputs, reference and tolerance once ([layer-boundari
 - A stand-in implementation a test adds with `add_kernel` tests selection only.
 - A path another device selects is tested on that device; a test does not emulate a device.
 - Cache-isolation tests may substitute device facts; this does not establish correctness on the substituted hardware.
-- A test of such a path carries that architecture's marker and is skipped elsewhere. Its docstring names the hardware fact the path depends on, never a byte count or threshold of the current kernel.
+- A test of such a path carries that architecture's marker and is skipped elsewhere. Its docstring names the hardware fact the path depends on, never a byte count or threshold of the current kernel unless the test is that kernel's own.
 - A tuned-mode test of each op checks the result of the configuration tuning chose.
 - An input inside the signature domain that every implementation refuses is a coverage gap. A test of each gap asserts that the op refuses it before building anything and names the reason.
 - `check(runs=...)` takes only a compiled or wrapped form of the op; it refuses a kernel.

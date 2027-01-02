@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from tests.cuda_graph_contract import check_replay
+from tests.ops.gated_pool_compress_helpers import call, ring
 from tests.workload_test_base import check
 from tileops.attention import GatedPoolCompressFwdOp
 from tileops.validation.workloads.attention.gated_pool_compress import (
@@ -259,9 +260,9 @@ def test_gated_pool_compress_reads_strided_rows(
 
 
 @pytest.mark.smoke
-def test_gated_pool_compress_builds_a_program_for_each_row_stride() -> None:
+def test_gated_pool_compress_serves_changing_row_strides() -> None:
     """One op called on contiguous rows, then on the column halves of one projection, then on
-    contiguous rows again: each call runs the program of its own row strides."""
+    contiguous rows again: each call reads the rows at their own strides."""
     call = _workload(
         torch.float32, dim=512, ratio=4, overlap=True, seq_lens=[67], positions=[0]
     ).call
@@ -325,7 +326,7 @@ def test_gated_pool_compress_calls_without_tokens() -> None:
     op = GatedPoolCompressFwdOp(ratio, True)
     kv = torch.randn(0, 2 * dim, device=run_device())
     ape = torch.randn(ratio, 2 * dim, device=run_device())
-    kv_state, score_state = _ring(dim, ratio, True)
+    kv_state, score_state = ring(dim, ratio, True)
     rings = kv_state.clone(), score_state.clone()
     for n in (0, 2):
         cu = torch.zeros(n + 1, dtype=torch.int32, device=run_device())
@@ -349,19 +350,6 @@ def test_gated_pool_compress_rejects_float16() -> None:
         op(kv, kv, kv[:ratio], kv_state, score_state, cu, zero, zero)
 
 
-def _ring(dim, ratio, overlap):
-    c = 2 if overlap else 1
-    shape = (2, c * ratio, c * dim)
-    return torch.randn(shape, device=run_device()), torch.randn(shape, device=run_device())
-
-
-def _call(op, kv, score, ape, kv_state, score_state, start, slot=1):
-    cu = torch.tensor([0, kv.shape[0]], dtype=torch.int32, device=run_device())
-    position = torch.tensor([start], dtype=torch.int32, device=run_device())
-    slots = torch.tensor([slot], dtype=torch.int32, device=run_device())
-    return op(kv, score, ape, kv_state, score_state, cu, position, slots)
-
-
 @pytest.mark.parametrize(
     "ratio, overlap, split",
     [
@@ -381,13 +369,13 @@ def test_gated_pool_compress_prefill_then_decode_equals_one_shot(
     score = torch.randn(length, c * dim, device=run_device())
     ape = torch.randn(ratio, c * dim, device=run_device())
     op = GatedPoolCompressFwdOp(ratio, overlap)
-    kv_state, score_state = _ring(dim, ratio, overlap)
-    once = _call(op, kv, score, ape, kv_state, score_state, 0)
-    steps_kv, steps_score = _ring(dim, ratio, overlap)
-    entries, valid = _call(op, kv[:split], score[:split], ape, steps_kv, steps_score, 0)
+    kv_state, score_state = ring(dim, ratio, overlap)
+    once = call(op, kv, score, ape, kv_state, score_state, 0)
+    steps_kv, steps_score = ring(dim, ratio, overlap)
+    entries, valid = call(op, kv[:split], score[:split], ape, steps_kv, steps_score, 0)
     pooled = {p: entries[p] for p in range(split) if valid[p]}
     for p in range(split, length):
-        entries, valid = _call(op, kv[p : p + 1], score[p : p + 1], ape, steps_kv, steps_score, p)
+        entries, valid = call(op, kv[p : p + 1], score[p : p + 1], ape, steps_kv, steps_score, p)
         if valid[0]:
             pooled[p] = entries[0]
     closing = once[1].nonzero().squeeze(1).tolist()
@@ -441,29 +429,6 @@ def test_gated_pool_compress_long_window_decode_equals_prefill(n: int) -> None:
     assert torch.equal(steps_kv, once_kv) and torch.equal(steps_score, once_score)
 
 
-@pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "tokens",
-    [
-        pytest.param(1, marks=pytest.mark.smoke, id="one-token"),
-        pytest.param(3, marks=pytest.mark.full, id="request"),
-    ],
-)
-def test_gated_pool_compress_flushes_subnormal_score_rows(tokens: int) -> None:
-    """A float32 score below the normal range with zero ape leaves its ring rows' score + ape
-    at zero, as the in-tree kernel's fast math flushes subnormals: a request's only token and
-    a longer request's tokens alike. The reference keeps them, so another target need not."""
-    dim, ratio, start = 128, 4, 11
-    kv = torch.randn(tokens, 2 * dim, device=run_device())
-    score = torch.full((tokens, 2 * dim), 1e-39, device=run_device())
-    ape = torch.zeros(ratio, 2 * dim, device=run_device())
-    op = GatedPoolCompressFwdOp(ratio, True)
-    kv_state, score_state = _ring(dim, ratio, True)
-    _call(op, kv, score, ape, kv_state, score_state, start)
-    rows = [p % (2 * ratio) for p in range(start, start + tokens)]
-    assert torch.equal(score_state[1, rows], torch.zeros(tokens, 2 * dim, device=run_device()))
-
-
 @pytest.mark.smoke
 def test_gated_pool_compress_rollback_equals_one_token_decode() -> None:
     """Calls of a token and a draft, each next call starting at the draft and replacing it,
@@ -474,12 +439,12 @@ def test_gated_pool_compress_rollback_equals_one_token_decode() -> None:
     score = torch.randn(length, 2 * dim, device=run_device())
     ape = torch.randn(ratio, 2 * dim, device=run_device())
     op = GatedPoolCompressFwdOp(ratio, True)
-    one_kv, one_score = _ring(dim, ratio, True)
-    _call(op, kv[:start], score[:start], ape, one_kv, one_score, 0)
+    one_kv, one_score = ring(dim, ratio, True)
+    call(op, kv[:start], score[:start], ape, one_kv, one_score, 0)
     two_kv, two_score = one_kv.clone(), one_score.clone()
     for p in range(start, length):
         draft = torch.randn(1, 2 * dim, device=run_device())
-        two = _call(
+        two = call(
             op,
             torch.cat([kv[p : p + 1], draft]),
             torch.cat([score[p : p + 1], -draft]),
@@ -488,7 +453,7 @@ def test_gated_pool_compress_rollback_equals_one_token_decode() -> None:
             two_score,
             p,
         )
-        one = _call(op, kv[p : p + 1], score[p : p + 1], ape, one_kv, one_score, p)
+        one = call(op, kv[p : p + 1], score[p : p + 1], ape, one_kv, one_score, p)
         assert torch.equal(two[1][:1], one[1])
         if one[1][0]:
             assert torch.equal(two[0][0], one[0][0])

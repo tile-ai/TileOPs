@@ -22,7 +22,9 @@ def test_a_deleted_file_is_reported_and_counted(tmp_path, monkeypatch, capsys):
     git("add", ".")
     git("commit", "-m", "base")
     deleted.unlink()
-    (tmp_path / "tests" / "test_added.py").write_text("def test_c(): ...\n")
+    package_tests = tmp_path / "targets" / "vendor" / "device" / "tests"
+    package_tests.mkdir(parents=True)
+    (package_tests / "test_added.py").write_text("def test_c(): ...\n")
     git("add", ".")
 
     monkeypatch.chdir(tmp_path)

@@ -429,14 +429,19 @@ def test_check_refuses_a_kernel_in_place_of_the_op_path():
     import types
 
     from tests.workload_test_base import check
+    from tileops._kernels.kernel_base import Kernel
     from tileops._ops.elementwise import ReLUFwdOp
-    from tileops_nvidia_h200.elementwise.activations import ReLUFwdKernel
 
     def reference(x):
         raise AssertionError("the reference ran")
 
     workload = types.SimpleNamespace(ref_program=reference, verification=lambda *inputs: Exact())
-    kernel = ReLUFwdKernel.__new__(ReLUFwdKernel)
+
+    class AnyKernel(Kernel):
+        def forward(self, x):
+            return x
+
+    kernel = AnyKernel.__new__(AnyKernel)
     for op, runs in ((kernel, None), (ReLUFwdOp(), kernel), (ReLUFwdOp(), kernel.forward)):
         with pytest.raises(AssertionError, match="runs="):
             check(workload, op, torch.ones(1), runs=runs)

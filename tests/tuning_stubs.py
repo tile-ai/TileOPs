@@ -7,6 +7,9 @@ import pytest
 
 from tileops._utils import cupti
 
+# A tuned-mode case fails on a candidate that does not build or run.
+FAIL_ON_SKIPPED_CANDIDATE = pytest.mark.filterwarnings("error:Autotune:RuntimeWarning")
+
 
 class Stub:
     """Any builder: every call returns the stub, so a candidate compiles and launches nothing."""

@@ -8,12 +8,9 @@ from tests.workload_test_base import FixtureBase, check
 from tileops._ops._signature_codegen import CheckError
 from tileops._utils import device_facts
 from tileops.attention import FP8LightningIndexQueryFwdOp
-from tileops.backend import OpNotAvailableError
-from tileops.contracts.attention import FP8LightningIndexQueryCall
 from tileops.validation.workloads.attention.fp8_lightning_index_query import (
     FP8LightningIndexQueryWorkload,
 )
-from tileops.validation.workloads.device import run_device
 
 _SMOKE = pytest.mark.smoke
 _FULL = pytest.mark.full
@@ -225,12 +222,3 @@ def test_fp8_lightning_index_query_rejects_an_int_offset_past_the_tables() -> No
     q, weights, cos, sin, _ = FP8LightningIndexQueryWorkload(9, 3, 128, 32, 16).gen_inputs()
     with pytest.raises(CheckError, match="seqlen_offsets"):
         FP8LightningIndexQueryFwdOp()(q, weights, cos, sin, 8)
-
-
-@pytest.mark.smoke
-@pytest.mark.in_tree_kernels
-def test_fp8_lightning_index_query_refuses_rows_past_512() -> None:
-    """A head row past 512 columns is past what a lane quad's registers hold."""
-    call = FP8LightningIndexQueryCall(heads=1, head_dim=1024, rotary_half=32, device=run_device())
-    with pytest.raises(OpNotAvailableError, match="32 to 512"):
-        FP8LightningIndexQueryFwdOp().key_for("fp8_lightning_index_query", call)

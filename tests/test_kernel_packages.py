@@ -1,7 +1,6 @@
 """Kernel packages: how one registers, when its kernels load, and which package serves a call."""
 
 import contextlib
-import importlib
 import os
 import subprocess
 import sys
@@ -31,7 +30,6 @@ from tileops.backend import (
 )
 from tileops.contracts.moe import MGroupedGEMMCall, MGroupedGEMMFwdInterface
 from tileops.contracts.norm import RMSNormCall, RMSNormFwdInterface
-from tileops.manifest import load_manifest
 
 pytestmark = [
     pytest.mark.smoke,
@@ -385,24 +383,6 @@ def test_importing_every_op_imports_no_kernel() -> None:
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
-@pytest.mark.parametrize(
-    "mode", ["torch.device('meta')", "FakeTensorMode()", "torch.inference_mode()"]
-)
-def test_every_family_loads_in_the_mode_a_model_is_built_in(mode) -> None:
-    """An op's constructor imports its kernels, so their modules compute nothing that a default
-    device or a mode changes."""
-    code = (
-        "import importlib, torch\n"
-        "from torch._subclasses.fake_tensor import FakeTensorMode\n"
-        "from tileops.manifest import load_manifest\n"
-        "families = sorted({entry['family'] for entry in load_manifest().values()})\n"
-        f"with {mode}:\n"
-        "    for family in families:\n"
-        "        importlib.import_module(f'tileops_nvidia_h200.{family}.registry')"
-    )
-    subprocess.run([sys.executable, "-c", code], check=True)
-
-
 def test_a_load_that_asks_for_its_own_kernels_is_refused() -> None:
     def load():
         RMSNormFwdOp((N,), target="acme")
@@ -471,15 +451,3 @@ def test_a_kernel_is_built_and_tuned_in_the_context_its_class_names(monkeypatch)
     late.request_tune()
     assert _result(late) == 2
     assert tuned == [1, 1] and entered
-
-
-def test_the_default_package_lists_kernels_for_every_op_with_an_interface() -> None:
-    """And for no other name, which would never be asked for."""
-    manifest = load_manifest()
-    for family in sorted({entry["family"] for entry in manifest.values()}):
-        kernels = importlib.import_module(f"tileops_nvidia_h200.{family}.registry").KERNELS
-        module = importlib.import_module(f"tileops.{family}")
-        ours = {op: getattr(module, op) for op, e in manifest.items() if e["family"] == family}
-        assert set(kernels) == {op for op, op_cls in ours.items() if op_cls.interfaces}, family
-        for op, kernel_types in kernels.items():
-            assert kernel_types and ours[op].kernel_types == kernel_types, op

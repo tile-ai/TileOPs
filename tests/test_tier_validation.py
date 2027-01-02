@@ -11,8 +11,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tests import conftest
-from tests.conftest import _freeze_value, pytest_collection_modifyitems
+from tests import plugin
+from tests.plugin import _freeze_value, pytest_collection_modifyitems
 
 pytestmark = pytest.mark.smoke
 pytest_plugins = ("pytester",)
@@ -151,7 +151,7 @@ _SELECTED = "tests/ops/test_example.py::test_op[2]"
 def _collect_one_full_case(pytester, monkeypatch, first_tier: str):
     """Collect only the second, full case of a two-case op test whose first case is
     *first_tier*, as an exact node selector does."""
-    pytester.makeconftest('pytest_plugins = ("tests.conftest",)')
+    pytester.makeconftest('pytest_plugins = ("tests.plugin",)')
     source = pytester.path / "tests" / "ops" / "test_example.py"
     source.parent.mkdir(parents=True)
     source.write_text(
@@ -167,9 +167,9 @@ def test_op(size):
 """
     )
     # The inner session uses the same conftest module as the outer session.
-    monkeypatch.setattr(conftest, "_cuda_only_must_fail", False)
-    monkeypatch.setattr(conftest, "_run_target", None)
-    monkeypatch.setattr(conftest, "_arch_skipped", defaultdict(list))
+    monkeypatch.setattr(plugin, "_cuda_only_must_fail", False)
+    monkeypatch.setattr(plugin, "_run_target", None)
+    monkeypatch.setattr(plugin, "_arch_skipped", defaultdict(list))
     return pytester.runpytest_inprocess("--collect-only", "-q", _SELECTED)
 
 

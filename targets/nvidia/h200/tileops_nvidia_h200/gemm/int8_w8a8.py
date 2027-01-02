@@ -15,9 +15,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import CUDA_BF16_COMPILE_FLAGS, target_cache
-from tileops._kernels.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.gemm import GEMMINT8W8A8Call, GEMMINT8W8A8FwdInterface
+from tileops_nvidia_h200.constants import BLOCK_SHARED_BYTES_OPT_IN
 from tileops_nvidia_h200.gemm.common import (
     CONSUMER_BAR_WG0,
     CONSUMER_BAR_WG1,

@@ -12,9 +12,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import STATIC_SHARED_BYTES
 from tileops._kernels.kernel_base import Kernel
 from tileops.contracts.mamba import SSDChunkCumsumCall, SSDChunkCumsumFwdInterface
+from tileops_nvidia_h200.constants import STATIC_SHARED_BYTES
 
 __all__ = ["SSDChunkCumsumFwdKernel"]
 

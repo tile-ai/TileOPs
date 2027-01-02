@@ -11,8 +11,9 @@ from collections.abc import Callable
 import tilelang.language as T
 import torch
 
-from tileops._kernels.constants import FP8_E4M3_MAX, MAX_GRID_YZ_BLOCKS, VECTOR_ACCESS_BYTES
+from tileops._kernels.constants import FP8_E4M3_MAX, VECTOR_ACCESS_BYTES
 from tileops._kernels.kernel_base import Kernel
+from tileops_nvidia_h200.constants import MAX_GRID_YZ_BLOCKS
 
 __all__ = [
     "LAUNCH_CONFIG",

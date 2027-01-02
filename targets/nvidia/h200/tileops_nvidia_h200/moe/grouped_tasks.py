@@ -12,7 +12,7 @@ import tilelang.language as T
 import torch
 from tilelang import tvm
 
-from tileops._kernels.constants import TMA_INTERLEAVE_NONE, TMA_OOB_FILL_NONE
+from tileops_nvidia_h200.constants import TMA_INTERLEAVE_NONE, TMA_OOB_FILL_NONE
 from tileops_nvidia_h200.gemm.common import tma_2d
 from tileops_nvidia_h200.moe.layout import layout_rows
 

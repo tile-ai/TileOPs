@@ -145,7 +145,7 @@ def test_a_call_is_solved_from_its_tensors_as_the_manifest_row_states_it(name, l
 @_ON_TEST_TARGET
 def test_a_call_whose_reference_reads_another_input_form_is_refused():
     """W4A8's reference reads row-major weights, its call the op's repack order."""
-    from tests.conftest import UnservedError
+    from tests.plugin import UnservedError
     from tests.privateuse1.target import _Reference
 
     _, call = _smallest_call("GEMMW4A8FwdOp")

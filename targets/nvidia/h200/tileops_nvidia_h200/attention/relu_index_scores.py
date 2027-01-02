@@ -5,9 +5,9 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import WGMMA_ROWS
 from tileops._kernels.kernel_base import Entry, Kernel
 from tileops.contracts.attention import ReLUIndexScoresCall, ReLUIndexScoresFwdInterface
+from tileops_nvidia_h200.constants import WGMMA_ROWS
 
 __all__ = ["ReLUIndexScoresKernel"]
 

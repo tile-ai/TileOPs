@@ -7,12 +7,10 @@ import tilelang.language as T
 import torch
 
 from tileops._kernels.build_target import target_cache
-from tileops._kernels.constants import (
-    SHARED_BUFFER_ALIGN_BYTES,
-    VECTOR_ACCESS_BYTES,
-)
+from tileops._kernels.constants import VECTOR_ACCESS_BYTES
 from tileops.contracts.sampling import MinPMaskFwdInterface, SamplingCall
 from tileops_nvidia_h200._csrc import csrc_include
+from tileops_nvidia_h200.constants import SHARED_BUFFER_ALIGN_BYTES
 from tileops_nvidia_h200.sampling.row_tiles import (
     INF_BITS,
     QUIET_NAN,
