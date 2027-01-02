@@ -14,7 +14,7 @@ from tests.ops.layer_norm_helpers import (
     outlier_rows,
     warp_leads,
 )
-from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring, smoke_first
+from tests.workload_test_base import FixtureBase, check, failing_at, misaligned, op_preferring
 from tileops._kernels.constants import SM90_REGISTERS, WARP_LANES
 from tileops._ops.norm.fused_add_layer_norm import FusedAddLayerNormFwdOp
 from tileops._ops.norm.layer_norm import LayerNormFwdOp
@@ -168,39 +168,20 @@ def test_layer_norm_views(view: str, dtype: torch.dtype) -> None:
     compare_outputs(y, expected.to(dtype), layer_norm_verification(dtype))
 
 
-_F32_ROWS = ["constant", "noisy", "huge", "wide_spread"]
+_F32_ROWS = ("constant", "noisy", "huge", "wide_spread")
 
-
-def _smoke_if_huge(row):
-    """Smoke for the one fp32 row a kernel's smoke tier keeps, the row its bf16 smoke case
-    takes; the others run in full."""
-    return pytest.mark.smoke if row == "huge" else pytest.mark.full
-
-
-# (rows, or rows an SM when a float, n, kernel): "held" holds a row in registers, split
-# across a cluster at 4 x 4096 and queued at 2 rows an SM; "warp" holds a row in one warp;
-# "fragment" serves rows that queue past a thread's registers, walked from shared memory,
-# padded at 8300.
-_LAYER_NORM_FAR_CASES = smoke_first(
-    [
-        *[far_case(4, 4096, "held", torch.float32, r, _smoke_if_huge(r)) for r in _F32_ROWS],
-        far_case(4, 4096, "held", torch.bfloat16, "huge", pytest.mark.smoke),
-        *[
-            far_case(4, 3000, "held", torch.float32, r, pytest.mark.full)
-            for r in ["constant", "huge"]
-        ],
-        far_case(4, 3000, "warp", torch.bfloat16, "huge", pytest.mark.smoke),
-        *[far_case(4, 1020, "warp", torch.float32, r, pytest.mark.full) for r in _F32_ROWS],
-        far_case(2.0, 4096, "held", torch.float32, "noisy", pytest.mark.full),
-        far_case(2.0, 4096, "held", torch.bfloat16, "huge", pytest.mark.full),
-        *[far_case(2.0, 16384, "fragment", torch.float32, r, pytest.mark.full) for r in _F32_ROWS],
-        far_case(2.0, 16384, "fragment", torch.bfloat16, "huge", pytest.mark.full),
-        *[
-            far_case(1024, 8300, "fragment", torch.float32, r, pytest.mark.full)
-            for r in ["constant", "huge"]
-        ],
-    ],
-)
+_LAYER_NORM_FAR_CASES = [
+    far_case(4, 4096, "held", torch.float32, _F32_ROWS, pytest.mark.smoke),
+    far_case(4, 4096, "held", torch.bfloat16, ["huge"], pytest.mark.smoke),
+    far_case(4, 3000, "warp", torch.bfloat16, ["huge"], pytest.mark.smoke),
+    far_case(4, 3000, "held", torch.float32, ["constant", "huge"]),
+    far_case(4, 1020, "warp", torch.float32, _F32_ROWS),
+    far_case(2.0, 4096, "held", torch.float32, ["noisy"]),
+    far_case(2.0, 4096, "held", torch.bfloat16, ["huge"]),
+    far_case(2.0, 16384, "fragment", torch.float32, _F32_ROWS),
+    far_case(2.0, 16384, "fragment", torch.bfloat16, ["huge"]),
+    far_case(1024, 8300, "fragment", torch.float32, ["constant", "huge"]),
+]
 
 _LAYER_NORM_KERNELS = {
     "held": LayerNormHeldKernel,
@@ -210,11 +191,13 @@ _LAYER_NORM_KERNELS = {
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("rows, n, kernel, dtype, row", _LAYER_NORM_FAR_CASES)
-def test_layer_norm_normalizes_rows_far_from_zero(rows, n, kernel, dtype, row) -> None:
-    workload = LayerNormFarFromZeroWorkload(outlier_rows(rows), n, dtype, row=row)
+@pytest.mark.parametrize("rows, n, kernel, dtype, inputs", _LAYER_NORM_FAR_CASES)
+def test_layer_norm_normalizes_rows_far_from_zero(rows, n, kernel, dtype, inputs) -> None:
     op = LayerNormFwdOp(normalized_shape=(n,))
-    check(workload, op, *workload.gen_inputs())
+    for row in inputs:
+        workload = LayerNormFarFromZeroWorkload(outlier_rows(rows), n, dtype, row=row)
+        with failing_at(row):
+            check(workload, op, *workload.gen_inputs())
     (built,) = op.iter_kernels()
     assert type(built) is _LAYER_NORM_KERNELS[kernel]
 
@@ -306,17 +289,8 @@ def test_layer_norm_held_kernel_merges_less_a_reference_near_the_mean() -> None:
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "row",
-    [
-        pytest.param("huge", marks=pytest.mark.smoke),
-        pytest.param("constant", marks=pytest.mark.full),
-        pytest.param("noisy", marks=pytest.mark.full),
-        # `outlier_lead_rows` with the lead first in each row
-        pytest.param("lead", marks=pytest.mark.full),
-    ],
-)
-def test_layer_norm_fragment_normalizes_rows_far_from_zero_without_the_walk(row) -> None:
+@pytest.mark.smoke
+def test_layer_norm_fragment_normalizes_rows_far_from_zero_without_the_walk() -> None:
     # 256 threads leave 33 of a padded 8448-wide row to a thread, an odd share no walk takes.
     class Unwalked(LayerNormKernel):
         general = False
@@ -329,11 +303,14 @@ def test_layer_norm_fragment_normalizes_rows_far_from_zero_without_the_walk(row)
     n = 8300
     op = op_preferring(LayerNormFwdOp, "layer_norm_unwalked", Unwalked, normalized_shape=(n,))
     m = 2 * device_facts().sm_count
-    if row == "lead":
-        workload = LayerNormOutlierLeadWorkload(m, n, torch.float32, leads=(0,))
-    else:
-        workload = LayerNormFarFromZeroWorkload(m, n, torch.float32, row=row)
-    check(workload, op, *workload.gen_inputs())
+    far = {
+        row: LayerNormFarFromZeroWorkload(m, n, torch.float32, row=row)
+        for row in ("huge", "constant", "noisy")
+    }
+    lead = LayerNormOutlierLeadWorkload(m, n, torch.float32, leads=(0,))
+    for row, workload in {**far, "lead": lead}.items():
+        with failing_at(row):
+            check(workload, op, *workload.gen_inputs())
     (built,) = op.iter_kernels()
     assert isinstance(built, Unwalked)
     assert built.config["threads"] == 256
@@ -591,52 +568,30 @@ def test_fused_add_layer_norm_tunes_from_the_rule(monkeypatch) -> None:
 # cluster on SM90; "queued" and "queued-split" hold rows whose CTAs queue on every SM, the
 # latter split across a cluster on SM90; "fragment" serves rows queued past a thread's
 # registers.
-_FAR_ROW_CASES = smoke_first(
-    [
-        far_case(4, 3000, "held", torch.float32, "constant", pytest.mark.full),
-        far_case(4, 3000, "held", torch.float32, "noisy", pytest.mark.full),
-        far_case(4, 3000, "held", torch.float32, "huge", pytest.mark.smoke),
-        # A bfloat16 row sums exactly; its mean rounds where 1 / n does, and its sum overflows.
-        far_case(4, 3000, "held", torch.bfloat16, "constant", pytest.mark.full),
-        far_case(4, 3000, "held", torch.bfloat16, "noisy", pytest.mark.full),
-        far_case(4, 3000, "held", torch.bfloat16, "huge", pytest.mark.smoke),
-        far_case(1, 8192, "split", torch.float32, "constant", pytest.mark.full),
-        far_case(1, 8192, "split", torch.float32, "noisy", pytest.mark.full),
-        far_case(1, 8192, "split", torch.float32, "huge", pytest.mark.full),
-        far_case(1, 8192, "split", torch.bfloat16, "huge", pytest.mark.full),
-        far_case(2.0, 3000, "queued", torch.float32, "constant", pytest.mark.full),
-        far_case(2.0, 3000, "queued", torch.float32, "noisy", pytest.mark.full),
-        far_case(2.0, 3000, "queued", torch.float32, "huge", pytest.mark.full),
-        far_case(2.0, 3000, "queued", torch.bfloat16, "huge", pytest.mark.full),
-        far_case("wave+1", 12288, "queued-split", torch.float32, "constant", pytest.mark.full),
-        far_case("wave+1", 12288, "queued-split", torch.float32, "noisy", pytest.mark.full),
-        far_case("wave+1", 12288, "queued-split", torch.float32, "huge", pytest.mark.full),
-        far_case(2.0, 6531, "fragment", torch.float32, "constant", pytest.mark.full),
-        far_case(2.0, 6531, "fragment", torch.float32, "noisy", pytest.mark.full),
-        far_case(2.0, 6531, "fragment", torch.float32, "huge", pytest.mark.full),
-        far_case(2.0, 12288, "fragment", torch.bfloat16, "huge", pytest.mark.full),
-        *[
-            far_case(rows, n, kernel, torch.float32, "wide_spread", pytest.mark.full)
-            for rows, n, kernel in [
-                (4, 3000, "held"),
-                (1, 8192, "split"),
-                (2.0, 3000, "queued"),
-                ("wave+1", 12288, "queued-split"),
-                (2.0, 6531, "fragment"),
-            ]
-        ],
-    ],
-)
+_FAR_ROW_CASES = [
+    far_case(4, 3000, "held", torch.float32, _F32_ROWS, pytest.mark.smoke),
+    # A bfloat16 row sums exactly; its mean rounds where 1 / n does, and its sum overflows.
+    far_case(4, 3000, "held", torch.bfloat16, ["constant", "noisy", "huge"], pytest.mark.smoke),
+    far_case(1, 8192, "split", torch.float32, _F32_ROWS),
+    far_case(1, 8192, "split", torch.bfloat16, ["huge"]),
+    far_case(2.0, 3000, "queued", torch.float32, _F32_ROWS),
+    far_case(2.0, 3000, "queued", torch.bfloat16, ["huge"]),
+    far_case("wave+1", 12288, "queued-split", torch.float32, _F32_ROWS),
+    far_case(2.0, 6531, "fragment", torch.float32, _F32_ROWS),
+    far_case(2.0, 12288, "fragment", torch.bfloat16, ["huge"]),
+]
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("rows, n, kernel, dtype, row", _FAR_ROW_CASES)
-def test_fused_add_layer_norm_normalizes_rows_far_from_zero(rows, n, kernel, dtype, row) -> None:
+@pytest.mark.parametrize("rows, n, kernel, dtype, inputs", _FAR_ROW_CASES)
+def test_fused_add_layer_norm_normalizes_rows_far_from_zero(rows, n, kernel, dtype, inputs) -> None:
     m = outlier_rows(rows)
     check_held_launch(FusedAddLayerNormHeldKernel, kernel, m, n, dtype)
     op = FusedAddLayerNormFwdOp()
-    workload = FusedAddLayerNormFarRowWorkload(m, n, dtype, row)
-    check(workload, op, *workload.gen_inputs())
+    for row in inputs:
+        workload = FusedAddLayerNormFarRowWorkload(m, n, dtype, row)
+        with failing_at(row):
+            check(workload, op, *workload.gen_inputs())
     (built,) = op.iter_kernels()
     assert isinstance(built, FusedAddLayerNormHeldKernel) == (kernel != "fragment")
     if kernel in ("split", "queued-split") and device_facts().arch >= 90:

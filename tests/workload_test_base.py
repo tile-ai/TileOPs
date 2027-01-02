@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from typing import Any
@@ -104,6 +105,16 @@ def op_preferring(op_cls, name: str, kernel_cls, *args, **kwargs):
     with pytest.MonkeyPatch.context() as patch:
         add_kernel(patch, op_cls, name, kernel_cls)
         return op_cls(*args, **kwargs)
+
+
+@contextlib.contextmanager
+def failing_at(case: object):
+    """Name *case* in a failure, for a test that loops over the inputs of one program."""
+    try:
+        yield
+    except Exception as exc:
+        exc.add_note(f"at {case}")
+        raise
 
 
 def smoke_first(cases: list) -> list:

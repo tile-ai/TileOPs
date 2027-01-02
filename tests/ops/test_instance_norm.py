@@ -4,7 +4,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from tests.workload_test_base import FixtureBase, check, misaligned
+from tests.workload_test_base import FixtureBase, check, failing_at, misaligned
 from tileops._ops._signature_codegen import CheckError
 from tileops._ops.norm.instance_norm import InstanceNormFwdOp
 from tileops_nvidia_h200.norm.instance_norm import (
@@ -25,21 +25,24 @@ from workloads.numerics import compare_outputs, reference_tolerance
 
 
 @pytest.mark.parametrize(
-    "spatial, dtype, row",
+    "spatial, dtype, inputs",
     [
         # A padded row staged in shared memory
-        pytest.param((4003,), torch.float32, "huge", marks=pytest.mark.smoke),
-        pytest.param((4003,), torch.bfloat16, "huge", marks=pytest.mark.smoke),
-        pytest.param((4003,), torch.float32, "noisy", marks=pytest.mark.full),
-        pytest.param((4003,), torch.float32, "constant", marks=pytest.mark.full),
+        pytest.param(
+            (4003,), torch.float32, ["huge", "noisy", "constant"], marks=pytest.mark.smoke
+        ),
+        pytest.param((4003,), torch.bfloat16, ["huge"], marks=pytest.mark.smoke),
         # A wide row held in registers
-        pytest.param((40960,), torch.float32, "noisy", marks=pytest.mark.full),
-        pytest.param((40960,), torch.bfloat16, "huge", marks=pytest.mark.full),
+        pytest.param((40960,), torch.float32, ["noisy"], marks=pytest.mark.full),
+        pytest.param((40960,), torch.bfloat16, ["huge"], marks=pytest.mark.full),
     ],
 )
-def test_instance_norm_normalizes_rows_far_from_zero(spatial, dtype, row) -> None:
-    workload = InstanceNormFarFromZeroWorkload(2, 3, spatial, dtype, row=row)
-    check(workload, InstanceNormFwdOp(), *workload.gen_inputs())
+def test_instance_norm_normalizes_rows_far_from_zero(spatial, dtype, inputs) -> None:
+    op = InstanceNormFwdOp()
+    for row in inputs:
+        workload = InstanceNormFarFromZeroWorkload(2, 3, spatial, dtype, row=row)
+        with failing_at(row):
+            check(workload, op, *workload.gen_inputs())
 
 
 @pytest.mark.in_tree_kernels

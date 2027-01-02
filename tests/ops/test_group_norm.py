@@ -4,7 +4,7 @@ import math
 import pytest
 import torch
 
-from tests.workload_test_base import FixtureBase, check, misaligned, smoke_first
+from tests.workload_test_base import FixtureBase, check, failing_at, misaligned, smoke_first
 from tileops._ops._signature_codegen import CheckError
 from tileops._ops.norm.group_norm import GroupNormFwdOp
 from tileops_nvidia_h200.norm.group_norm_split import GroupNormSplitKernel
@@ -17,15 +17,10 @@ from workloads.norm import (
 )
 from workloads.numerics import compare_outputs
 
-_FAR_INPUTS = [
-    (torch.float32, "constant"),
-    (torch.float32, "noisy"),
-    (torch.float32, "huge"),
-    (torch.bfloat16, "huge"),
-]
+_FAR_ROWS = ["constant", "noisy", "huge"]
 # The other kernel of a path (with or without the affine) shares its statistics: it takes
 # the rows that reach its own write.
-_FAR_WRITE_INPUTS = [(torch.float32, "constant"), (torch.float32, "huge")]
+_FAR_WRITE_ROWS = ["constant", "huge"]
 
 
 def _path(kernel) -> str:
@@ -39,52 +34,60 @@ def _path(kernel) -> str:
     return "staged"
 
 
-def _far_group_case(shape, path, affine, dtype, row, smoke_rows=()):
-    mark = pytest.mark.smoke if (dtype, row) in smoke_rows else pytest.mark.full
+def _far_group_case(shape, path, affine, dtype, inputs, mark=pytest.mark.full):
     n, c, spatial, g = shape
     width = c // g * math.prod(spatial)
-    tag = f"{path}-{width}-{'affine' if affine else 'no-affine'}-{str(dtype)[6:]}-{row}"
-    return pytest.param(n, c, spatial, g, path, affine, dtype, row, marks=mark, id=tag)
+    tag = f"{path}-{width}-{'affine' if affine else 'no-affine'}-{str(dtype)[6:]}"
+    return pytest.param(n, c, spatial, g, path, affine, dtype, inputs, marks=mark, id=tag)
 
 
 # A padded row staged in shared memory (4003 of 4096 columns), a row the registers hold
 # (32768), a wider row the access divides held a block by vectors (6272), and rows cut
 # across blocks (60000 columns, and one row of 80001).
+_GROUP_NORM_FAR_PATHS = [
+    ((2, 1, (4003,), 1), "staged", True),
+    ((2, 32, (64, 64), 4), "held", False),
+    ((2, 8, (784,), 1), "held", True),
+    ((1, 1, (80001,), 1), "split", True),
+    ((2, 128, (100, 150), 32), "split", True),
+]
 _GROUP_NORM_FAR_CASES = smoke_first(
     [
-        _far_group_case(shape, path, affine, dtype, row, smoke_rows)
-        for shape, path, affine, smoke_rows, inputs in [
-            ((2, 1, (4003,), 1), "staged", True, _FAR_INPUTS[2:], _FAR_INPUTS),
-            ((2, 32, (64, 64), 4), "held", False, _FAR_INPUTS[1:2], _FAR_INPUTS),
-            ((2, 8, (784,), 1), "held", True, (), _FAR_INPUTS),
-            ((2, 1, (4003,), 1), "staged", False, (), _FAR_WRITE_INPUTS),
-            ((2, 32, (64, 64), 4), "held", True, (), _FAR_WRITE_INPUTS),
-            ((2, 8, (784,), 1), "held", False, (), _FAR_WRITE_INPUTS),
-            ((1, 1, (80001,), 1), "split", True, (), _FAR_INPUTS),
-            ((1, 1, (80001,), 1), "split", False, (), _FAR_WRITE_INPUTS),
-            ((2, 128, (100, 150), 32), "split", True, (), _FAR_INPUTS),
-            ((2, 128, (100, 150), 32), "split", False, (), _FAR_WRITE_INPUTS),
-        ]
-        for dtype, row in inputs
+        _far_group_case(
+            *case, torch.float32, _FAR_ROWS, pytest.mark.smoke if i < 2 else pytest.mark.full
+        )
+        for i, case in enumerate(_GROUP_NORM_FAR_PATHS)
+    ]
+    + [
+        _far_group_case(
+            *case, torch.bfloat16, ["huge"], pytest.mark.smoke if i < 1 else pytest.mark.full
+        )
+        for i, case in enumerate(_GROUP_NORM_FAR_PATHS)
+    ]
+    + [
+        _far_group_case(shape, path, not affine, torch.float32, _FAR_WRITE_ROWS)
+        for shape, path, affine in _GROUP_NORM_FAR_PATHS
     ]
     + [
         # Constant 1e36 rows whose references a sum of raw values would round off the row: a
         # held row of 12288 (12 reference elements a thread) and 512 split pieces of 4096.
-        _far_group_case(shape, path, True, torch.float32, "huge")
+        _far_group_case(shape, path, True, torch.float32, ["huge"])
         for shape, path in [((1, 1, (12288,), 1), "held"), ((1, 1, (2097152,), 1), "split")]
     ],
 )
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("n, c, spatial, g, path, affine, dtype, row", _GROUP_NORM_FAR_CASES)
+@pytest.mark.parametrize("n, c, spatial, g, path, affine, dtype, inputs", _GROUP_NORM_FAR_CASES)
 def test_group_norm_normalizes_groups_far_from_zero(
-    n, c, spatial, g, path, affine, dtype, row
+    n, c, spatial, g, path, affine, dtype, inputs
 ) -> None:
-    workload = GroupNormFarFromZeroWorkload(n, c, spatial, g, dtype, row=row)
-    x, weight, bias = workload.gen_inputs()
     op = GroupNormFwdOp(num_groups=g)
-    check(workload, op, *((x, weight, bias) if affine else (x,)))
+    for row in inputs:
+        workload = GroupNormFarFromZeroWorkload(n, c, spatial, g, dtype, row=row)
+        x, weight, bias = workload.gen_inputs()
+        with failing_at(row):
+            check(workload, op, *((x, weight, bias) if affine else (x,)))
     (built,) = op.iter_kernels()
     assert _path(built) == path
 
@@ -168,69 +171,62 @@ def _extreme_row(kind: str, width: int, value: float) -> torch.Tensor:
     return x
 
 
-def _extreme_case(kind, width, value, path, mark, weight=1.0, eps=1e-5, tag=""):
-    return pytest.param(
-        kind, width, value, weight, eps, path, marks=mark, id=f"{tag or kind}-{path}-{value:g}"
-    )
-
-
+# Per width and path, rows of (kind, value, weight, eps).
 # "lead": a lane's differences (5e18) or the lanes' about lane 0's mean (4e18) square past
-# fp32's range unless scaled. "weight": a weight of 5e37 folds into rstd only within range.
-# "tiny": squares near fp32's smallest normal, taken again unscaled. "bound": references at,
-# below and above the bound past which a warp keeps its scale (2^55 at 1024, 2^54 at 4096).
-# "single": one element a thread, whose warp merge still takes the lanes' factor.
-_EXTREME_CASES = smoke_first(
-    [
-        _extreme_case("lead", 1024, 5e18, "warp", pytest.mark.smoke),
-        _extreme_case("lead", 128, 4e18, "warp", pytest.mark.full),
-        _extreme_case("alternate", 1024, 1.0, "warp", pytest.mark.full, weight=5e37, tag="weight"),
-        _extreme_case(
-            "alternate", 1024, 1.3e-19, "warp", pytest.mark.full, eps=2.0**-126, tag="tiny"
-        ),
-        _extreme_case(
-            "alternate", 1024, 1.3e-20, "warp", pytest.mark.full, eps=2.0**-132, tag="tiny"
-        ),
-        _extreme_case("lane0", 1024, 2.0**55, "warp", pytest.mark.full, tag="bound"),
-        _extreme_case("lane0", 1024, 2.0**56, "warp", pytest.mark.full, tag="bound"),
-        _extreme_case("ramp", 3, 1.0, "held", pytest.mark.smoke, tag="single"),
-        _extreme_case("alternate", 4003, 1e18, "staged", pytest.mark.full, tag="square-sum"),
-        _extreme_case("alternate", 60000, 1e18, "split", pytest.mark.full, tag="square-sum"),
-        _extreme_case("alternate", 4096, 1.0, "held", pytest.mark.full, weight=5e37, tag="weight"),
-        *[
-            _extreme_case(
-                "alternate", width, 1.3e-21, path, pytest.mark.full, eps=2.0**-138, tag="tiny"
-            )
-            for width, path in [(1024, "warp"), (4096, "held")]
+# fp32's range unless scaled. A weight of 5e37 folds into rstd only within range. Values of
+# 1.3e-19 and less: squares near fp32's smallest normal, taken again unscaled. "lane0":
+# references at, below and above the bound past which a warp keeps its scale (2^55 at 1024,
+# 2^54 at 4096). Width 3: one element a thread, whose warp merge still takes the lanes'
+# factor. 1e18: a sum of squares past fp32's range.
+_TINY_ROWS = [
+    ("alternate", 1.3e-19, 1.0, 2.0**-126),
+    ("alternate", 1.3e-20, 1.0, 2.0**-132),
+    ("alternate", 1.3e-21, 1.0, 2.0**-138),
+]
+_WEIGHT_ROW = ("alternate", 1.0, 5e37, 1e-5)
+_EXTREME_CASES = [
+    pytest.param(
+        1024,
+        "warp",
+        [
+            ("lead", 5e18, 1.0, 1e-5),
+            _WEIGHT_ROW,
+            *_TINY_ROWS,
+            *[("lane0", 2.0**e, 1.0, 1e-5) for e in (54, 55, 56)],
         ],
-        _extreme_case(
-            "alternate", 4096, 1.3e-19, "held", pytest.mark.full, eps=2.0**-126, tag="tiny"
-        ),
-        _extreme_case(
-            "alternate", 4096, 1.3e-20, "held", pytest.mark.full, eps=2.0**-132, tag="tiny"
-        ),
-        _extreme_case("lane0", 1024, 2.0**54, "warp", pytest.mark.full, tag="bound"),
-        *[
-            _extreme_case("lane0", 4096, 2.0**e, "held", pytest.mark.full, tag="bound")
-            for e in (53, 54, 55)
-        ],
-    ],
-)
+        marks=pytest.mark.smoke,
+    ),
+    pytest.param(3, "held", [("ramp", 1.0, 1.0, 1e-5)], marks=pytest.mark.smoke),
+    pytest.param(128, "warp", [("lead", 4e18, 1.0, 1e-5)], marks=pytest.mark.full),
+    pytest.param(4003, "staged", [("alternate", 1e18, 1.0, 1e-5)], marks=pytest.mark.full),
+    pytest.param(60000, "split", [("alternate", 1e18, 1.0, 1e-5)], marks=pytest.mark.full),
+    pytest.param(
+        4096,
+        "held",
+        [_WEIGHT_ROW, *_TINY_ROWS, *[("lane0", 2.0**e, 1.0, 1e-5) for e in (53, 54, 55)]],
+        marks=pytest.mark.full,
+    ),
+]
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("kind, width, value, weight, eps, path", _EXTREME_CASES)
-def test_group_norm_matches_float64_on_extreme_rows(kind, width, value, weight, eps, path) -> None:
-    x = _extreme_row(kind, width, value)
-    weight = torch.full((1,), weight, device=x.device)
-    bias = torch.zeros(1, device=x.device)
-    op = GroupNormFwdOp(num_groups=1, eps=eps)
-    y = op(x, weight, bias)
-    (built,) = op.iter_kernels()
-    assert _path(built) == path
-    expected = torch.nn.functional.group_norm(
-        x.double(), 1, weight.double(), bias.double(), eps=eps
-    )
-    compare_outputs(y, expected.float(), normalization_verification("GroupNormFwdOp", x.dtype))
+@pytest.mark.parametrize("width, path, rows", _EXTREME_CASES)
+def test_group_norm_matches_float64_on_extreme_rows(width, path, rows) -> None:
+    for kind, value, scale, eps in rows:
+        x = _extreme_row(kind, width, value)
+        weight = torch.full((1,), scale, device=x.device)
+        bias = torch.zeros(1, device=x.device)
+        op = GroupNormFwdOp(num_groups=1, eps=eps)
+        y = op(x, weight, bias)
+        (built,) = op.iter_kernels()
+        assert _path(built) == path
+        expected = torch.nn.functional.group_norm(
+            x.double(), 1, weight.double(), bias.double(), eps=eps
+        )
+        with failing_at((kind, value, scale, eps)):
+            compare_outputs(
+                y, expected.float(), normalization_verification("GroupNormFwdOp", x.dtype)
+            )
 
 
 class GroupNormFixture(FixtureBase):

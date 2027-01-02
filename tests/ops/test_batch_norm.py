@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from tests.tuning_stubs import Stub, lowest_in_the_middle, unavailable
-from tests.workload_test_base import FixtureBase, check, smoke_first
+from tests.workload_test_base import FixtureBase, check, failing_at, smoke_first
 from tileops._ops.norm.batch_norm import BatchNormBwdOp, BatchNormFwdOp
 from tileops._utils import cupti
 from tileops_nvidia_h200.norm import batch_norm_train_split
@@ -462,54 +462,36 @@ _TRAINING_PATHS = [
 ]
 
 
-_WIDE_MERGE_ROWS = [(torch.float32, "noisy"), (torch.float32, "huge")]
-
-
-def _far_mark(path, dtype, row):
-    """The whole channel's fp32 and bf16 "huge" rows and the wide block's fp32 "noisy" row are
-    smoke; the other rows run in full."""
-    smoke = (path.id, row) == ("whole", "huge") or (path.id, dtype, row) == (
-        "wide",
-        torch.float32,
-        "noisy",
-    )
-    return pytest.mark.smoke if smoke else pytest.mark.full
+def _far_cases():
+    """Each training path's fp32 and bf16 programs with the `far_from_zero` rows they take."""
+    for path in _TRAINING_PATHS:
+        # A long or ragged wide block's merges: the rows with a spread and past fp32's range.
+        merges = path.id.startswith("wide-")
+        rows = {torch.float32: ["noisy", "huge"] if merges else ["constant", "noisy", "huge"]}
+        if not merges:
+            rows[torch.bfloat16] = ["huge"]
+        for dtype, inputs in rows.items():
+            smoke = path.id == "whole" or (path.id, dtype) == ("wide", torch.float32)
+            mark = pytest.mark.smoke if smoke else pytest.mark.full
+            yield pytest.param(
+                *path.values, dtype, inputs, marks=mark, id=f"{path.id}-{str(dtype)[6:]}"
+            )
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize(
-    "shape, dtype, row",
-    smoke_first(
-        [
-            pytest.param(
-                *path.values,
-                dtype,
-                row,
-                marks=_far_mark(path, dtype, row),
-                id=f"{path.id}-{str(dtype)[6:]}-{row}",
-            )
-            for path in _TRAINING_PATHS
-            for dtype, row in [
-                (torch.float32, "constant"),
-                (torch.float32, "noisy"),
-                (torch.float32, "huge"),
-                (torch.bfloat16, "huge"),
-            ]
-            # A long or ragged wide block's merges: the rows with a spread and past fp32's range.
-            if not path.id.startswith("wide-") or (dtype, row) in _WIDE_MERGE_ROWS
-        ],
-    ),
-)
-def test_training_forward_normalizes_channels_far_from_zero(shape, dtype, row) -> None:
+@pytest.mark.parametrize("shape, dtype, inputs", smoke_first(list(_far_cases())))
+def test_training_forward_normalizes_channels_far_from_zero(shape, dtype, inputs) -> None:
     n, c, *spatial = shape
-    workload = BatchNormFarFromZeroWorkload(n, c, tuple(spatial), dtype, row=row)
     op = BatchNormFwdOp(training=True)
-    check(
-        workload,
-        op,
-        *workload.gen_inputs(),
-        runs=lambda *args: batch_norm_forward_result(op, *args),
-    )
+    for row in inputs:
+        workload = BatchNormFarFromZeroWorkload(n, c, tuple(spatial), dtype, row=row)
+        with failing_at(row):
+            check(
+                workload,
+                op,
+                *workload.gen_inputs(),
+                runs=lambda *args: batch_norm_forward_result(op, *args),
+            )
 
 
 @pytest.mark.in_tree_kernels

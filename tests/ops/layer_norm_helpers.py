@@ -9,10 +9,11 @@ from tileops._utils import device_facts
 from tileops_nvidia_h200.norm._config import make_raw_sums_hold
 
 
-def far_case(rows, n, kernel, dtype, row, mark):
-    """A far-from-zero case: *rows* as `outlier_rows` reads them, *row* a `far_from_zero` row."""
+def far_case(rows, n, kernel, dtype, inputs, mark=pytest.mark.full):
+    """A far-from-zero case: *rows* as `outlier_rows` reads them, *inputs* the `far_from_zero`
+    rows its one program takes."""
     return pytest.param(
-        rows, n, kernel, dtype, row, marks=mark, id=f"{kernel}-{n}-{str(dtype)[6:]}-{row}"
+        rows, n, kernel, dtype, inputs, marks=mark, id=f"{kernel}-{n}-{str(dtype)[6:]}"
     )
 
 

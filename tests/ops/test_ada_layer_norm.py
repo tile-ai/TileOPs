@@ -11,7 +11,7 @@ from tests.ops.layer_norm_helpers import (
     outlier_rows,
     warp_leads,
 )
-from tests.workload_test_base import FixtureBase, check, misaligned, op_preferring, smoke_first
+from tests.workload_test_base import FixtureBase, check, failing_at, misaligned, op_preferring
 from tileops._ops.norm.ada_layer_norm import AdaLayerNormFwdOp
 from tileops._ops.norm.ada_layer_norm_zero import AdaLayerNormZeroFwdOp
 from tileops._utils import device_facts
@@ -85,62 +85,45 @@ def _gated(gated, case):
     return pytest.param(gated, *case.values, marks=case.marks, id=f"{variant}-{case.id}")
 
 
-def _far_case(gated, rows, n, kernel, dtype, row, mark):
-    return _gated(gated, far_case(rows, n, kernel, dtype, row, mark))
+def _far_case(gated, *case):
+    return _gated(gated, far_case(*case))
 
 
 # (rows, or rows an SM when a float, n, kernel): "held" holds a row in registers, padded
 # (1152) and aligned (4096); "fragment" serves rows that queue past a thread's registers,
 # aligned (16384) and padded (16000). The gated variant shares the statistics: one case a
 # kernel and width.
-_ADA_FAR_CASES = smoke_first(
-    [
-        *[
-            _far_case(False, 4, n, "held", dtype, row, pytest.mark.smoke)
-            for n, dtype, row in [
-                (1152, torch.float32, "huge"),
-                (1152, torch.bfloat16, "huge"),
-            ]
-        ],
-        *[
-            _far_case(False, 4, n, "held", dtype, row, pytest.mark.full)
-            for n, dtype, row in [
-                (1152, torch.float32, "constant"),
-                (1152, torch.float32, "noisy"),
-                (4096, torch.float32, "noisy"),
-                (4096, torch.bfloat16, "huge"),
-            ]
-        ],
-        _far_case(True, 4, 1152, "held", torch.float32, "huge", pytest.mark.full),
-        _far_case(True, 4, 4096, "held", torch.float32, "noisy", pytest.mark.smoke),
-        _far_case(False, 4, 4096, "held", torch.float32, "constant", pytest.mark.full),
-        *[
-            _far_case(False, 2.0, n, "fragment", dtype, row, pytest.mark.full)
-            for n, dtype, row in [
-                (16384, torch.float32, "constant"),
-                (16384, torch.float32, "noisy"),
-                (16384, torch.float32, "huge"),
-                (16384, torch.bfloat16, "huge"),
-                (16000, torch.float32, "noisy"),
-                (16000, torch.float32, "huge"),
-            ]
-        ],
-        _far_case(True, 2.0, 16384, "fragment", torch.float32, "constant", pytest.mark.full),
-        _far_case(True, 2.0, 16000, "fragment", torch.float32, "huge", pytest.mark.full),
-        _far_case(False, 4, 1152, "held", torch.float32, "wide_spread", pytest.mark.full),
-        _far_case(True, 2.0, 16000, "fragment", torch.float32, "wide_spread", pytest.mark.full),
-    ],
-)
+_ADA_FAR_CASES = [
+    _far_case(
+        False,
+        *(4, 1152, "held", torch.float32, ["huge", "constant", "noisy", "wide_spread"]),
+        pytest.mark.smoke,
+    ),
+    _far_case(False, 4, 1152, "held", torch.bfloat16, ["huge"], pytest.mark.smoke),
+    _far_case(True, 4, 4096, "held", torch.float32, ["noisy"], pytest.mark.smoke),
+    _far_case(False, 4, 4096, "held", torch.float32, ["noisy", "constant"]),
+    _far_case(False, 4, 4096, "held", torch.bfloat16, ["huge"]),
+    _far_case(True, 4, 1152, "held", torch.float32, ["huge"]),
+    _far_case(False, 2.0, 16384, "fragment", torch.float32, ["constant", "noisy", "huge"]),
+    _far_case(False, 2.0, 16384, "fragment", torch.bfloat16, ["huge"]),
+    _far_case(False, 2.0, 16000, "fragment", torch.float32, ["noisy", "huge"]),
+    _far_case(True, 2.0, 16384, "fragment", torch.float32, ["constant"]),
+    _far_case(True, 2.0, 16000, "fragment", torch.float32, ["huge", "wide_spread"]),
+]
 
 
 @pytest.mark.in_tree_kernels
-@pytest.mark.parametrize("gated, rows, n, kernel, dtype, row", _ADA_FAR_CASES)
-def test_ada_layer_norm_normalizes_rows_far_from_zero(gated, rows, n, kernel, dtype, row) -> None:
+@pytest.mark.parametrize("gated, rows, n, kernel, dtype, inputs", _ADA_FAR_CASES)
+def test_ada_layer_norm_normalizes_rows_far_from_zero(
+    gated, rows, n, kernel, dtype, inputs
+) -> None:
     m = outlier_rows(rows)
     workload_cls = AdaLayerNormZeroFarFromZeroWorkload if gated else AdaLayerNormFarFromZeroWorkload
-    workload = workload_cls(m, n, dtype, row=row)
     op = (AdaLayerNormZeroFwdOp if gated else AdaLayerNormFwdOp)()
-    check(workload, op, *workload.gen_inputs())
+    for row in inputs:
+        workload = workload_cls(m, n, dtype, row=row)
+        with failing_at(row):
+            check(workload, op, *workload.gen_inputs())
     (built,) = op.iter_kernels()
     held = AdaLayerNormZeroHeldKernel if gated else AdaLayerNormHeldKernel
     assert isinstance(built, held) == (kernel == "held")
