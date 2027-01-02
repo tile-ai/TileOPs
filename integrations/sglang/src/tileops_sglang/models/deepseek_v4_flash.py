@@ -67,22 +67,6 @@ _SERVED = {
 }
 
 
-def _unserved(args: ServerArgs) -> dict[str, bool]:
-    """Whether ``args`` sets each of the settings that the model does not support.
-
-    SGLang groups its settings. Of the groups in ``engine``, which the engine carries out itself,
-    those in ``_REFUSED`` may not be set. Of the others, which ask something of the model, only
-    those in ``_SERVED`` may.
-    """
-    engine = {"device", "exec.graph", "observability", "schedule", "serving"}
-    unset = ServerArgs(model_path=args.model_path)
-    return {
-        name: getattr(args, name) not in (getattr(unset, name), False)
-        for name, group in ServerArgs._NS_BY_FIELD.items()
-        if (name in _REFUSED if group in engine else name not in _SERVED)
-    }
-
-
 class DeepseekV4ForCausalLM(nn.Module):
     """The TileOPs model over SGLang's batches, with the requests' state in its own cache.
 
@@ -96,14 +80,24 @@ class DeepseekV4ForCausalLM(nn.Module):
 
     def __init__(self, config, quant_config=None, prefix: str = "") -> None:
         """Build the first ``config.num_hidden_layers`` layers of the checkpoint's model. The rotary
-        tables are computed on the CPU, as without SGLang, whose default device is the GPU."""
+        tables are computed on the CPU, as without SGLang, whose default device is the GPU.
+
+        SGLang groups its settings. Of the groups in ``engine``, which the engine carries out
+        itself, those in ``_REFUSED`` may not be set. Of the others, which ask something of the
+        model, only those in ``_SERVED`` may."""
         super().__init__()
         args, graphs = get_server_args(), get_exec().graph.cuda_graph_config
         with open(cached_file(config.name_or_path, "config.json", revision=args.revision)) as f:
             hf_config = json.load(f)
         unit = max(hf_config["compress_ratios"])
         overrides = set(json.loads(args.json_model_override_args)) - {"num_hidden_layers"}
-        refused = _unserved(args) | {
+        engine = {"device", "exec.graph", "observability", "schedule", "serving"}
+        unset = ServerArgs(model_path=args.model_path)
+        refused = {
+            name: getattr(args, name) not in (getattr(unset, name), False)
+            for name, group in ServerArgs._NS_BY_FIELD.items()
+            if (name in _REFUSED if group in engine else name not in _SERVED)
+        } | {
             "a decode CUDA graph of SGLang's": graphs.decode.backend != Backend.DISABLED,
             "a prefill CUDA graph": graphs.prefill.backend != Backend.DISABLED,
             "FlashInfer autotuning": not args.disable_flashinfer_autotune,
