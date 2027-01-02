@@ -392,8 +392,8 @@ class FP8LightningIndexerKernel(Kernel, FP8LightningIndexerFwdInterface):
 def _fp8_lightning_indexer_ws_kernel(
     batch, heads, index_dim, block_q, clean_logits, check_scale_sign
 ):
-    """Warp-specialized logits over 64-key tiles, for any number of queries and keys. A batch count
-    taken at launch as well cost calls of 32768 keys and more about 1% of their time.
+    """Warp-specialized logits over 64-key tiles, for any number of queries and keys. ``batch``
+    is compiled in: taking it at launch slows calls over many keys.
 
     The launch arguments map the CTAs of a batch row: the first ``whole`` query blocks run on
     one each, and every later one splits its key tiles over ``pieces``, ``share`` a CTA.
@@ -778,7 +778,7 @@ class FP8LightningIndexerWSKernel(Kernel, FP8LightningIndexerFwdInterface):
         with at least two tiles a CTA. A split costs a CTA its own q load and prologue, which
         costs more than idle multiprocessors past one block each. Of more blocks, those of a
         partial last wave split, on one batch row at 512 key tiles or more, into at most 16
-        pieces of at least 64 tiles, a power of two."""
+        pieces of at least 64 tiles."""
         q_blocks = -(-call.seq_len // (cls._ROWS // call.heads))
         tiles = -(-call.seq_len_kv // 64)  # the kernel's 64-key tiles
         if q_blocks < call.sm_count:
@@ -787,7 +787,7 @@ class FP8LightningIndexerWSKernel(Kernel, FP8LightningIndexerFwdInterface):
         partial = q_blocks % call.sm_count
         if call.batch != 1 or tiles < 512 or not partial:
             return q_blocks, 1
-        return q_blocks - partial, min(16, 1 << ((tiles // 64).bit_length() - 1))
+        return q_blocks - partial, min(16, tiles // 64)
 
     @classmethod
     def entry_for(cls, call: FP8LightningIndexerCall) -> Entry:

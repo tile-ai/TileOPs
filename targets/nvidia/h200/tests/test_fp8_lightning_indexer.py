@@ -38,11 +38,7 @@ def test_indexer_builds_one_program_for_every_query_and_key_count() -> None:
     device = run_device()
     for queries, keys in ((18, 4100), (1, 64), (1100, 32772)):
         workload = FP8LightningIndexerWorkload(1, queries, 64, 128, keys, 1)
-        q, k, weights, _, _, scales = workload.gen_weight_boundary_inputs()
-        q = torch.randn(q.shape, device=device).to(q.dtype)
-        k = torch.randn(k.shape, device=device).to(k.dtype)
-        weights = torch.randn(weights.shape, device=device)
-        scales = torch.randn(scales.shape, device=device) / 448.0
+        q, k, weights, _, _, scales = workload.gen_signed_scale_inputs()
         starts = torch.randint(0, keys // 2, (queries,), dtype=torch.int32, device=device)
         ends = torch.randint(keys // 2, keys + 1, (queries,), dtype=torch.int32, device=device)
         check(workload, op, q, k, weights, starts, ends, scales)
